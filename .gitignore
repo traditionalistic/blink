@@ -1,0 +1,4 @@
+.build/
+Demo/BlinkDemo.xcodeproj/
+Demo/DerivedData/
+*.xcuserstate
