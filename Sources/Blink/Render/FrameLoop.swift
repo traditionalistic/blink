@@ -42,14 +42,18 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     self.link = link
   }
 
-  public func stop() {
+  public func stop() { teardown(join: true) }
+
+  /// deinit может выполняться на render thread (weak delegate → strong temporary на время колбэка):
+  /// join там = self-deadlock.
+  deinit { teardown(join: false) }
+
+  private func teardown(join: Bool) {
     guard let link else { return }              // не стартовали или уже остановлены
     link.remove(from: thread.waitForRunLoop(), forMode: .default)
     self.link = nil
-    thread.cancelAndStop()
+    thread.cancelAndStop(join: join)
   }
-
-  deinit { stop() }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
     guard source.nextFrame(into: &frame, targetTime: update.targetTimestamp) else { return }
@@ -101,12 +105,13 @@ final class RenderThread: Thread, @unchecked Sendable {
     return runLoop!
   }
 
-  /// После возврата тред вышел из main(): ни один колбэк display link не выполняется.
-  func cancelAndStop() {
+  /// join == true: возвращается только после выхода треда из main(), ни один колбэк display link
+  /// больше не выполняется. join == false — для вызывающих, которые сами могут быть на render thread.
+  func cancelAndStop(join: Bool) {
     _ = waitForRunLoop()   // happens-before для cfLoop
     cancel()
     CFRunLoopStop(cfLoop!)
-    done.wait()
+    if join { done.wait(); done.signal() }   // re-signal: повторный join проходит сразу
   }
 }
 #endif
