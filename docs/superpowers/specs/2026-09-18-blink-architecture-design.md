@@ -1,0 +1,249 @@
+# Blink: архитектура декларативного UI-фреймворка на Metal
+
+Дата: 2026-09-18. Статус: утверждён, ждёт планов по подпроектам.
+
+## 1. Цель и ограничения
+
+Blink — декларативный UI-фреймворк для iOS 18+, который держит 120 fps независимо
+от сложности интерфейса и частоты его изменений. Главный принцип, взятый у
+AsyncDisplayKit: main thread не считает ничего. В отличие от Texture, Blink не
+использует CALayer-дерево, а рисует всю сцену сам через один `CAMetalLayer`.
+
+Бюджет кадра при 120 Hz — 8.33 мс. Целевые бюджеты по потокам (iPhone 15 Pro):
+
+| Поток | Бюджет |
+|---|---|
+| UIActor (build + layout + snapshot) | ≤ 4 мс |
+| Render (encode + present) | ≤ 3 мс |
+| Main (input + UIKit) | ≤ 1 мс |
+
+Ограничения:
+
+- Только iOS 18+, Swift 6, strict concurrency. Metal 3, `CAMetalDisplayLink`.
+- Публичный API в стиле SwiftUI: `struct View { var body }` + result builders.
+- Системные вещи (ввод текста, видео, web) — UIKit-острова поверх Metal.
+- Accelerate используется только там, где честно помогает: vImage для
+  premultiply, конверсии форматов и ресайза картинок.
+
+Что отложено во v2: rounded clip (стенсил), честные opacity-группы
+(render-to-texture), blur/эффекты, ввод текста, macOS, инкрементальные
+GPU-буферы, полный Environment, параллельный layout и shaping.
+
+## 2. Правило чистоты
+
+Все вычислительные стадии — чистые функции на уровне сигнатуры: тот же вход
+даёт тот же выход, без скрытого состояния, без побочных эффектов. Мутация на
+месте разрешена через `inout`, потому что снаружи она неотличима от возврата
+нового значения, а копий не создаёт. Это «functional core, imperative shell».
+
+Чистые: reconciliation `(ElementStore, View) -> ElementStore`, layout
+`(inout RenderTree, BoxConstraints)`, animation tick `(AnimationTable, time)`,
+сборка `FrameSnapshot`, батчинг, hit-test.
+
+Побочные эффекты только на краях: Metal encode/present, UIKit, чтение времени,
+чтение scroll offset, загрузка текстур.
+
+Где чистоту не берём, потому что она вредит перфу: персистентные структуры
+данных вместо `inout` (лишние копии), замыкания и экзистенциалы на горячем пути
+(аллокации и косвенные вызовы).
+
+Следствия: детерминированный replay-тест (запись входов, прогон кадров,
+сравнение snapshot'ов), параллелизм layout и shaping без блокировок во v2.
+
+## 3. Потоки и pipeline
+
+Три потока, у каждого своё владение данными.
+
+**Main thread.** Только UIKit: host `UIView` с `CAMetalLayer`, скрытые
+`UIScrollView` (по одному на scroll-узел), `UIGestureRecognizer`ы, UIKit-острова,
+accessibility-зеркало. Пересылает события в UIActor и позиционирует острова.
+
+**UIActor.** Глобальный актор с кастомным executor на одном выделенном треде,
+QoS `userInteractive`, дополнительно time-constraint policy. Владеет
+`ElementStore`, `RenderTree`, `AnimationTable`, кэшем текста. За кадр:
+
+1. Применить накопленные state-изменения (коалесцированы в одну транзакцию).
+2. Rebuild dirty поддеревьев Element tree → патчи в RenderTree.
+3. Layout dirty поддеревьев.
+4. Tick анимаций (пишет в paint/layout-массивы).
+5. Собрать `FrameSnapshot` с viewport culling.
+
+**Render thread.** Тред `CAMetalDisplayLink`. Берёт последний `FrameSnapshot`,
+читает актуальные scroll offsets, собирает instance-буферы, кодирует один
+command buffer, present. Тройная буферизация через семафор, `maximumDrawableCount
+= 3`, `presentsWithTransaction = false`, `preferredFrameRateRange` 80…120.
+
+`FrameSnapshot` — struct с массивами (nodes, frames, transforms, paint,
+порядок отрисовки, scroll-узлы). Copy-on-write: передача в render thread это
+retain нескольких буферов. Render thread никогда не трогает дерево, UIActor
+никогда не трогает Metal.
+
+Если UIActor не успел к кадру, render thread рисует предыдущий snapshot с новым
+scroll offset. Пропуск layout не роняет fps скролла. Если snapshot и offsets не
+изменились, кадр не рисуется вообще.
+
+## 4. RenderTree: модель данных
+
+SoA-массивы структур, никаких классов на ноду:
+
+```swift
+struct RenderTree {
+  var nodes: ContiguousArray<Node>          // kind, parent, firstChild, nextSibling, flags
+  var layout: ContiguousArray<LayoutProps>  // padding, size constraints, flex
+  var paint: ContiguousArray<PaintProps>    // fill, corner radii, border, shadow, opacity
+  var frames: ContiguousArray<CGRect>       // результат layout
+  var transforms: ContiguousArray<simd_float3x3>
+  var freeList: ContiguousArray<Int32>
+}
+```
+
+Индексы `Int32`. Дети — связный список по индексам (`firstChild`/`nextSibling`).
+Удаление — пометка во free list, компактификация лениво.
+
+Dirty flags на ноде: `needsBuild`, `needsLayout`, `needsPaint`,
+`hasDirtyDescendant`. Пометка распространяется вверх до корня, обход dirty
+поддеревьев O(dirty).
+
+Горячие циклы работают через `withUnsafeMutableBufferPointer`: без bounds
+check и без проверок уникальности COW. Все рабочие массивы переиспользуются
+между кадрами (`removeAll(keepingCapacity:)`). Бенчмарк проверяет «0 malloc
+за кадр» на статичной сцене.
+
+## 5. Layout
+
+Модель Flutter: один проход сверху вниз, `layout(constraints) -> size`.
+Родитель передаёт `BoxConstraints` (min/max по ширине и высоте), ребёнок
+возвращает размер, родитель раскладывает. Двухпроходных решателей нет.
+
+Контейнеры v1: `HStack`, `VStack` (flex: `spacing`, `alignment`, `flexGrow`),
+`ZStack`, `Padding`, `Frame` (fixed/min/max), `Spacer`. Leaf-ноды с intrinsic
+size: `Text`, `Image`, `Rect`, `Island`.
+
+Кэш: нода хранит последние constraints и результат. Constraints не изменились и
+нода не dirty → поддерево пропускается. Скролл и локальные обновления стоят
+O(изменённого).
+
+Layout — чистая функция над `RenderTree` без Metal, тестируется unit-тестами.
+
+## 6. Рендер-примитивы и батчинг
+
+Три типа инстансов:
+
+- **Rect**: bounds, 4 радиуса, fill (цвет или линейный градиент), border,
+  shadow. Fragment shader считает SDF rounded rect, антиалиасинг без MSAA.
+- **Textured quad**: bounds, texture slot, uv, tint. Картинки и глифы.
+- **Clip push/pop**: scissor для axis-aligned прямоугольников.
+
+Порядок отрисовки: непрозрачные rect сначала, front-to-back, с depth write
+(Apple TBDR отбрасывает скрытые фрагменты до fragment shader). Затем
+прозрачное в painter's order. Батч рвётся при смене текстуры или scissor.
+Глифы в одном атласе, картинки в argument buffer с массивом текстур, типичный
+кадр — 1…5 draw call'ов.
+
+Instance-буфер собирается целиком каждый кадр в ring из 3 `MTLBuffer` (shared
+storage). Ceiling: ~50k примитивов на кадр. Инкрементальные обновления по
+dirty-диапазонам и half-float instance data — во v2, по замеру.
+
+Opacity во v1 — умножение альфы на примитив. Для перекрывающихся детей
+неточно, задокументировано.
+
+## 7. Ввод и скролл
+
+Скрытый прозрачный `UIScrollView` поверх Metal-слоя, свой на каждый scroll-узел.
+`contentSize` ставится из layout. `contentOffset` читается render thread'ом
+атомарно в момент сборки кадра, поэтому скролл обновляется даже когда UIActor
+занят. Системная физика, rubber band, индикаторы, scroll-to-top бесплатно.
+
+Жесты: `UITapGestureRecognizer`, `UILongPressGestureRecognizer`,
+`UIPanGestureRecognizer` на host view. При срабатывании — hit-test по
+последнему snapshot (frames + transforms, обход сверху вниз), обработчик на
+UIActor. Конфликты со скроллом решает UIKit. Touch sampling в последний
+момент перед сборкой кадра, плюс `predictedTouches` для latency.
+
+`List` виртуализирует: строит элементы только для видимого диапазона плюс
+overscan, держит кэш высот. Prefetch по направлению скролла: shaping текста и
+декод картинок для элементов за экраном заранее.
+
+## 8. Декларативный слой
+
+```swift
+protocol View {
+  associatedtype Body: View
+  @ViewBuilder var body: Body { get }
+}
+```
+
+Leaf-примитивы и контейнеры реализуют internal `PrimitiveView` и создают
+render-ноды напрямую. Никаких `any View` на горячем пути: только generic и
+специализация. Whole-module optimization, cross-module optimization,
+`@inlinable`/`@frozen` на публичных структурах.
+
+Reconciliation по модели Element, но `ElementStore` — value-тип на массивах,
+а не классы. Каждый элемент хранит тип view, `@State`-значения и индекс своей
+render-ноды. При rebuild новый `body` сравнивается со старым по типу и позиции;
+для `ForEach` — по id. `View: Equatable` и равен старому → поддерево
+пропускается. `@State` читает и пишет через handle в текущий store (task-local
+контекст на время `body`). Мутация помечает элемент `needsBuild` и планирует
+кадр; несколько мутаций за кадр коалесцируются.
+
+Environment v1: font, foreground color, layout direction.
+
+## 9. Анимации
+
+`AnimationTable`: property path в `PaintProps`/`LayoutProps`, from, to, кривая
+или spring (закрытая формула damped spring), startTime. Tick перед сборкой
+snapshot — чистая функция `(table, time) -> values`, пишет в массивы дерева.
+Paint-свойства не вызывают layout. `withAnimation {}` захватывает diff
+animatable-свойств при reconciliation и заводит записи в таблицу.
+
+## 10. Текст
+
+Shaping на UIActor через CoreText: `CTTypesetter` для переносов, `CTLine` для
+строк. Кэш измерений по ключу (hash attributed string, max width). Глифы
+растеризуются `CTFontDrawGlyphs` в `CGBitmapContext` и кладутся в
+skyline-атлас: alpha для обычных, RGBA-регион для цветных эмодзи. Ключ (font,
+glyph, scale, subpixel offset с шагом 1/3 px). Атлас грузится в текстуру
+инкрементально по dirty-регионам. Accelerate: vImage для premultiply и
+конверсии.
+
+Картинки декодируются в фоне через ImageIO downsampling в целевой размер,
+vImage для premultiply.
+
+## 11. Accessibility и острова
+
+Host view отдаёт `accessibilityElements`: `UIAccessibilityElement` на ноду с
+label/traits, frame из snapshot. Пересобирается на main после
+layout-изменений с throttle.
+
+Острова — аналог `UIViewRepresentable`: реальные `UIView`, host позиционирует
+их на main по frames из snapshot. Всегда поверх Metal — известное ограничение.
+
+## 12. Диагностика и тесты
+
+- `os_signpost` на каждой стадии: build, layout, snapshot, encode, present.
+- Отладочный оверлей с мс по стадиям и fps.
+- XCTest performance-тесты на трёх фиксированных сценах: 20k статичных rect;
+  2k text-лейблов с re-layout каждый кадр; список 100k элементов при скролле.
+  Пороги из таблицы в разделе 1.
+- Unit-тесты на layout и reconciliation (чистые функции, без Metal).
+- Replay-тест: записанные входы → прогон кадров → сравнение snapshot'ов.
+- Assert «0 аллокаций за кадр» на статичной сцене.
+
+## 13. Подпроекты и порядок
+
+Каждый получает свой спек и план.
+
+1. **Renderer core**: host view, `CAMetalDisplayLink`, instance-буферы, rect
+   SDF shader, textured quad, scissor, opaque-first, бенчмарк-стенд.
+2. **RenderTree + layout**: SoA-дерево, flex layout, dirty tracking, кэш
+   constraints, сборка snapshot с culling.
+3. **Декларативный слой**: `View`, result builder, `ElementStore`,
+   reconciliation, `@State`, `ForEach`, коалесцирование.
+4. **Текст**: shaping, глиф-атлас, кэш измерений, эмодзи, декод картинок.
+5. **Скролл, List, input**: скрытые `UIScrollView`, виртуализация, prefetch,
+   жесты, hit-test.
+6. **Анимации**: `AnimationTable`, spring, `withAnimation`.
+7. **Accessibility + острова**.
+
+После 1–3 фреймворк уже пригоден для интерфейсов из прямоугольников и
+картинок.
