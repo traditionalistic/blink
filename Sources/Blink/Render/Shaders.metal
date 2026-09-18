@@ -46,6 +46,7 @@ vertex RectVarying rect_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 static inline float sd_rounded_box(float2 p, float2 halfSize, float4 radii) {
   float rad = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y)
                           : ((p.x < 0.0) ? radii.w : radii.z);
+  rad = min(rad, min(halfSize.x, halfSize.y));   // radii = 999 = пилюля, а не исчезнувший rect
   float2 q = abs(p) - halfSize + rad;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
 }
@@ -69,6 +70,8 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
 
   float alpha;
   if (r.blur > 0.0) {
+    // v1-тень: без offset и spread, borderWidth игнорируется. Вершинный pad 3*blur,
+    // затухание кончается на d == blur — запас есть, обрезания нет.
     alpha = 1.0 - smoothstep(-r.blur, r.blur, d);
   } else {
     alpha = saturate(0.5 - d / px);               // 1px AA
@@ -101,6 +104,6 @@ fragment float4 quad_fragment(QuadVarying in [[stage_in]],
                               constant QuadInstance* quads [[buffer(0)]],
                               constant TextureTable& table [[buffer(2)]]) {
   QuadInstance q = quads[in.iid];
-  float4 t = table.tex[q.slot].sample(quad_sampler, in.uv);   // premultiplied
+  float4 t = table.tex[min(q.slot, 63u)].sample(quad_sampler, in.uv);   // premultiplied
   return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a);
 }

@@ -39,6 +39,7 @@ public struct FrameStats: Sendable {
     guard n >= 2 else { return 0 }
     let newest = frameTimes[(frameCount - 1) % FrameStats.window]
     let oldest = frameTimes[(frameCount - n) % FrameStats.window]
+    guard newest > oldest else { return 0 }   // два кадра с одним timestamp дали бы inf
     return Double(n - 1) / (newest - oldest)
   }
 }

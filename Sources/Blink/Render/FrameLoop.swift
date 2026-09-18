@@ -19,7 +19,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private var frame = FrameBatches()                  // только render thread
   private let statsLock = Mutex(FrameStats())
   private var link: CAMetalDisplayLink?
-  private let thread: RenderThread
+  let thread: RenderThread   // internal: тесты проверяют join после stop()
 
   /// Снимок под Mutex. ponytail: копия делит буферы массивов с render thread, следующий record()
   /// делает COW (~4 аллокации на чтение; оверлей читает 4 раза в секунду). Убрать: fixed-size storage
@@ -33,6 +33,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func start() {
+    guard link == nil else { return }   // повторный start() оставил бы висеть второй display link
     thread.start()
     let runLoop = thread.waitForRunLoop()
     let link = CAMetalDisplayLink(metalLayer: layer)

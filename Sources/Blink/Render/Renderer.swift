@@ -17,6 +17,8 @@ public final class Renderer: @unchecked Sendable {
   private let uniforms: RingBuffer
   public let textures: TextureTable
   private var depthTexture: MTLTexture?
+  /// Один дескриптор на весь срок жизни: per-frame MTLRenderPassDescriptor() — это аллокация в горячем цикле.
+  private let pass = MTLRenderPassDescriptor()
 
   public init(context: MetalContext) throws {
     self.context = context
@@ -59,6 +61,12 @@ public final class Renderer: @unchecked Sendable {
     quads = RingBuffer(device: d, label: "quads", initialLength: 4096 * MemoryLayout<QuadInstance>.stride)
     uniforms = RingBuffer(device: d, label: "uniforms", initialLength: 256)
     textures = TextureTable(device: d)
+
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].storeAction = .store
+    pass.depthAttachment.loadAction = .clear
+    pass.depthAttachment.storeAction = .dontCare
+    pass.depthAttachment.clearDepth = 1
   }
 
   private func depthTexture(for target: MTLTexture) -> MTLTexture {
@@ -71,20 +79,18 @@ public final class Renderer: @unchecked Sendable {
     return t
   }
 
+  /// Вызывающий держит в полёте не больше кадров, чем слотов у RingBuffer (3), иначе запись
+  /// затрёт буфер, который ещё читает GPU. Этот гейт — семафор `inflight` в FrameLoop.
   public func encode(_ frame: FrameBatches, uniforms u: Uniforms, into commandBuffer: MTLCommandBuffer,
                      target: MTLTexture, clear: RGBA) {
-    let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].storeAction = .store
     pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(clear.r), green: Double(clear.g), blue: Double(clear.b), alpha: Double(clear.a))
     pass.depthAttachment.texture = depthTexture(for: target)
-    pass.depthAttachment.loadAction = .clear
-    pass.depthAttachment.storeAction = .dontCare
-    pass.depthAttachment.clearDepth = 1
 
     guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-    enc.label = "blink.frame"
+    #if DEBUG
+    enc.label = "blink.frame"   // String → NSString: аллокация, в Release не нужна
+    #endif
     let rectBuf = rects.write(frame.rects)
     let quadBuf = quads.write(frame.quads)
     let uniBuf = uniforms.write(u)

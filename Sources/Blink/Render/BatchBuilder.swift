@@ -14,10 +14,12 @@ import simd
 public struct FrameBatches: Sendable {
   public internal(set) var rects: ContiguousArray<RectInstance> = []
   public internal(set) var quads: ContiguousArray<QuadInstance> = []
-  public internal(set) var clips: ContiguousArray<ClipRect> = [.infinite]
+  public internal(set) var clips: ContiguousArray<ClipRect> = []
   public internal(set) var opaque: ContiguousArray<Batch> = []
   public internal(set) var transparent: ContiguousArray<Batch> = []
-  var opaqueKeys: ContiguousArray<OpaqueKey> = []   // scratch
+  var opaqueKeys: ContiguousArray<OpaqueKey> = []     // scratch
+  var opaqueSorted: ContiguousArray<OpaqueKey> = []   // scratch
+  var clipStarts: ContiguousArray<Int32> = []         // scratch
 
   struct OpaqueKey { var clip: Int32; var depth: Float; var index: Int32 }
 
@@ -27,7 +29,8 @@ public struct FrameBatches: Sendable {
     rects.removeAll(keepingCapacity: true); quads.removeAll(keepingCapacity: true)
     clips.removeAll(keepingCapacity: true)
     opaque.removeAll(keepingCapacity: true); transparent.removeAll(keepingCapacity: true)
-    opaqueKeys.removeAll(keepingCapacity: true)
+    opaqueKeys.removeAll(keepingCapacity: true); opaqueSorted.removeAll(keepingCapacity: true)
+    clipStarts.removeAll(keepingCapacity: true)
   }
 }
 
@@ -38,6 +41,8 @@ public enum BatchBuilder {
   }
 
   /// Чистая функция: `out` полностью определяется `list`.
+  /// Порядок `out.opaque`: clip по возрастанию, внутри clip depth по возрастанию (front-to-back).
+  /// `out.transparent` — painter's order исходного списка.
   public static func build(_ list: DisplayList, into out: inout FrameBatches) {
     out.reset()
     out.clips.append(contentsOf: list.clips)
@@ -45,14 +50,27 @@ public enum BatchBuilder {
     let scale = 1 / Float(n + 1)
 
     // Проход 1: непрозрачные rect в ключи, прозрачное оставляем на проход 2.
-    for k in 0..<n {
+    // k с конца: depth = (n - k) * scale, значит ключи ложатся по возрастанию depth (передние первыми).
+    for k in stride(from: n - 1, through: 0, by: -1) {
       let item = list.items[k]
       if item.kind == .rect, isOpaque(list.rects[Int(item.index)]), !list.clips[Int(item.clip)].isEmpty {
         out.opaqueKeys.append(.init(clip: item.clip, depth: Float(n - k) * scale, index: item.index))
       }
     }
-    out.opaqueKeys.sort { $0.clip != $1.clip ? $0.clip < $1.clip : $0.depth < $1.depth }
+    // Counting sort по clip: устойчива, значит внутри clip остаётся возрастание depth из прохода 1.
+    // Swift sort на 20k ключей mallocs scratch каждый кадр — здесь всё в переиспользуемых буферах.
+    let clipCount = list.clips.count
+    for _ in 0...clipCount { out.clipStarts.append(0) }
+    for key in out.opaqueKeys { out.clipStarts[Int(key.clip) + 1] += 1 }
+    for i in 1...clipCount { out.clipStarts[i] += out.clipStarts[i - 1] }   // exclusive prefix sum
+    for key in out.opaqueKeys { out.opaqueSorted.append(key) }              // размер; значения ниже
     for key in out.opaqueKeys {
+      let c = Int(key.clip)
+      out.opaqueSorted[Int(out.clipStarts[c])] = key
+      out.clipStarts[c] += 1
+    }
+
+    for key in out.opaqueSorted {
       var r = list.rects[Int(key.index)]
       r.depth = key.depth
       appendBatch(&out.opaque, kind: .rect, clip: key.clip, at: Int32(out.rects.count))
