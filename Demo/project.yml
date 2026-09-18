@@ -1,0 +1,26 @@
+name: BlinkDemo
+options:
+  bundleIdPrefix: dev.blink
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  Blink:
+    path: ..
+targets:
+  BlinkDemo:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: Blink
+    # GENERATE_INFOPLIST_FILE выкидывает CADisableMinimumFrameDurationOnPhone
+    # (Xcode знает только свой набор INFOPLIST_KEY_*), поэтому plist свой.
+    info:
+      path: Info.plist
+      properties:
+        CADisableMinimumFrameDurationOnPhone: true
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"

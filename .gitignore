@@ -2,3 +2,4 @@
 Demo/BlinkDemo.xcodeproj/
 Demo/DerivedData/
 *.xcuserstate
+Demo/Info.plist
