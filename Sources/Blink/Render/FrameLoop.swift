@@ -21,6 +21,9 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private var link: CAMetalDisplayLink?
   private let thread: RenderThread
 
+  /// Снимок под Mutex. ponytail: копия делит буферы массивов с render thread, следующий record()
+  /// делает COW (~4 аллокации на чтение; оверлей читает 4 раза в секунду). Убрать: fixed-size storage
+  /// (InlineArray с iOS 26) или отдавать сводку-POD вместо всей структуры.
   public var stats: FrameStats { statsLock.withLock { $0 } }
 
   public init(layer: CAMetalLayer, renderer: Renderer, source: FrameSource) {
@@ -40,10 +43,13 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func stop() {
-    link?.remove(from: thread.waitForRunLoop(), forMode: .default)
-    link = nil
+    guard let link else { return }              // не стартовали или уже остановлены
+    link.remove(from: thread.waitForRunLoop(), forMode: .default)
+    self.link = nil
     thread.cancelAndStop()
   }
+
+  deinit { stop() }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
     guard source.nextFrame(into: &frame, targetTime: update.targetTimestamp) else { return }
@@ -52,10 +58,10 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
     cb.addCompletedHandler { [inflight] _ in inflight.signal() }
     let scale = Float(layer.contentsScale)
-    let size = layer.drawableSize
-    let uniforms = Uniforms(viewport: SIMD2(Float(size.width) / scale, Float(size.height) / scale), scale: scale)
+    let tex = update.drawable.texture           // размер берём у drawable: layer.drawableSize пишет main thread
+    let uniforms = Uniforms(viewport: SIMD2(Float(tex.width) / scale, Float(tex.height) / scale), scale: scale)
     Signposts.interval(.encode) {
-      renderer.encode(frame, uniforms: uniforms, into: cb, target: update.drawable.texture, clear: source.clearColor)
+      renderer.encode(frame, uniforms: uniforms, into: cb, target: tex, clear: source.clearColor)
     }
     cb.present(update.drawable)
     cb.commit()
@@ -64,11 +70,13 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 }
 
-/// Тред с runloop для CAMetalDisplayLink. ponytail: без THREAD_TIME_CONSTRAINT_POLICY,
+/// Тред с runloop для CAMetalDisplayLink. Владеет runLoop/cfLoop: пишет их до ready.signal(),
+/// читатели идут через waitForRunLoop(). ponytail: без THREAD_TIME_CONSTRAINT_POLICY,
 /// добавить через thread_policy_set, если QoS userInteractive окажется недостаточно.
 final class RenderThread: Thread, @unchecked Sendable {
   private var runLoop: RunLoop?
   private let ready = DispatchSemaphore(value: 0)
+  private let done = DispatchSemaphore(value: 0)
   private var cfLoop: CFRunLoop?
 
   override init() {
@@ -82,18 +90,23 @@ final class RenderThread: Thread, @unchecked Sendable {
     cfLoop = CFRunLoopGetCurrent()
     runLoop!.add(NSMachPort(), forMode: .default)   // иначе CFRunLoopRun сразу выходит
     ready.signal()
-    CFRunLoopRun()
+    // Крутим порциями: потерянный CFRunLoopStop (пришёл до входа в runloop) стоит одну секунду,
+    // а не вечную парковку на порту.
+    while !isCancelled { CFRunLoopRunInMode(.defaultMode, 1, false) }
+    done.signal()
   }
 
   func waitForRunLoop() -> RunLoop {
-    if let runLoop { return runLoop }
     ready.wait(); ready.signal()
     return runLoop!
   }
 
+  /// После возврата тред вышел из main(): ни один колбэк display link не выполняется.
   func cancelAndStop() {
+    _ = waitForRunLoop()   // happens-before для cfLoop
     cancel()
-    if let cfLoop { CFRunLoopStop(cfLoop) }
+    CFRunLoopStop(cfLoop!)
+    done.wait()
   }
 }
 #endif
