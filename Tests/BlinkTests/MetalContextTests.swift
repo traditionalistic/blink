@@ -3,5 +3,5 @@ import Testing
 
 @Test func metalContextLoadsShaderLibrary() throws {
   let ctx = try MetalContext.make()
-  #expect(ctx.library.functionNames.contains("blink_probe_vertex"))
+  #expect(ctx.library.functionNames.contains("rect_vertex"))
 }

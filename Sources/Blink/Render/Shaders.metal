@@ -1,4 +1,106 @@
 #include <metal_stdlib>
 using namespace metal;
 
-vertex float4 blink_probe_vertex(uint vid [[vertex_id]]) { return float4(0, 0, 0, 1); }
+struct Uniforms { float2 viewport; float scale; float pad; };
+
+struct RectInstance {
+  float2 origin; float2 size;
+  float4 radii;          // tl, tr, br, bl
+  float4 color0; float4 color1; float4 borderColor;
+  float borderWidth; float blur; float gradientAxis; float depth;
+};
+
+struct QuadInstance {
+  float2 origin; float2 size; float2 uv0; float2 uv1;
+  float4 tint; uint slot; float depth; float2 pad;
+};
+
+struct TextureTable { array<texture2d<float>, 64> tex; };
+
+constant bool kOpaque [[function_constant(0)]];
+
+// Triangle strip: 0:(0,0) 1:(1,0) 2:(0,1) 3:(1,1)
+static inline float2 unit_corner(uint vid) { return float2(vid & 1u, vid >> 1u); }
+
+static inline float4 to_clip(float2 p, constant Uniforms& u, float depth) {
+  float2 ndc = p / u.viewport * 2.0 - 1.0;
+  return float4(ndc.x, -ndc.y, depth, 1.0);
+}
+
+struct RectVarying { float4 position [[position]]; float2 local; uint iid [[flat]]; };
+
+vertex RectVarying rect_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                               constant RectInstance* rects [[buffer(0)]],
+                               constant Uniforms& u [[buffer(1)]]) {
+  RectInstance r = rects[iid];
+  float pad = r.blur * 3.0;                       // тень выходит за bounds
+  float2 local = unit_corner(vid) * (r.size + 2.0 * pad) - pad;
+  RectVarying o;
+  o.position = to_clip(r.origin + local, u, r.depth);
+  o.local = local;
+  o.iid = iid;
+  return o;
+}
+
+// p относительно центра, half = size/2. Возвращает расстояние в points, < 0 внутри.
+static inline float sd_rounded_box(float2 p, float2 halfSize, float4 radii) {
+  float rad = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y)
+                          : ((p.x < 0.0) ? radii.w : radii.z);
+  float2 q = abs(p) - halfSize + rad;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+}
+
+fragment float4 rect_fragment(RectVarying in [[stage_in]],
+                              constant RectInstance* rects [[buffer(0)]],
+                              constant Uniforms& u [[buffer(1)]]) {
+  RectInstance r = rects[in.iid];
+  float2 halfSize = r.size * 0.5;
+  float d = sd_rounded_box(in.local - halfSize, halfSize, r.radii);
+  float px = 1.0 / u.scale;
+
+  float4 fill = r.color0;
+  if (r.gradientAxis > 0.5) {
+    float t = r.gradientAxis < 1.5 ? in.local.x / r.size.x : in.local.y / r.size.y;
+    fill = mix(r.color0, r.color1, saturate(t));
+  }
+  if (kOpaque) {
+    return float4(fill.rgb, 1.0);                 // без AA и без blending, см. ponytail в Renderer
+  }
+
+  float alpha;
+  if (r.blur > 0.0) {
+    alpha = 1.0 - smoothstep(-r.blur, r.blur, d);
+  } else {
+    alpha = saturate(0.5 - d / px);               // 1px AA
+    if (r.borderWidth > 0.0) {
+      float inner = saturate(0.5 - (d + r.borderWidth) / px);
+      fill = mix(r.borderColor, fill, inner);
+    }
+  }
+  float a = fill.a * alpha;
+  return float4(fill.rgb * a, a);                 // premultiplied
+}
+
+struct QuadVarying { float4 position [[position]]; float2 uv; uint iid [[flat]]; };
+
+vertex QuadVarying quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                               constant QuadInstance* quads [[buffer(0)]],
+                               constant Uniforms& u [[buffer(1)]]) {
+  QuadInstance q = quads[iid];
+  float2 c = unit_corner(vid);
+  QuadVarying o;
+  o.position = to_clip(q.origin + c * q.size, u, q.depth);
+  o.uv = mix(q.uv0, q.uv1, c);
+  o.iid = iid;
+  return o;
+}
+
+constexpr sampler quad_sampler(filter::linear, address::clamp_to_edge);
+
+fragment float4 quad_fragment(QuadVarying in [[stage_in]],
+                              constant QuadInstance* quads [[buffer(0)]],
+                              constant TextureTable& table [[buffer(2)]]) {
+  QuadInstance q = quads[in.iid];
+  float4 t = table.tex[q.slot].sample(quad_sampler, in.uv);   // premultiplied
+  return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a);
+}
