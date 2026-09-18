@@ -5,6 +5,9 @@ public final class TextureTable: @unchecked Sendable {
   public static let capacity = 64   // ponytail: 64 слота; поднять или сделать страницы, когда упрёмся
   private var textures: [MTLTexture?] = Array(repeating: nil, count: TextureTable.capacity)
   private var free: [UInt32] = (0..<UInt32(TextureTable.capacity)).reversed()
+  // ponytail: один shared буфер без версий. unregister + register того же слота при кадре в полёте (≤3)
+  // может подсунуть старому кадру новую текстуру. Пока слоты не переиспользуются на лету; в подпроекте
+  // «Текст» отложить освобождение слота на `slots` кадров или сделать кольцо буферов.
   let buffer: MTLBuffer
 
   init(device: MTLDevice) {
