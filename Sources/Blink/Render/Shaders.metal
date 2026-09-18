@@ -33,7 +33,7 @@ vertex RectVarying rect_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                constant RectInstance* rects [[buffer(0)]],
                                constant Uniforms& u [[buffer(1)]]) {
   RectInstance r = rects[iid];
-  float pad = r.blur * 3.0;                       // тень выходит за bounds
+  float pad = kOpaque ? 0.0 : max(r.blur * 3.0, 1.0 / u.scale); // тень выходит за bounds; AA-ramp нужен запас в 1px
   float2 local = unit_corner(vid) * (r.size + 2.0 * pad) - pad;
   RectVarying o;
   o.position = to_clip(r.origin + local, u, r.depth);

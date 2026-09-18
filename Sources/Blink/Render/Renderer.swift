@@ -25,7 +25,7 @@ public final class Renderer: @unchecked Sendable {
       let consts = MTLFunctionConstantValues()
       var flag = opaque
       consts.setConstantValue(&flag, type: .bool, index: 0)
-      guard let v = lib.makeFunction(name: vertex) else { throw MetalError.noFunction(vertex) }
+      let v = try lib.makeFunction(name: vertex, constantValues: consts)
       let f = try lib.makeFunction(name: fragment, constantValues: consts)
       let desc = MTLRenderPipelineDescriptor()
       desc.label = label

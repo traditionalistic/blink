@@ -78,3 +78,13 @@ private let blue = SIMD4<Float>(0, 0, 1, 1)
   #expect(near(px[6, 16], 255, 0, 0, tol: 60)) // left: near red
   #expect(near(px[25, 16], 0, 0, 255, tol: 60))// right: near blue
 }
+
+@Test func fractionalEdgeIsAntialiasedOutsideBounds() throws {
+  let px = try PixelHarness.render(size: (32, 32)) { l in
+    l.addRect(RectInstance(origin: SIMD2(10.75, 10), size: SIMD2(10, 10), radii: SIMD4(repeating: 1), color0: red))
+  }
+  #expect(near(px[10, 15], 64, 0, 0, tol: 4))    // center 10.5 is 0.25 outside: coverage 0.25
+  #expect(near(px[11, 15], 255, 0, 0))            // center 11.5 is 0.75 inside: full
+  #expect(near(px[20, 15], 191, 0, 0, tol: 4))    // center 20.5 is 0.25 inside the right edge at 20.75
+  #expect(near(px[9, 15], 0, 0, 0))
+}
