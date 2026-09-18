@@ -15,6 +15,7 @@ public final class Renderer: @unchecked Sendable {
   private let rects: RingBuffer
   private let quads: RingBuffer
   private let uniforms: RingBuffer
+  public let textures: TextureTable
   private var depthTexture: MTLTexture?
 
   public init(context: MetalContext) throws {
@@ -57,6 +58,7 @@ public final class Renderer: @unchecked Sendable {
     rects = RingBuffer(device: d, label: "rects", initialLength: 4096 * MemoryLayout<RectInstance>.stride)
     quads = RingBuffer(device: d, label: "quads", initialLength: 4096 * MemoryLayout<QuadInstance>.stride)
     uniforms = RingBuffer(device: d, label: "uniforms", initialLength: 256)
+    textures = TextureTable(device: d)
   }
 
   private func depthTexture(for target: MTLTexture) -> MTLTexture {
@@ -131,6 +133,5 @@ public final class Renderer: @unchecked Sendable {
     enc.endEncoding()
   }
 
-  /// Task 7 заменит на TextureTable. Пока quad-батчи рисуются без текстур и тестов на них нет.
-  func bindTextures(_ enc: MTLRenderCommandEncoder) {}
+  func bindTextures(_ enc: MTLRenderCommandEncoder) { textures.bind(enc) }
 }

@@ -10,6 +10,15 @@ struct Pixels {
 }
 
 enum PixelHarness {
+  /// bgra: premultiplied, width*height*4 байт.
+  static func makeTexture(_ device: MTLDevice, width: Int, height: Int, bgra: [UInt8]) -> MTLTexture {
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+    desc.usage = .shaderRead
+    let t = device.makeTexture(descriptor: desc)!
+    bgra.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: width * 4) }
+    return t
+  }
+
   static func render(size: (Int, Int), scale: Float = 1, clear: RGBA = .black,
                      renderer: Renderer? = nil,
                      _ build: (inout DisplayList) -> Void) throws -> Pixels {
