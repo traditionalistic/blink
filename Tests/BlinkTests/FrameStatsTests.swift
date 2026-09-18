@@ -17,3 +17,10 @@ import Testing
   #expect(s.average(.build) < 1)
   #expect(s.p99(.build) == 1)
 }
+
+@Test func fpsIsZeroWhenTimestampsDoNotAdvance() {
+  var s = FrameStats()
+  s.frameCompleted(at: 1)
+  s.frameCompleted(at: 1)
+  #expect(s.fps == 0)
+}

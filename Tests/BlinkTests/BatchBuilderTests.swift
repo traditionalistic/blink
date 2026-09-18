@@ -53,7 +53,39 @@ private func rect(_ a: Float = 1, radius: Float = 0) -> RectInstance {
   for _ in 0..<1000 { list.addRect(rect()) }
   var out = FrameBatches()
   BatchBuilder.build(list, into: &out)
-  let cap = out.rects.capacity
+  let rectsCap = out.rects.capacity, opaqueCap = out.opaque.capacity
+  let keysCap = out.opaqueKeys.capacity, sortedCap = out.opaqueSorted.capacity, startsCap = out.clipStarts.capacity
   BatchBuilder.build(list, into: &out)
-  #expect(out.rects.capacity == cap && out.rects.count == 1000)
+  #expect(out.rects.capacity == rectsCap && out.rects.count == 1000)
+  #expect(out.opaque.capacity == opaqueCap)
+  #expect(out.opaqueKeys.capacity == keysCap)
+  #expect(out.opaqueSorted.capacity == sortedCap)
+  #expect(out.clipStarts.capacity == startsCap)
+}
+
+@Test func opaqueBatchesGroupByClipFrontToBack() {
+  var list = DisplayList()
+  list.pushClip(ClipRect(x: 0, y: 0, width: 100, height: 100))   // clip 1
+  list.addRect(rect())                                           // k0
+  list.addRect(rect())                                           // k1
+  list.popClip()
+  list.pushClip(ClipRect(x: 0, y: 0, width: 50, height: 50))      // clip 2
+  list.addRect(rect())                                           // k2
+  list.popClip()
+  list.addRect(rect())                                           // k3, clip 0
+  var out = FrameBatches()
+  BatchBuilder.build(list, into: &out)
+
+  #expect(out.opaque.map(\.clip) == [0, 1, 2])
+  #expect(out.opaque.map(\.count) == [1, 2, 1])
+  let one = Int(out.opaque[1].start)
+  #expect(out.rects[one].depth < out.rects[one + 1].depth)   // внутри clip: front-to-back
+}
+
+@Test func buildEmptyListProducesEmptyBatches() {
+  var out = FrameBatches()
+  BatchBuilder.build(DisplayList(), into: &out)
+  #expect(out.rects.isEmpty && out.quads.isEmpty)
+  #expect(out.opaque.isEmpty && out.transparent.isEmpty)
+  #expect(out.clips == [.infinite])
 }

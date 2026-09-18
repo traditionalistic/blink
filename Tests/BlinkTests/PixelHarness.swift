@@ -47,6 +47,9 @@ enum PixelHarness {
   }
 }
 
-func near(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8), _ r: Int, _ g: Int, _ b: Int, tol: Int = 2) -> Bool {
+/// `a` проверяется только когда задан: большинство тестов про цвет, а не про альфу таргета.
+func near(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8), _ r: Int, _ g: Int, _ b: Int,
+          a: Int? = nil, tol: Int = 2) -> Bool {
   abs(Int(p.r) - r) <= tol && abs(Int(p.g) - g) <= tol && abs(Int(p.b) - b) <= tol
+    && (a.map { abs(Int(p.a) - $0) <= tol } ?? true)
 }

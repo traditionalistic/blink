@@ -41,6 +41,25 @@ func quadTintAlphaBlendsOverBackground() throws {
   #expect(near(px[2, 2], 128, 0, 0, tol: 3))
 }
 
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func mixedRectAndQuadInOneEncode() throws {
+  let ctx = try MetalContext.make()
+  let renderer = try Renderer(context: ctx)
+  let tex = PixelHarness.makeTexture(ctx.device, width: 2, height: 2, bgra: checker)
+  let slot = renderer.textures.register(tex)
+  let px = try PixelHarness.render(size: (16, 16), renderer: renderer) { l in
+    l.addRect(RectInstance(origin: .zero, size: SIMD2(8, 16), color0: SIMD4(1, 0, 0, 1)))   // opaque pass
+    l.addQuad(QuadInstance(origin: SIMD2(8, 0), size: SIMD2(8, 16), slot: slot))            // transparent pass
+    l.addRect(RectInstance(origin: .zero, size: SIMD2(8, 16), color0: SIMD4(1, 1, 1, 0.5)))
+  }
+  #expect(near(px[3, 8], 255, 128, 128, a: 255, tol: 3))
+  // uv растёт вправо/вниз, текстура 2x2 с linear + clamp_to_edge: чистый TR-тексель (зелёный)
+  // только при uv >= 0.75 по x и <= 0.25 по y, то есть x >= 14 и y <= 3 внутри квада 8x16.
+  // px[12,4] лежит между текселями (uv 0.5625, 0.28125) и даёт билинейную смесь (100, 159, 16),
+  // а не чистый зелёный — поэтому проба на [14,2].
+  #expect(near(px[14, 2], 0, 255, 0))
+}
+
 @Test func textureTableReusesFreedSlots() throws {
   let ctx = try MetalContext.make()
   let table = TextureTable(device: ctx.device)

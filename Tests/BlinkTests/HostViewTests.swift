@@ -29,6 +29,12 @@ final class StaticSource: FrameSource {
   let view = BlinkHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 50))
   let loop = try view.attach(StaticSource())
   loop.stop()
+  #expect(loop.thread.isCancelled)
+  // Ограниченное ожидание закрывает окно между done.signal() и флагом isFinished у Foundation.
+  // Потерянный stop проваливает этот тест за 2 с, а не подвешивает его.
+  let deadline = ContinuousClock.now + .seconds(2)
+  while !loop.thread.isFinished && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.001) }
+  #expect(loop.thread.isFinished)
   #expect(loop.stats.fps >= 0)
 }
 #endif
