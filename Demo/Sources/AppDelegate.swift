@@ -15,8 +15,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 final class DemoViewController: UIViewController {
   private var loop: FrameLoop?
+  private var overlayTimer: Timer?
   private let scene = StressScene(count: 20_000)
   private let label = UILabel()
+
+  isolated deinit { overlayTimer?.invalidate(); loop?.stop() }
 
   override func loadView() { view = BlinkHostView(frame: .zero) }
 
@@ -27,7 +30,7 @@ final class DemoViewController: UIViewController {
     label.backgroundColor = UIColor.black.withAlphaComponent(0.6)
     view.addSubview(label)
     // Таймер тикает на main run loop, замыкание @Sendable — прыгаем обратно в изоляцию.
-    Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+    overlayTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshOverlay() }
     }
   }
