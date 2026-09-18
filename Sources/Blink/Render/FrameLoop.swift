@@ -1,0 +1,99 @@
+#if canImport(UIKit)
+import QuartzCore
+import Metal
+import Synchronization
+
+public protocol FrameSource: AnyObject, Sendable {
+  /// Render thread. Заполнить `frame` и вернуть true, либо вернуть false, чтобы пропустить кадр
+  /// (на экране остаётся предыдущий).
+  func nextFrame(into frame: inout FrameBatches, targetTime: Double) -> Bool
+  var clearColor: RGBA { get }
+}
+
+/// Владеет render thread. Delegate CAMetalDisplayLink вызывается на этом треде.
+public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
+  private let layer: CAMetalLayer
+  private let renderer: Renderer
+  private let source: FrameSource
+  private let inflight = DispatchSemaphore(value: 3)
+  private var frame = FrameBatches()                  // только render thread
+  private let statsLock = Mutex(FrameStats())
+  private var link: CAMetalDisplayLink?
+  private let thread: RenderThread
+
+  public var stats: FrameStats { statsLock.withLock { $0 } }
+
+  public init(layer: CAMetalLayer, renderer: Renderer, source: FrameSource) {
+    self.layer = layer; self.renderer = renderer; self.source = source
+    thread = RenderThread()
+    super.init()
+  }
+
+  public func start() {
+    thread.start()
+    let runLoop = thread.waitForRunLoop()
+    let link = CAMetalDisplayLink(metalLayer: layer)
+    link.delegate = self
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+    link.add(to: runLoop, forMode: .default)
+    self.link = link
+  }
+
+  public func stop() {
+    link?.remove(from: thread.waitForRunLoop(), forMode: .default)
+    link = nil
+    thread.cancelAndStop()
+  }
+
+  public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+    guard source.nextFrame(into: &frame, targetTime: update.targetTimestamp) else { return }
+    inflight.wait()
+    let t0 = CACurrentMediaTime()
+    guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
+    cb.addCompletedHandler { [inflight] _ in inflight.signal() }
+    let scale = Float(layer.contentsScale)
+    let size = layer.drawableSize
+    let uniforms = Uniforms(viewport: SIMD2(Float(size.width) / scale, Float(size.height) / scale), scale: scale)
+    Signposts.interval(.encode) {
+      renderer.encode(frame, uniforms: uniforms, into: cb, target: update.drawable.texture, clear: source.clearColor)
+    }
+    cb.present(update.drawable)
+    cb.commit()
+    let t1 = CACurrentMediaTime()
+    statsLock.withLock { $0.record(.encode, seconds: t1 - t0); $0.frameCompleted(at: t1) }
+  }
+}
+
+/// Тред с runloop для CAMetalDisplayLink. ponytail: без THREAD_TIME_CONSTRAINT_POLICY,
+/// добавить через thread_policy_set, если QoS userInteractive окажется недостаточно.
+final class RenderThread: Thread, @unchecked Sendable {
+  private var runLoop: RunLoop?
+  private let ready = DispatchSemaphore(value: 0)
+  private var cfLoop: CFRunLoop?
+
+  override init() {
+    super.init()
+    name = "blink.render"
+    qualityOfService = .userInteractive
+  }
+
+  override func main() {
+    runLoop = RunLoop.current
+    cfLoop = CFRunLoopGetCurrent()
+    runLoop!.add(NSMachPort(), forMode: .default)   // иначе CFRunLoopRun сразу выходит
+    ready.signal()
+    CFRunLoopRun()
+  }
+
+  func waitForRunLoop() -> RunLoop {
+    if let runLoop { return runLoop }
+    ready.wait(); ready.signal()
+    return runLoop!
+  }
+
+  func cancelAndStop() {
+    cancel()
+    if let cfLoop { CFRunLoopStop(cfLoop) }
+  }
+}
+#endif

@@ -1,0 +1,34 @@
+#if canImport(UIKit)
+import Testing
+import UIKit
+@testable import Blink
+
+@MainActor
+@Test func hostViewConfiguresMetalLayer() throws {
+  let view = BlinkHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 50))
+  #expect(view.metalLayer.pixelFormat == Renderer.colorFormat)
+  #expect(view.metalLayer.maximumDrawableCount == 3)
+  #expect(view.metalLayer.presentsWithTransaction == false)
+  view.metalLayer.contentsScale = 3
+  view.layoutSubviews()
+  #expect(view.metalLayer.drawableSize == CGSize(width: 300, height: 150))
+}
+
+final class StaticSource: FrameSource {
+  var clearColor: RGBA { .black }
+  func nextFrame(into frame: inout FrameBatches, targetTime: Double) -> Bool {
+    var list = DisplayList()
+    list.addRect(RectInstance(origin: .zero, size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1)))
+    BatchBuilder.build(list, into: &frame)
+    return true
+  }
+}
+
+@MainActor
+@Test func frameLoopStartsAndStops() throws {
+  let view = BlinkHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 50))
+  let loop = try view.attach(StaticSource())
+  loop.stop()
+  #expect(loop.stats.fps >= 0)
+}
+#endif

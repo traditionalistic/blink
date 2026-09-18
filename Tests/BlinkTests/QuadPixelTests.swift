@@ -2,11 +2,20 @@ import Testing
 import Metal
 @testable import Blink
 
+// В симуляторе нет Metal 3 (supportsFamily(.metal3) == false, argumentBuffersSupport == tier1),
+// поэтому bindless-таблица текстур TextureTable там не работает: quad рисуется чёрным.
+#if targetEnvironment(simulator)
+private let onSimulator = true
+#else
+private let onSimulator = false
+#endif
+
 // 2x2: TL red, TR green, BL blue, BR white (BGRA premultiplied)
 private let checker: [UInt8] = [0, 0, 255, 255,  0, 255, 0, 255,
                                 255, 0, 0, 255,  255, 255, 255, 255]
 
-@Test func quadSamplesRegisteredTexture() throws {
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func quadSamplesRegisteredTexture() throws {
   let ctx = try MetalContext.make()
   let renderer = try Renderer(context: ctx)
   let tex = PixelHarness.makeTexture(ctx.device, width: 2, height: 2, bgra: checker)
@@ -20,7 +29,8 @@ private let checker: [UInt8] = [0, 0, 255, 255,  0, 255, 0, 255,
   #expect(near(px[13, 13], 255, 255, 255))
 }
 
-@Test func quadTintAlphaBlendsOverBackground() throws {
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func quadTintAlphaBlendsOverBackground() throws {
   let ctx = try MetalContext.make()
   let renderer = try Renderer(context: ctx)
   let tex = PixelHarness.makeTexture(ctx.device, width: 2, height: 2, bgra: checker)
