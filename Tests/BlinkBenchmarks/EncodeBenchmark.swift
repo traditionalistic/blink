@@ -2,10 +2,16 @@ import XCTest
 import Metal
 @testable import Blink
 
+/// Воспроизводимость: сцена должна быть одной и той же от прогона к прогону.
+private struct LCG: RandomNumberGenerator {
+  var s: UInt64
+  mutating func next() -> UInt64 { s = s &* 6364136223846793005 &+ 1442695040888963407; return s }
+}
+
 final class EncodeBenchmark: XCTestCase {
   static func stressList(count: Int) -> DisplayList {
     var list = DisplayList()
-    var rng = SystemRandomNumberGenerator()
+    var rng = LCG(s: 42)
     for i in 0..<count {
       let x = Float.random(in: 0..<1000, using: &rng), y = Float.random(in: 0..<2000, using: &rng)
       let rounded = i % 4 == 0

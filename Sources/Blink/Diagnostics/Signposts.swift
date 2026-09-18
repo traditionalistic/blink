@@ -3,11 +3,23 @@ import os
 public enum Signposts {
   public static let log = OSLog(subsystem: "dev.blink", category: .pointsOfInterest)
 
+  /// Имя вместо аргумента: варианты os_signpost с форматом собирают va_list и аллоцируют.
+  private static func name(_ s: FrameStats.Stage) -> StaticString {
+    switch s {
+    case .build: "build"
+    case .layout: "layout"
+    case .snapshot: "snapshot"
+    case .encode: "encode"
+    case .present: "present"
+    }
+  }
+
   @inline(__always)
   public static func interval<T>(_ stage: FrameStats.Stage, _ body: () -> T) -> T {
     let id = OSSignpostID(log: log)
-    os_signpost(.begin, log: log, name: "stage", signpostID: id, "%d", stage.rawValue)
-    defer { os_signpost(.end, log: log, name: "stage", signpostID: id) }
+    let n = name(stage)
+    os_signpost(.begin, log: log, name: n, signpostID: id)
+    defer { os_signpost(.end, log: log, name: n, signpostID: id) }
     return body()
   }
 }
