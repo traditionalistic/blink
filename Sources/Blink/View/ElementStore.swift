@@ -1,0 +1,139 @@
+/// Окружение (спек §8, Environment v1). Task 7 наполняет; здесь — чтобы у ElementStore был слот 0.
+public struct EnvironmentValues: Equatable, Sendable {
+  public init() {}
+}
+
+/// Dirty-состояние элемента: тот же инвариант, что у NodeFlags — помечен ⇒ помечены все предки,
+/// снимает флаги только Reconciler.
+@frozen public struct ElementFlags: OptionSet, Sendable {
+  public var rawValue: UInt8
+  public init(rawValue: UInt8) { self.rawValue = rawValue }
+  public static let needsBuild    = ElementFlags(rawValue: 1)   // body этого элемента пересчитать
+  public static let hasDirtyChild = ElementFlags(rawValue: 2)   // в поддереве есть needsBuild
+  public static let dirty: ElementFlags = [.needsBuild, .hasDirtyChild]
+}
+
+/// Узел Element-дерева (спек §8): тип view (сопоставление по позиции), своя render-нода (или none у
+/// структурных/composite), связный список детей, dirty-флаги, окружение. 40 байт.
+@frozen public struct Element: Sendable {
+  public var typeID: ObjectIdentifier
+  public var node: Int32
+  public var parent: Int32 = ElementStore.none
+  public var firstChild: Int32 = ElementStore.none
+  public var lastChild: Int32 = ElementStore.none
+  public var nextSibling: Int32 = ElementStore.none
+  public var flags: ElementFlags = .needsBuild
+  public var env: Int32
+  public init(typeID: ObjectIdentifier, node: Int32, env: Int32) { self.typeID = typeID; self.node = node; self.env = env }
+}
+
+/// ponytail: заглушка под сигнатуру ElementBox.rebuild — настоящий Reconciler появляется в Task 3
+/// (Reconciler.swift), который должен удалить эту заглушку вместо повторного объявления типа.
+@UIActor struct Reconciler {}
+
+/// Класс на элемент есть только там, где нужно хранить значение view (composite: body и @State) или ids (ForEach).
+/// Структурные view и примитивы боксов не имеют.
+@UIActor open class ElementBox {
+  public nonisolated init() {}
+  /// Пересобрать элемент по его сохранённому значению (после мутации @State). Реализует ViewBox (Reconciler.swift).
+  func rebuild(_ r: inout Reconciler, element: Int32) { preconditionFailure("у элемента нет пересобираемого body") }
+}
+
+/// SoA-хранилище элементов. Живёт на UIActor (внутри Scene); не Sendable — держит боксы.
+@UIActor public struct ElementStore {
+  public nonisolated static let none: Int32 = -1
+
+  public internal(set) var elements: ContiguousArray<Element> = []
+  public internal(set) var boxes: ContiguousArray<ElementBox?> = []
+  public internal(set) var environments: ContiguousArray<EnvironmentValues> = [EnvironmentValues()]   // 0 = по умолчанию
+  public internal(set) var freeList: ContiguousArray<Int32> = []
+
+  public nonisolated init() {}
+
+  public var count: Int { elements.count - freeList.count }
+
+  public mutating func make(typeID: ObjectIdentifier, node: Int32, box: ElementBox?, env: Int32) -> Int32 {
+    let e = Element(typeID: typeID, node: node, env: env)
+    if let slot = freeList.popLast() {
+      elements[Int(slot)] = e; boxes[Int(slot)] = box
+      return slot
+    }
+    elements.append(e); boxes.append(box)
+    return Int32(elements.count - 1)
+  }
+
+  /// Вставка после prev (none → в начало). parent == none — корень, списка нет.
+  public mutating func insertChild(_ child: Int32, into parent: Int32, after prev: Int32) {
+    let c = Int(child)
+    precondition(elements[c].parent == ElementStore.none, "элемент \(child) уже в дереве")
+    guard parent != ElementStore.none else { return }
+    let p = Int(parent)
+    elements[c].parent = parent
+    if prev == ElementStore.none {
+      elements[c].nextSibling = elements[p].firstChild
+      elements[p].firstChild = child
+    } else {
+      elements[c].nextSibling = elements[Int(prev)].nextSibling
+      elements[Int(prev)].nextSibling = child
+    }
+    if elements[c].nextSibling == ElementStore.none { elements[p].lastChild = child }
+  }
+
+  /// Отцепить поддерево (слоты целы). ponytail: O(соседей), без prevSibling.
+  public mutating func detach(_ i: Int32) {
+    let n = Int(i)
+    let parent = elements[n].parent
+    guard parent != ElementStore.none else { return }
+    let p = Int(parent)
+    var prev = ElementStore.none, s = elements[p].firstChild
+    while s != i { prev = s; s = elements[Int(s)].nextSibling }
+    let next = elements[n].nextSibling
+    if prev == ElementStore.none { elements[p].firstChild = next } else { elements[Int(prev)].nextSibling = next }
+    if elements[p].lastChild == i { elements[p].lastChild = prev }
+    elements[n].parent = ElementStore.none
+    elements[n].nextSibling = ElementStore.none
+  }
+
+  /// Отцепить и освободить поддерево (дети раньше родителя, боксы отпускаются). Render-ноды — забота Reconciler.
+  public mutating func remove(_ i: Int32) {
+    detach(i)
+    free(i)
+  }
+
+  private mutating func free(_ i: Int32) {
+    let n = Int(i)
+    var c = elements[n].firstChild
+    while c != ElementStore.none { let next = elements[Int(c)].nextSibling; free(c); c = next }
+    elements[n] = Element(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, env: 0)
+    elements[n].flags = []
+    boxes[n] = nil
+    freeList.append(i)
+  }
+
+  /// needsBuild на элементе, hasDirtyChild вверх; стоп на первом уже помеченном предке.
+  public mutating func markNeedsBuild(_ i: Int32) {
+    elements[Int(i)].flags.insert(.needsBuild)
+    var p = elements[Int(i)].parent
+    while p != ElementStore.none {
+      let n = Int(p)
+      if elements[n].flags.contains(.hasDirtyChild) { return }
+      elements[n].flags.insert(.hasDirtyChild)
+      p = elements[n].parent
+    }
+  }
+
+  public func isDirty(_ i: Int32) -> Bool { !elements[Int(i)].flags.isDisjoint(with: .dirty) }
+
+  public mutating func pushEnvironment(_ v: EnvironmentValues) -> Int32 {
+    environments.append(v)
+    return Int32(environments.count - 1)
+  }
+
+  /// Не для горячего пути (аллоцирует).
+  public func children(of i: Int32) -> [Int32] {
+    var out: [Int32] = []
+    var c = elements[Int(i)].firstChild
+    while c != ElementStore.none { out.append(c); c = elements[Int(c)].nextSibling }
+    return out
+  }
+}
