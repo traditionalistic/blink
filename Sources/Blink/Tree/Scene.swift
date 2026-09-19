@@ -31,6 +31,10 @@ import Synchronization
   }
 
   /// true, если snapshot пересобран и опубликован.
+  /// Обязана остаться синхронной: точка приостановки между сборкой snapshot'а в `back` и `swap` ломает
+  /// ping-pong — два commit'а «в полёте» писали бы в один и тот же буфер.
+  /// Любая мутация уже, возможно, опубликованного snapshot'а идёт только через mutating-метод самого
+  /// FrameSnapshot, который делает COW-проверку; сырых записей в буферы `back` быть не должно.
   @discardableResult
   public func commit() -> Bool {
     let dirty = tree.isDirty(root)

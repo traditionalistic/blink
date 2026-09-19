@@ -5,6 +5,12 @@
   case zstack, hstack, vstack  // контейнеры
 }
 
+/// Dirty-состояние ноды. Инвариант: помечена нода ⇒ помечен каждый её предок — на нём стоит ранний выход
+/// `markNeedsLayout`, поэтому снимать флаги имеет право только `layoutNode`, руками их не чистят.
+/// `hasDirtyDescendant` значит и «свой layout этой ноды прогоняется заново» (layoutNode не берёт кэш ни при
+/// одном из dirty-флагов), и «обойти детей обязательно».
+/// `layout(root:constraints:)` на не-корне снимает флаги только в своём поддереве: предки остаются помеченными,
+/// и следующий layout от корня пройдёт по ним — инвариант этим не ломается.
 @frozen public struct NodeFlags: OptionSet, Sendable {
   public var rawValue: UInt8
   public init(rawValue: UInt8) { self.rawValue = rawValue }

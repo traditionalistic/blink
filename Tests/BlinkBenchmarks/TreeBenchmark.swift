@@ -140,8 +140,10 @@ final class TreeBenchmark: XCTestCase {
   /// Тот же кадр через Scene.commit на UIActor: Mutex, signposts, статистика — тоже без malloc.
   /// Три прогревочных commit'а: у Scene два snapshot-буфера по очереди, и каждому нужен и первый (пустой)
   /// reset, и второй — по непустому буферу (см. testDirtyFrameZeroMalloc).
+  /// Результат commit'а забираем в локальную переменную (замыкание счётчика non-escaping, аллокаций не даёт):
+  /// без него регрессия, превратившая грязный путь в no-op, тоже показала бы 0 malloc'ов.
   func testSceneCommitZeroMalloc() async {
-    let (dirty, quiet) = await Task { @UIActor () -> (Int, Int) in
+    let (dirty, published, quiet, republished) = await Task { @UIActor () -> (Int, Bool, Int, Bool) in
       let scene = Scene(viewport: Self.viewport, root: .vstack)
       let rows = GridScene.build(into: &scene.tree, root: scene.root, rows: 40, cols: 50)
       var phase: Float = 0
@@ -151,11 +153,14 @@ final class TreeBenchmark: XCTestCase {
         scene.commit()
       }
       GridScene.wobble(&scene.tree, rows: rows, phase: 4)
-      let dirty = MallocCounter.mallocs { scene.commit() }
-      let quiet = MallocCounter.mallocs { scene.commit() }
-      return (dirty, quiet)
+      var published = false, republished = true
+      let dirty = MallocCounter.mallocs { published = scene.commit() }
+      let quiet = MallocCounter.mallocs { republished = scene.commit() }
+      return (dirty, published, quiet, republished)
     }.value
     XCTAssertEqual(dirty, 0, "Scene.commit с изменениями аллоцирует")
+    XCTAssertTrue(published, "Scene.commit с изменениями не опубликовал кадр")
     XCTAssertEqual(quiet, 0, "Scene.commit без изменений аллоцирует")
+    XCTAssertFalse(republished, "Scene.commit без изменений опубликовал кадр")
   }
 }

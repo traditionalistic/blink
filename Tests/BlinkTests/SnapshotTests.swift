@@ -80,6 +80,30 @@ private func makeNestedClipTree() -> (t: RenderTree, outer: Int32, inner: Int32,
   #expect(s.ops[1].frame == Rect(x: 30, y: 30, width: 20, height: 20))   // outer clip ∩ inner frame(30,30,40,40), не сам frame ноды
 }
 
+/// root (zstack) 100x100, alignment×10.5 выносит лист 90x90 в (105,105) — целиком за viewport, на 5 pt.
+private func makeOffscreenLeafTree(_ paint: PaintProps) -> (t: RenderTree, root: Int32, leaf: Int32) {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack, layout: LayoutProps(alignment: SIMD2(10.5, 10.5)))
+  let leaf = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(90, 90), maxSize: SIMD2(90, 90)), paint: paint)
+  t.appendChild(leaf, to: root)
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  return (t, root, leaf)
+}
+
+@Test func snapshotKeepsOffscreenNodeWhoseShadowBleedsIntoClip() {
+  var s = FrameSnapshot()
+  let shadowed = makeOffscreenLeafTree(PaintProps(fill: RGBA(r: 1, g: 0, b: 0), shadowColor: .black,
+                                                  shadowBlur: 3, shadowOffset: SIMD2(-4, -4)))
+  SnapshotBuilder.build(shadowed.t, root: shadowed.root, viewport: SIMD2(100, 100), into: &s)
+  #expect(s.ops.map(\.node) == [shadowed.leaf])   // blur 3 + |offset| 4 = 7 > 5 pt зазора
+  // frame op'а голый, раздутие только для culling. map, а не ops[0]: пустой массив должен дать падение, а не крэш.
+  #expect(s.ops.map(\.frame) == [Rect(x: 105, y: 105, width: 90, height: 90)])
+
+  let plain = makeOffscreenLeafTree(PaintProps(fill: RGBA(r: 1, g: 0, b: 0)))
+  SnapshotBuilder.build(plain.t, root: plain.root, viewport: SIMD2(100, 100), into: &s)
+  #expect(s.ops.isEmpty)   // тот же лист без тени — culling
+}
+
 @Test func snapshotBuildKeepsCapacity() {
   let m = makeTree()
   var s = FrameSnapshot()
