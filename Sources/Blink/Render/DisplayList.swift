@@ -1,20 +1,5 @@
 import simd
 
-@frozen public struct ClipRect: Hashable, Sendable {
-  public var x: Float, y: Float, width: Float, height: Float
-  public init(x: Float, y: Float, width: Float, height: Float) {
-    self.x = x; self.y = y; self.width = width; self.height = height
-  }
-  public static let infinite = ClipRect(x: -1e9, y: -1e9, width: 2e9, height: 2e9)
-  @inlinable public var isEmpty: Bool { width <= 0 || height <= 0 }
-  @inlinable public var maxX: Float { x + width }
-  @inlinable public var maxY: Float { y + height }
-  @inlinable public func intersection(_ o: ClipRect) -> ClipRect {
-    let nx = max(x, o.x), ny = max(y, o.y)
-    return ClipRect(x: nx, y: ny, width: max(0, min(maxX, o.maxX) - nx), height: max(0, min(maxY, o.maxY) - ny))
-  }
-}
-
 /// Плоский список команд одного кадра в painter's order. Value-тип, чистые мутации.
 public struct DisplayList: Sendable {
   @frozen public enum Kind: UInt8, Sendable { case rect, quad }
@@ -26,13 +11,13 @@ public struct DisplayList: Sendable {
 
   public private(set) var rects: ContiguousArray<RectInstance> = []
   public private(set) var quads: ContiguousArray<QuadInstance> = []
-  public private(set) var clips: ContiguousArray<ClipRect> = [.infinite]
+  public private(set) var clips: ContiguousArray<Rect> = [.infinite]
   public private(set) var items: ContiguousArray<Item> = []
   private var clipStack: ContiguousArray<Int32> = [0]
 
   public init() {}
 
-  public var currentClip: ClipRect { clips[Int(clipStack[clipStack.count - 1])] }
+  public var currentClip: Rect { clips[Int(clipStack[clipStack.count - 1])] }
 
   public mutating func reset() {
     rects.removeAll(keepingCapacity: true)
@@ -52,7 +37,7 @@ public struct DisplayList: Sendable {
     quads.append(q)
   }
 
-  public mutating func pushClip(_ c: ClipRect) {
+  public mutating func pushClip(_ c: Rect) {
     clips.append(currentClip.intersection(c))
     clipStack.append(Int32(clips.count - 1))
   }

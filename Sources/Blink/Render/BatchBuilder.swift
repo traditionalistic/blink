@@ -14,7 +14,7 @@ import simd
 public struct FrameBatches: Sendable {
   public internal(set) var rects: ContiguousArray<RectInstance> = []
   public internal(set) var quads: ContiguousArray<QuadInstance> = []
-  public internal(set) var clips: ContiguousArray<ClipRect> = []
+  public internal(set) var clips: ContiguousArray<Rect> = []
   public internal(set) var opaque: ContiguousArray<Batch> = []
   public internal(set) var transparent: ContiguousArray<Batch> = []
   var opaqueKeys: ContiguousArray<OpaqueKey> = []     // scratch

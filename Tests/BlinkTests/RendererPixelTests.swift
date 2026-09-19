@@ -51,7 +51,7 @@ private let blue = SIMD4<Float>(0, 0, 1, 1)
 
 @Test func scissorClipsRect() throws {
   let px = try PixelHarness.render(size: (32, 32)) { l in
-    l.pushClip(ClipRect(x: 0, y: 0, width: 16, height: 16))
+    l.pushClip(Rect(x: 0, y: 0, width: 16, height: 16))
     l.addRect(RectInstance(origin: .zero, size: SIMD2(32, 32), color0: red))
     l.popClip()
   }
@@ -129,7 +129,7 @@ private let blue = SIMD4<Float>(0, 0, 1, 1)
 
 @Test func scissorWithScale() throws {
   let px = try PixelHarness.render(size: (64, 64), scale: 2) { l in
-    l.pushClip(ClipRect(x: 0, y: 0, width: 16, height: 16))   // points → 32x32 пикселей
+    l.pushClip(Rect(x: 0, y: 0, width: 16, height: 16))   // points → 32x32 пикселей
     l.addRect(RectInstance(origin: .zero, size: SIMD2(32, 32), color0: red))
     l.popClip()
   }

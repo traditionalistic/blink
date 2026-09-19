@@ -28,7 +28,7 @@ private func rect(_ a: Float = 1, radius: Float = 0) -> RectInstance {
   list.addRect(rect(0.5))
   list.addQuad(QuadInstance(origin: .zero, size: SIMD2(1, 1), slot: 0))
   list.addQuad(QuadInstance(origin: .zero, size: SIMD2(1, 1), slot: 7))
-  list.pushClip(ClipRect(x: 0, y: 0, width: 5, height: 5))
+  list.pushClip(Rect(x: 0, y: 0, width: 5, height: 5))
   list.addQuad(QuadInstance(origin: .zero, size: SIMD2(1, 1), slot: 0))
   list.popClip()
   var out = FrameBatches()
@@ -40,7 +40,7 @@ private func rect(_ a: Float = 1, radius: Float = 0) -> RectInstance {
 
 @Test func itemsUnderEmptyClipAreCulled() {
   var list = DisplayList()
-  list.pushClip(ClipRect(x: 0, y: 0, width: 0, height: 10))
+  list.pushClip(Rect(x: 0, y: 0, width: 0, height: 10))
   list.addRect(rect())
   list.popClip()
   var out = FrameBatches()
@@ -65,11 +65,11 @@ private func rect(_ a: Float = 1, radius: Float = 0) -> RectInstance {
 
 @Test func opaqueBatchesGroupByClipFrontToBack() {
   var list = DisplayList()
-  list.pushClip(ClipRect(x: 0, y: 0, width: 100, height: 100))   // clip 1
+  list.pushClip(Rect(x: 0, y: 0, width: 100, height: 100))   // clip 1
   list.addRect(rect())                                           // k0
   list.addRect(rect())                                           // k1
   list.popClip()
-  list.pushClip(ClipRect(x: 0, y: 0, width: 50, height: 50))      // clip 2
+  list.pushClip(Rect(x: 0, y: 0, width: 50, height: 50))      // clip 2
   list.addRect(rect())                                           // k2
   list.popClip()
   list.addRect(rect())                                           // k3, clip 0

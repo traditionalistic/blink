@@ -3,13 +3,6 @@ import QuartzCore
 import Metal
 import Synchronization
 
-public protocol FrameSource: AnyObject, Sendable {
-  /// Render thread. Заполнить `frame` и вернуть true, либо вернуть false, чтобы пропустить кадр
-  /// (на экране остаётся предыдущий).
-  func nextFrame(into frame: inout FrameBatches, targetTime: Double) -> Bool
-  var clearColor: RGBA { get }
-}
-
 /// Владеет render thread. Delegate CAMetalDisplayLink вызывается на этом треде.
 public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
   private let layer: CAMetalLayer
