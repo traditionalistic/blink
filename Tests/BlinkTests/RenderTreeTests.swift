@@ -56,7 +56,7 @@ import Testing
   t.setLayout(n, LayoutProps(flexGrow: 1))
   #expect(!t.isDirty(n))
   t.setLayout(n, LayoutProps(flexGrow: 2))
-  #expect(t.isDirty(n) && t.layout[Int(n)].flexGrow == 2)
+  #expect(t.isDirty(n) && t.layoutProps[Int(n)].flexGrow == 2)
 
   t.nodes[Int(n)].flags = .laidOut
   let g = t.paintGeneration
@@ -65,6 +65,37 @@ import Testing
   t.setPaint(n, PaintProps(fill: .black))
   #expect(t.paintGeneration == g + 1 && t.paint[Int(n)].fill == .black)
   #expect(!t.isDirty(n))   // paint не трогает layout-флаги
+}
+
+@Test func insertChildAtFrontMiddleEnd() {
+  var t = RenderTree()
+  let root = t.makeNode(.hstack)
+  let a = t.makeNode(.rect), b = t.makeNode(.rect), c = t.makeNode(.rect), d = t.makeNode(.rect)
+  t.insertChild(b, into: root, after: RenderTree.none)      // [b]
+  t.insertChild(a, into: root, after: RenderTree.none)      // [a b]
+  t.insertChild(d, into: root, after: b)                    // [a b d]  (после последнего → lastChild)
+  t.insertChild(c, into: root, after: b)                    // [a b c d]
+  #expect(t.children(of: root) == [a, b, c, d])
+  #expect(t.nodes[Int(root)].firstChild == a && t.nodes[Int(root)].lastChild == d)
+  #expect(t.nodes[Int(c)].parent == root && t.isDirty(c))
+}
+
+@Test func detachKeepsSubtreeAndReattaches() {
+  var t = RenderTree()
+  let root = t.makeNode(.hstack), other = t.makeNode(.vstack)
+  t.appendChild(other, to: root)
+  let a = t.makeNode(.rect), b = t.makeNode(.frame), inner = t.makeNode(.rect), c = t.makeNode(.rect)
+  t.appendChild(a, to: root); t.appendChild(b, to: root); t.appendChild(inner, to: b); t.appendChild(c, to: root)
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  t.detachChild(b)
+  #expect(t.children(of: root) == [other, a, c])
+  #expect(t.nodes[Int(b)].parent == RenderTree.none && t.nodes[Int(b)].nextSibling == RenderTree.none)
+  #expect(t.children(of: b) == [inner] && t.freeList.isEmpty)   // поддерево цело, ничего не освобождено
+  #expect(t.isDirty(root))
+  t.insertChild(b, into: other, after: RenderTree.none)
+  #expect(t.children(of: other) == [b] && t.nodes[Int(b)].parent == other)
+  t.detachChild(a); t.insertChild(a, into: root, after: c)      // перенос в конец
+  #expect(t.children(of: root) == [other, c, a] && t.nodes[Int(root)].lastChild == a)
 }
 
 @Test func boxConstraintsAndPaintHelpers() {

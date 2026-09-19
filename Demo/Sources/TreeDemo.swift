@@ -53,7 +53,7 @@ import Blink
 
   private func tick(_ t: Float) {
     for (i, row) in rows.enumerated() {
-      var p = scene.tree.layout[Int(row)]
+      var p = scene.tree.layoutProps[Int(row)]
       p.spacing = 2 + 2 * sin(t * 2 + Float(i) * 0.3)
       scene.tree.setLayout(row, p)
     }

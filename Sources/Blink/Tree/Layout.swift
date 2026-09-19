@@ -34,7 +34,7 @@ extension RenderTree {
   }
 
   private mutating func layoutPadding(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
-    let p = layout[n].padding
+    let p = layoutProps[n].padding
     let inset = SIMD2(p.horizontal, p.vertical)
     let child = nodes[n].firstChild
     guard child != RenderTree.none else { return c.constrain(inset) }
@@ -46,7 +46,7 @@ extension RenderTree {
   }
 
   private mutating func layoutFrame(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
-    let cc = c.enforcing(min: layout[n].minSize, max: layout[n].maxSize)
+    let cc = c.enforcing(min: layoutProps[n].minSize, max: layoutProps[n].maxSize)
     let child = nodes[n].firstChild
     guard child != RenderTree.none else { return cc.biggest }
     assert(nodes[Int(child)].nextSibling == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
@@ -64,7 +64,7 @@ extension RenderTree {
       child = nodes[Int(child)].nextSibling
     }
     size = c.constrain(size)
-    let align = layout[n].alignment
+    let align = layoutProps[n].alignment
     child = nodes[n].firstChild
     while child != RenderTree.none {
       let k = Int(child)
@@ -78,7 +78,7 @@ extension RenderTree {
   /// Неограниченный main при flex-детях: свободного места нет, flex-дети получают 0.
   private mutating func layoutStack(_ n: Int, _ c: BoxConstraints, main: Int) -> SIMD2<Float> {
     let cross = 1 - main
-    let props = layout[n]
+    let props = layoutProps[n]
     var used: Float = 0, totalGrow: Float = 0, crossMax: Float = 0, count = 0
 
     // Проход 1: дети без flex, main без ограничений, cross loose.
@@ -86,7 +86,7 @@ extension RenderTree {
     while child != RenderTree.none {
       let k = Int(child)
       count += 1
-      let grow = layout[k].flexGrow
+      let grow = layoutProps[k].flexGrow
       if grow > 0 {
         totalGrow += grow
       } else {
@@ -105,7 +105,7 @@ extension RenderTree {
       child = nodes[n].firstChild
       while child != RenderTree.none {
         let k = Int(child)
-        let grow = layout[k].flexGrow
+        let grow = layoutProps[k].flexGrow
         if grow > 0 {
           var cc = BoxConstraints(min: .zero, max: c.max)
           let share = free * grow / totalGrow

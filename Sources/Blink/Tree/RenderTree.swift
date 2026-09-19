@@ -38,7 +38,7 @@ public struct RenderTree: Sendable {
   public static let none: Int32 = -1
 
   public internal(set) var nodes: ContiguousArray<Node> = []
-  public internal(set) var layout: ContiguousArray<LayoutProps> = []
+  public internal(set) var layoutProps: ContiguousArray<LayoutProps> = []
   public internal(set) var paint: ContiguousArray<PaintProps> = []
   public internal(set) var frames: ContiguousArray<Rect> = []                 // результат layout, в координатах родителя
   public internal(set) var layoutCache: ContiguousArray<BoxConstraints> = []  // constraints последнего layout, валидно при .laidOut
@@ -55,38 +55,55 @@ public struct RenderTree: Sendable {
     precondition(kind != .free)
     if let slot = freeList.popLast() {
       let i = Int(slot)
-      nodes[i] = Node(kind: kind); layout[i] = l; paint[i] = p; frames[i] = .zero; layoutCache[i] = .unbounded
+      nodes[i] = Node(kind: kind); layoutProps[i] = l; paint[i] = p; frames[i] = .zero; layoutCache[i] = .unbounded
       return slot
     }
-    nodes.append(Node(kind: kind)); layout.append(l); paint.append(p); frames.append(.zero); layoutCache.append(.unbounded)
+    nodes.append(Node(kind: kind)); layoutProps.append(l); paint.append(p); frames.append(.zero); layoutCache.append(.unbounded)
     return Int32(nodes.count - 1)
   }
 
   /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.
   public mutating func appendChild(_ child: Int32, to parent: Int32) {
+    insertChild(child, into: parent, after: nodes[Int(parent)].lastChild)
+  }
+
+  /// Вставляет child под parent сразу после prev (prev == none → в начало). Ребёнок не должен быть в дереве.
+  public mutating func insertChild(_ child: Int32, into parent: Int32, after prev: Int32) {
     let c = Int(child), p = Int(parent)
     precondition(nodes[c].parent == RenderTree.none, "нода \(child) уже в дереве")
+    precondition(child != parent, "нода \(child) не может быть своим ребёнком")
     nodes[c].parent = parent
-    nodes[c].nextSibling = RenderTree.none
-    if nodes[p].lastChild == RenderTree.none { nodes[p].firstChild = child }
-    else { nodes[Int(nodes[p].lastChild)].nextSibling = child }
-    nodes[p].lastChild = child
+    if prev == RenderTree.none {
+      nodes[c].nextSibling = nodes[p].firstChild
+      nodes[p].firstChild = child
+    } else {
+      nodes[c].nextSibling = nodes[Int(prev)].nextSibling
+      nodes[Int(prev)].nextSibling = child
+    }
+    if nodes[c].nextSibling == RenderTree.none { nodes[p].lastChild = child }
     markNeedsLayout(child)
+  }
+
+  /// Отцепляет поддерево от родителя, не освобождая слоты (перенос в другое место). Родитель перекладывается.
+  /// ponytail: без prevSibling — O(соседей); добавить prevSibling, если реконсиляция широких списков упрётся.
+  public mutating func detachChild(_ i: Int32) {
+    let n = Int(i)
+    let parent = nodes[n].parent
+    precondition(parent != RenderTree.none, "нода \(i) не в дереве")
+    let p = Int(parent)
+    var prev = RenderTree.none, s = nodes[p].firstChild
+    while s != i { prev = s; s = nodes[Int(s)].nextSibling }
+    let next = nodes[n].nextSibling
+    if prev == RenderTree.none { nodes[p].firstChild = next } else { nodes[Int(prev)].nextSibling = next }
+    if nodes[p].lastChild == i { nodes[p].lastChild = prev }
+    nodes[n].parent = RenderTree.none
+    nodes[n].nextSibling = RenderTree.none
+    markNeedsLayout(parent)
   }
 
   /// Отцепляет поддерево и возвращает его слоты во freeList (дети раньше родителя). Родитель перекладывается.
   public mutating func removeSubtree(_ i: Int32) {
-    let n = Int(i)
-    let parent = nodes[n].parent
-    if parent != RenderTree.none {
-      let p = Int(parent)
-      var prev = RenderTree.none, s = nodes[p].firstChild
-      while s != i { prev = s; s = nodes[Int(s)].nextSibling }
-      let next = nodes[n].nextSibling
-      if prev == RenderTree.none { nodes[p].firstChild = next } else { nodes[Int(prev)].nextSibling = next }
-      if nodes[p].lastChild == i { nodes[p].lastChild = prev }
-      markNeedsLayout(parent)
-    }
+    if nodes[Int(i)].parent != RenderTree.none { detachChild(i) }
     free(i)
   }
 
@@ -115,8 +132,8 @@ public struct RenderTree: Sendable {
 
   /// Пишет только если изменилось: равные props не делают ноду грязной.
   public mutating func setLayout(_ i: Int32, _ p: LayoutProps) {
-    guard layout[Int(i)] != p else { return }
-    layout[Int(i)] = p
+    guard layoutProps[Int(i)] != p else { return }
+    layoutProps[Int(i)] = p
     markNeedsLayout(i)
   }
 
