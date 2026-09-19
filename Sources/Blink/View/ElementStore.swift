@@ -10,6 +10,7 @@ public struct EnvironmentValues: Equatable, Sendable {
   public init(rawValue: UInt8) { self.rawValue = rawValue }
   public static let needsBuild    = ElementFlags(rawValue: 1)   // body этого элемента пересчитать
   public static let hasDirtyChild = ElementFlags(rawValue: 2)   // в поддереве есть needsBuild
+  public static let branchB       = ElementFlags(rawValue: 8)   // _ConditionalContent: активна ветка else
   public static let dirty: ElementFlags = [.needsBuild, .hasDirtyChild]
 }
 
@@ -26,10 +27,6 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var env: Int32
   public init(typeID: ObjectIdentifier, node: Int32, env: Int32) { self.typeID = typeID; self.node = node; self.env = env }
 }
-
-/// ponytail: заглушка под сигнатуру ElementBox.rebuild — настоящий Reconciler появляется в Task 3
-/// (Reconciler.swift), который должен удалить эту заглушку вместо повторного объявления типа.
-@UIActor struct Reconciler {}
 
 /// Класс на элемент есть только там, где нужно хранить значение view (composite: body и @State) или ids (ForEach).
 /// Структурные view и примитивы боксов не имеют.
@@ -63,9 +60,13 @@ public struct EnvironmentValues: Equatable, Sendable {
   }
 
   /// Вставка после prev (none → в начало). parent == none — корень, списка нет.
+  /// В отличие от RenderTree.insertChild dirty-флаги вверх не идут: флаги элемента означают запрошенную
+  /// пользователем пересборку (markNeedsBuild), а новый элемент реконсилируется тем же проходом и гасится
+  /// Reconciler.finish — вместе с каждым предком, через который этот проход прошёл.
   public mutating func insertChild(_ child: Int32, into parent: Int32, after prev: Int32) {
     let c = Int(child)
     precondition(elements[c].parent == ElementStore.none, "элемент \(child) уже в дереве")
+    precondition(child != parent, "элемент \(child) не может быть своим ребёнком")
     guard parent != ElementStore.none else { return }
     let p = Int(parent)
     elements[c].parent = parent

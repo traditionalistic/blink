@@ -1,0 +1,245 @@
+/// Один проход реконсиляции (спек §2, §8): чистая функция над (ElementStore, RenderTree) через inout.
+/// Курсор элементов: parentElement — чьих детей сопоставляем, prevElement — последний сопоставленный,
+/// cursor — следующий старый ребёнок для пробы по позиции. Курсор нод: parentNode — под какую render-ноду
+/// ставим ноды, prevNode — после какой. Неизменённая нода, стоящая на месте, стоит O(1).
+@UIActor public struct Reconciler {
+  public var store = ElementStore()
+  public var tree = RenderTree()
+  public internal(set) var rootElement: Int32 = ElementStore.none
+  var rootNode: Int32 = RenderTree.none
+  /// Куда StateBox шлёт invalidate. nil в тестах чистой реконсиляции.
+  unowned let scene: Scene?
+
+  var parentElement: Int32 = ElementStore.none
+  var prevElement: Int32 = ElementStore.none
+  var cursor: Int32 = ElementStore.none
+  var parentNode: Int32 = RenderTree.none
+  var prevNode: Int32 = RenderTree.none
+  var env: Int32 = 0
+
+  public init(scene: Scene? = nil) { self.scene = scene }
+
+  // MARK: - Вход
+
+  /// Ставит/обновляет корневую view под render-нодой node. Тот же тип → обновление значения; другой → замена.
+  public mutating func setRoot<V: View>(_ v: V, under node: Int32) {
+    rootNode = node
+    parentElement = ElementStore.none; prevElement = ElementStore.none; cursor = rootElement
+    parentNode = node; prevNode = RenderTree.none; env = 0
+    child(v)
+    rootElement = prevElement
+    removeLeftovers()
+  }
+
+  /// Пересобирает только элементы с needsBuild (после мутаций @State); тела предков не пересчитываются.
+  public mutating func rebuildDirty() {
+    guard rootElement != ElementStore.none, store.isDirty(rootElement) else { return }
+    if store.elements[Int(rootElement)].flags.contains(.needsBuild) {
+      store.boxes[Int(rootElement)]!.rebuild(&self, element: rootElement)
+    } else {
+      descendDirty(rootElement)
+    }
+  }
+
+  // MARK: - Диспатч и сопоставление
+
+  @inlinable public mutating func child<V: View>(_ v: V) { V._reconcile(v, &self) }
+
+  /// Сопоставление по позиции и типу: на курсоре тот же тип → переиспользуем; иначе старый удаляем,
+  /// новый создаём (с нодой kind, если задан) и вставляем после prevElement. Курсор сдвигается.
+  mutating func match<V: View>(_: V.Type, node kind: NodeKind?, box: () -> ElementBox?) -> (element: Int32, created: Bool) {
+    let id = ObjectIdentifier(V.self)
+    if cursor != ElementStore.none {
+      let e = cursor
+      cursor = store.elements[Int(e)].nextSibling
+      if store.elements[Int(e)].typeID == id {
+        prevElement = e
+        store.elements[Int(e)].env = env
+        return (e, false)
+      }
+      removeElement(e)
+    }
+    let n = kind.map { tree.makeNode($0) } ?? RenderTree.none
+    let e = store.make(typeID: id, node: n, box: box(), env: env)
+    store.insertChild(e, into: parentElement, after: prevElement)
+    prevElement = e
+    return (e, true)
+  }
+
+  /// Ставит ноду n под parentNode сразу после prevNode; переносит, только если она не там.
+  mutating func place(_ n: Int32) {
+    let expected = prevNode == RenderTree.none ? tree.nodes[Int(parentNode)].firstChild : tree.nodes[Int(prevNode)].nextSibling
+    if expected != n {
+      if tree.nodes[Int(n)].parent != RenderTree.none { tree.detachChild(n) }
+      tree.insertChild(n, into: parentNode, after: prevNode)
+    }
+    prevNode = n
+  }
+
+  /// Дети элемента e: сохранить курсор, обойти body, удалить несопоставленных старых, восстановить курсор.
+  mutating func children(of e: Int32, _ body: (inout Reconciler) -> Void) {
+    let saved = (parentElement, prevElement, cursor)
+    parentElement = e; prevElement = ElementStore.none; cursor = store.elements[Int(e)].firstChild
+    body(&self)
+    removeLeftovers()
+    (parentElement, prevElement, cursor) = saved
+  }
+
+  mutating func removeLeftovers() {
+    while cursor != ElementStore.none {
+      let next = store.elements[Int(cursor)].nextSibling
+      removeElement(cursor)
+      cursor = next
+    }
+  }
+
+  mutating func removeChildren(of e: Int32) {
+    var c = store.elements[Int(e)].firstChild
+    while c != ElementStore.none { let next = store.elements[Int(c)].nextSibling; removeElement(c); c = next }
+  }
+
+  /// Удаляет элемент с поддеревом: верхние render-ноды поддерева — removeSubtree (родитель → needsLayout),
+  /// слоты элементов — во freeList.
+  mutating func removeElement(_ e: Int32) {
+    freeNodes(e)
+    store.remove(e)
+  }
+
+  private mutating func freeNodes(_ e: Int32) {
+    let n = store.elements[Int(e)].node
+    if n != RenderTree.none { tree.removeSubtree(n); return }
+    var c = store.elements[Int(e)].firstChild
+    while c != ElementStore.none { freeNodes(c); c = store.elements[Int(c)].nextSibling }
+  }
+
+  mutating func finish(_ e: Int32) { store.elements[Int(e)].flags.subtract(.dirty) }
+
+  // MARK: - Примитивы
+
+  /// Лист с нодой kind: props в ноду, нода на место.
+  mutating func leaf<V: View>(_: V.Type, kind: NodeKind, layout: LayoutProps = LayoutProps(), paint: PaintProps = PaintProps()) {
+    let (e, _) = match(V.self, node: kind) { nil }
+    let n = store.elements[Int(e)].node
+    tree.setLayout(n, layout)
+    tree.setPaint(n, paint)
+    place(n)
+    finish(e)
+  }
+
+  /// Контейнер с нодой kind: content ложится под неё.
+  mutating func container<V: View, C: View>(_: V.Type, kind: NodeKind, layout: LayoutProps = LayoutProps(), paint: PaintProps = PaintProps(), content: C) {
+    let (e, _) = match(V.self, node: kind) { nil }
+    let n = store.elements[Int(e)].node
+    tree.setLayout(n, layout)
+    tree.setPaint(n, paint)
+    place(n)
+    let saved = (parentNode, prevNode)
+    parentNode = n; prevNode = RenderTree.none
+    children(of: e) { $0.child(content) }
+    (parentNode, prevNode) = saved
+    finish(e)
+  }
+
+  // MARK: - Composite
+
+  /// View с body: элемент без ноды, ViewBox хранит значение и StateBox'ы (Task 5).
+  /// Не needsBuild и _isEqual → body не вызывается; dirty-потомки пересобираются точечно.
+  public mutating func composite<V: View>(_ v: V) {
+    let (e, created) = match(V.self, node: nil) { ViewBox(v) }
+    let box = unsafeDowncast(store.boxes[Int(e)]!, to: ViewBox<V>.self)
+    if !created {
+      let flags = store.elements[Int(e)].flags
+      if !flags.contains(.needsBuild) && V._isEqual(box.view, v) {
+        if flags.contains(.hasDirtyChild) { descendDirty(e) }
+        let last = lastNode(of: e)
+        if last != RenderTree.none { prevNode = last }
+        return
+      }
+      box.view = v
+    }
+    rebuild(box, e)
+  }
+
+  mutating func rebuild<V: View>(_ box: ViewBox<V>, _ e: Int32) {
+    children(of: e) { r in r.child(box.view.body) }
+    finish(e)
+  }
+
+  /// Спуск по hasDirtyChild: needsBuild-элементы пересобираются через свой бокс, остальные не трогаются.
+  mutating func descendDirty(_ e: Int32) {
+    var c = store.elements[Int(e)].firstChild
+    while c != ElementStore.none {
+      let next = store.elements[Int(c)].nextSibling
+      let f = store.elements[Int(c)].flags
+      if f.contains(.needsBuild) { store.boxes[Int(c)]!.rebuild(&self, element: c) }
+      else if f.contains(.hasDirtyChild) { descendDirty(c) }
+      c = next
+    }
+    store.elements[Int(e)].flags.subtract(.hasDirtyChild)
+  }
+
+  // MARK: - Навигация по нодам (для точечного rebuild и пропусков)
+
+  /// Ближайшая render-нода над элементом (или корневая).
+  func nearestNode(above e: Int32) -> Int32 {
+    var p = store.elements[Int(e)].parent
+    while p != ElementStore.none {
+      let n = store.elements[Int(p)].node
+      if n != RenderTree.none { return n }
+      p = store.elements[Int(p)].parent
+    }
+    return rootNode
+  }
+
+  /// Последняя render-нода перед элементом e под его parentNode (none — e первый).
+  func nodeBefore(_ e: Int32) -> Int32 {
+    var x = e
+    while true {
+      let p = store.elements[Int(x)].parent
+      if p == ElementStore.none { return RenderTree.none }
+      var last = RenderTree.none
+      var c = store.elements[Int(p)].firstChild
+      while c != x {
+        let n = lastNode(of: c)
+        if n != RenderTree.none { last = n }
+        c = store.elements[Int(c)].nextSibling
+      }
+      if last != RenderTree.none { return last }
+      if store.elements[Int(p)].node != RenderTree.none { return RenderTree.none }
+      x = p
+    }
+  }
+
+  /// Последняя render-нода в поддереве элемента (none, если нод нет).
+  /// ponytail: O(поддерево); кэшировать в Element, если пропуски Equatable-поддеревьев подорожают.
+  func lastNode(of e: Int32) -> Int32 {
+    let n = store.elements[Int(e)].node
+    if n != RenderTree.none { return n }
+    var last = RenderTree.none
+    var c = store.elements[Int(e)].firstChild
+    while c != ElementStore.none {
+      let m = lastNode(of: c)
+      if m != RenderTree.none { last = m }
+      c = store.elements[Int(c)].nextSibling
+    }
+    return last
+  }
+}
+
+/// Бокс composite-элемента: значение view для точечного rebuild и StateBox'ы (Task 5).
+final class ViewBox<V: View>: ElementBox {
+  var view: V
+  var states: [StateBox] = []
+  var hasDynamicProperties = true    // после первого Mirror-прохода без динамических свойств → false, Mirror не зовём
+  init(_ v: V) { view = v }
+  override func rebuild(_ r: inout Reconciler, element e: Int32) {
+    let saved = (r.parentNode, r.prevNode)
+    r.parentNode = r.nearestNode(above: e)
+    r.prevNode = r.nodeBefore(e)
+    r.rebuild(self, e)
+    (r.parentNode, r.prevNode) = saved
+  }
+}
+
+/// Task 5 заменяет на настоящий StateBox (State.swift).
+@UIActor public final class StateBox { init() {} }
