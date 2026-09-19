@@ -13,6 +13,18 @@ private struct Pair: View {
   }
 }
 
+private struct Leaf: View {
+  var body: some View { Rectangle(fill: red) }
+}
+
+/// Ветки одного типа: отличить переиспользование от новой идентичности можно только по боксу.
+private struct SameBranches: View {
+  var flag: Bool
+  var body: some View {
+    VStack { if flag { Leaf() } else { Leaf() } }
+  }
+}
+
 private struct Optionals: View {
   var show: Bool
   var body: some View {
@@ -67,6 +79,32 @@ private struct Optionals: View {
   r.setRoot(Pair(second: true), under: root)
   let back = r.tree.children(of: vs)
   #expect(back[0] == firstRect && r.tree.nodes[Int(back[1])].kind == .rect && r.tree.count == 4)   // vstack + blue освобождены
+}
+
+/// Смена ветки _ConditionalContent — новая идентичность поддерева даже при совпадающих типах веток:
+/// элемент и ноды переиспользуют слоты, а вот ViewBox обязан быть новым (состояние ветки не переезжает).
+@Test @UIActor func branchFlipWithSameTypeMakesNewIdentity() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(SameBranches(flag: true), under: root)
+  let vs = r.tree.children(of: root)[0]
+  let rects = r.tree.children(of: vs)
+  let nodes = r.tree.count
+  // Root (composite) → VStack → _ConditionalContent → Leaf (composite, с боксом)
+  let cc = r.store.children(of: r.store.children(of: r.rootElement)[0])[0]
+  // сильная ссылка, а не ObjectIdentifier: без неё старый бокс освободится и новый может лечь по тому же адресу
+  let box = r.store.boxes[Int(r.store.children(of: cc)[0])]!
+
+  r.setRoot(SameBranches(flag: false), under: root)
+  let after = r.store.children(of: cc)
+  #expect(after.count == 1 && r.store.boxes[Int(after[0])]! !== box)
+  #expect(r.tree.children(of: vs) == rects && r.tree.count == nodes)   // ноды те же по порядку и числу
+
+  let box2 = r.store.boxes[Int(after[0])]!
+  r.setRoot(SameBranches(flag: true), under: root)
+  let back = r.store.children(of: cc)
+  #expect(back.count == 1 && r.store.boxes[Int(back[0])]! !== box2)
+  #expect(r.tree.children(of: vs) == rects && r.tree.count == nodes)
 }
 
 @Test @UIActor func optionalInsertsBeforeSiblingWithoutMovingIt() {
