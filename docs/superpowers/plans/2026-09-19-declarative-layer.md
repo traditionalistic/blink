@@ -1476,7 +1476,7 @@ private struct Grid: View {
   let rows2 = r.tree.children(of: vs)
   #expect(rows2.count == 3 && rows2[0] == rows[0] && rows2[1] == rows[1])
   #expect(rows2.allSatisfy { r.tree.children(of: $0).count == 2 })
-  #expect(r.tree.freeList.count == 2)      // по одной лишней ячейке из двух старых рядов
+  #expect(r.tree.count == 1 + 1 + 3 + 6)   // живых нод: root, vstack, 3 hstack, 6 rect (освобождённые слоты старых ячеек переиспользованы новым рядом)
 }
 
 @Test @UIActor func keyPathIDAndStrings() {
