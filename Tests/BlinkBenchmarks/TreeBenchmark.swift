@@ -98,26 +98,43 @@ final class TreeBenchmark: XCTestCase {
     #endif
   }
 
-  /// Спек §4/§12: 0 malloc за кадр после прогрева. Грязный кадр = relayout 40 рядов + snapshot 2k.
+  /// Спек §4/§12: 0 malloc за кадр после прогрева. Грязный кадр целиком —
+  /// relayout 40 рядов → snapshot 2k → display list → batches.
   func testDirtyFrameZeroMalloc() {
     var (t, root, rows) = makeGrid()
-    var s = FrameSnapshot()
+    var s = FrameSnapshot(), list = DisplayList(), batches = FrameBatches()
     var phase: Float = 0
-    // Два прогона, а не один: первый даёт capacity, второй — первый reset НЕпустого snapshot'а, и только он
+    // Два прогона, а не один: первый даёт capacity, второй — первый reset НЕпустых буферов, и только он
     // инстанцирует witness-таблицы уничтожения элементов (в Debug они ленивые, разовая пачка malloc'ов).
     for _ in 0..<2 {
       phase += 1
       GridScene.wobble(&t, rows: rows, phase: phase)
       t.layout(root: root, constraints: .tight(Self.viewport))
       SnapshotBuilder.build(t, root: root, viewport: Self.viewport, into: &s)
+      DisplayListBuilder.build(s, into: &list)
+      BatchBuilder.build(list, into: &batches)
     }
     GridScene.wobble(&t, rows: rows, phase: 3)
-    let n = MallocCounter.mallocs {
+    let ui = MallocCounter.mallocs {
       t.layout(root: root, constraints: .tight(Self.viewport))
       SnapshotBuilder.build(t, root: root, viewport: Self.viewport, into: &s)
     }
-    XCTAssertEqual(n, 0, "layout + snapshot аллоцируют после прогрева")
+    XCTAssertEqual(ui, 0, "layout + snapshot аллоцируют после прогрева")
+    XCTAssertEqual(MallocCounter.mallocs { DisplayListBuilder.build(s, into: &list) }, 0,
+                   "display list аллоцирует после прогрева")
+    // ponytail: batches ассертятся только в Release. В Debug BatchBuilder.build даёт ~9927 malloc'ов, и это не
+    // его аллокации: при -Onone кадр witness-корутины `Collection.subscript` стоит один malloc на элемент, а
+    // BatchBuilder.swift ходит по данным через for-in (строки 54, 63-67, 73, 81) и зовёт `batches.last` из
+    // дефолтной реализации BidirectionalCollection (строка 102). Это код подпроекта 1, переписывать его ради
+    // Debug-числа не стали; BENCH гоняет Release, где счётчик = 0.
+    #if DEBUG
+    BatchBuilder.build(list, into: &batches)
+    #else
+    XCTAssertEqual(MallocCounter.mallocs { BatchBuilder.build(list, into: &batches) }, 0,
+                   "batches аллоцируют после прогрева")
+    #endif
     XCTAssertEqual(s.ops.count, 2000)
+    XCTAssertEqual(batches.rects.count, 2000)
   }
 
   /// Тот же кадр через Scene.commit на UIActor: Mutex, signposts, статистика — тоже без malloc.

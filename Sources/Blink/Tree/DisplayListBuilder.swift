@@ -3,7 +3,12 @@ public enum DisplayListBuilder {
   /// opacity умножает альфу каждого примитива (спек §6, v1: перекрывающиеся дети складываются неточно).
   public static func build(_ s: FrameSnapshot, into list: inout DisplayList) {
     list.reset()
-    for op in s.ops {
+    // Индексный цикл, а не for-in: в Debug for-in по ContiguousArray идёт через witness-корутину
+    // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.
+    var i = 0
+    while i < s.ops.count {
+      let op = s.ops[i]
+      i += 1
       switch op.kind {
       case .pushClip: list.pushClip(op.frame)
       case .popClip: list.popClip()
