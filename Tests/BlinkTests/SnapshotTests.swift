@@ -1,0 +1,66 @@
+import Testing
+@testable import Blink
+
+private func opaque(_ r: Float, _ g: Float, _ b: Float) -> PaintProps { PaintProps(fill: RGBA(r: r, g: g, b: b)) }
+
+/// root (vstack, opacity 0.5) 100x100:
+///   a  — frame 100x30, красный
+///   bf — frame 100x30, синий, clipsChildren
+///     b — vstack без paint
+///       c — frame 100x60, зелёный (торчит за bf вниз на 30)
+private func makeTree() -> (t: RenderTree, root: Int32, a: Int32, bf: Int32, c: Int32) {
+  var t = RenderTree()
+  let root = t.makeNode(.vstack, paint: PaintProps(opacity: 0.5))
+  let a = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 30), maxSize: SIMD2(100, 30)), paint: opaque(1, 0, 0))
+  let bf = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 30), maxSize: SIMD2(100, 30)),
+                      paint: PaintProps(fill: RGBA(r: 0, g: 0, b: 1), clipsChildren: true))
+  let b = t.makeNode(.vstack)
+  let c = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 60), maxSize: SIMD2(100, 60)), paint: opaque(0, 1, 0))
+  t.appendChild(a, to: root); t.appendChild(bf, to: root); t.appendChild(b, to: bf); t.appendChild(c, to: b)
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  return (t, root, a, bf, c)
+}
+
+@Test func snapshotEmitsVisibleRectsInPainterOrderWithAbsoluteFrames() {
+  let m = makeTree()
+  var s = FrameSnapshot()
+  SnapshotBuilder.build(m.t, root: m.root, viewport: SIMD2(100, 100), into: &s)
+  #expect(s.ops.map(\.kind) == [.rect, .rect, .pushClip, .rect, .popClip])
+  #expect(s.ops.map(\.node) == [m.a, m.bf, m.bf, m.c, m.bf])
+  #expect(s.ops[0].frame == Rect(x: 0, y: 0, width: 100, height: 30))
+  #expect(s.ops[2].frame == Rect(x: 0, y: 30, width: 100, height: 30))
+  #expect(s.ops[3].frame == Rect(x: 0, y: 30, width: 100, height: 60))    // c торчит за bf: обрежет scissor на render thread
+  #expect(s.ops.map(\.opacity) == [0.5, 0.5, 0.5, 0.5, 0.5])
+  #expect(s.paint.count == 3 && s.paint[Int(s.ops[3].paint)].fill == RGBA(r: 0, g: 1, b: 0))
+  #expect(s.ops[2].paint == -1 && s.ops[4].paint == -1 && s.viewport == SIMD2(100, 100))
+}
+
+@Test func snapshotCullsOutsideViewportAndEmptyClips() {
+  let m = makeTree()
+  var s = FrameSnapshot()
+  SnapshotBuilder.build(m.t, root: m.root, viewport: SIMD2(100, 20), into: &s)   // виден только верх a
+  #expect(s.ops.map(\.node) == [m.a])   // bf вне viewport → clip пуст → поддерево пропущено, push/pop нет
+}
+
+@Test func snapshotSkipsZeroOpacitySubtreeAndMultipliesOpacity() {
+  var m = makeTree()
+  var s = FrameSnapshot()
+  m.t.setPaint(m.bf, PaintProps(opacity: 0, clipsChildren: true))
+  SnapshotBuilder.build(m.t, root: m.root, viewport: SIMD2(100, 100), into: &s)
+  #expect(s.ops.map(\.node) == [m.a])
+
+  m.t.setPaint(m.root, PaintProps(opacity: 0.25))
+  m.t.setPaint(m.bf, PaintProps(fill: RGBA(r: 0, g: 0, b: 1, a: 0.5), opacity: 0.5))   // без clip → без push/pop
+  SnapshotBuilder.build(m.t, root: m.root, viewport: SIMD2(100, 100), into: &s)
+  #expect(s.ops.map(\.node) == [m.a, m.bf, m.c])
+  #expect(s.ops.map(\.opacity) == [0.25, 0.125, 0.125])
+}
+
+@Test func snapshotBuildKeepsCapacity() {
+  let m = makeTree()
+  var s = FrameSnapshot()
+  SnapshotBuilder.build(m.t, root: m.root, viewport: SIMD2(100, 100), into: &s)
+  let opsCap = s.ops.capacity, paintCap = s.paint.capacity
+  SnapshotBuilder.build(m.t, root: m.root, viewport: SIMD2(100, 100), into: &s)
+  #expect(s.ops.capacity == opsCap && s.paint.capacity == paintCap && s.ops.count == 5)
+}
