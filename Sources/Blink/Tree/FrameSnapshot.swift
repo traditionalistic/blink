@@ -52,7 +52,7 @@ public enum SnapshotBuilder {
     if p.clipsChildren {
       childClip = clip.intersection(frame)
       if childClip.isEmpty { return }
-      out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: frame))
+      out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: childClip))
     }
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {

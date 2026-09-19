@@ -56,6 +56,30 @@ private func makeTree() -> (t: RenderTree, root: Int32, a: Int32, bf: Int32, c: 
   #expect(s.ops.map(\.opacity) == [0.25, 0.125, 0.125])
 }
 
+/// outer (zstack, clipsChildren) 50x50, viewport 100x100:
+///   inner — frame 40x40, clipsChildren, смещён alignment×3 в (30,30): торчит за outer вправо-вниз на 20
+///     leaf — rect, непрозрачный, заполняет inner
+private func makeNestedClipTree() -> (t: RenderTree, outer: Int32, inner: Int32, leaf: Int32) {
+  var t = RenderTree()
+  let outer = t.makeNode(.zstack, layout: LayoutProps(alignment: SIMD2(3, 3)), paint: PaintProps(clipsChildren: true))
+  let inner = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(40, 40), maxSize: SIMD2(40, 40)),
+                         paint: PaintProps(clipsChildren: true))
+  let leaf = t.makeNode(.rect, paint: opaque(0, 1, 1))
+  t.appendChild(leaf, to: inner); t.appendChild(inner, to: outer)
+  t.layout(root: outer, constraints: .tight(SIMD2(50, 50)))
+  return (t, outer, inner, leaf)
+}
+
+@Test func snapshotNestedClipPushesIntersectedRectNotOwnFrame() {
+  let m = makeNestedClipTree()
+  var s = FrameSnapshot()
+  SnapshotBuilder.build(m.t, root: m.outer, viewport: SIMD2(100, 100), into: &s)
+  #expect(s.ops.map(\.kind) == [.pushClip, .pushClip, .rect, .popClip, .popClip])
+  #expect(s.ops.map(\.node) == [m.outer, m.inner, m.leaf, m.inner, m.outer])
+  #expect(s.ops[0].frame == Rect(x: 0, y: 0, width: 50, height: 50))     // outer frame ∩ viewport
+  #expect(s.ops[1].frame == Rect(x: 30, y: 30, width: 20, height: 20))   // outer clip ∩ inner frame(30,30,40,40), не сам frame ноды
+}
+
 @Test func snapshotBuildKeepsCapacity() {
   let m = makeTree()
   var s = FrameSnapshot()
