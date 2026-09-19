@@ -38,6 +38,7 @@ extension RenderTree {
     let inset = SIMD2(p.horizontal, p.vertical)
     let child = nodes[n].firstChild
     guard child != RenderTree.none else { return c.constrain(inset) }
+    assert(nodes[Int(child)].nextSibling == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
     let cc = BoxConstraints(min: pointwiseMax(c.min - inset, .zero), max: pointwiseMax(c.max - inset, .zero))
     let cs = layoutNode(child, cc)
     frames[Int(child)].origin = SIMD2(p.leading, p.top)
@@ -48,6 +49,7 @@ extension RenderTree {
     let cc = c.enforcing(min: layout[n].minSize, max: layout[n].maxSize)
     let child = nodes[n].firstChild
     guard child != RenderTree.none else { return cc.biggest }
+    assert(nodes[Int(child)].nextSibling == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
     let cs = layoutNode(child, cc)
     frames[Int(child)].origin = .zero
     return cc.constrain(cs)
