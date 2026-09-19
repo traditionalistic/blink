@@ -21,11 +21,15 @@ import Blink
     // дерево, commit() возвращал бы false — кадр не рисуется и не попадает в fps.
     t0 = CACurrentMediaTime()
     // ponytail: тик по Task.sleep; планировщик кадров по vsync и коалесцирование — подпроект 3.
+    // 4 мс, а не 8: fps в оверлее = min(частота commit'ов, vsync) — FrameLoop засчитывает кадр только когда
+    // nextFrame вернул true, то есть на новом поколении snapshot'а. Период тика при 8 мс — это 8 мс + tick +
+    // commit + leeway таймера, то есть заведомо больше 8.33 мс, и оверлей показывал бы ~105–115 даже когда
+    // все стадии внутри бюджета. Вдвое более частый тик упирает fps в vsync, а не в собственный сон цикла.
     task = Task { @UIActor [self] in
       while !Task.isCancelled {
         tick(Float(CACurrentMediaTime() - t0))
         scene.commit()
-        try? await Task.sleep(for: .milliseconds(8))
+        try? await Task.sleep(for: .milliseconds(4), tolerance: .zero)
       }
     }
   }

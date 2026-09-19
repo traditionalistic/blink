@@ -74,6 +74,9 @@ final class DemoViewController: UIViewController {
     let ms = { (s: Double) in s * 1000 }
     if useTree {
       let u = tree.scene.stats
+      // fps — это min(частота commit'ов TreeDemo, vsync): FrameLoop считает кадр только на новом поколении.
+      // encode — один renderer.encode: DisplayListBuilder и BatchBuilder отрабатывают внутри nextFrame, до
+      // того как FrameLoop берёт t0, поэтому третьему числу бенчмарка (display list + batches) здесь пары нет.
       label.text = String(format: " tree 2k  fps %.0f\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
