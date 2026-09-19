@@ -74,6 +74,67 @@ extension RenderTree {
     return size
   }
 
-  // Task 4 заменит заглушку на flex-алгоритм.
-  private mutating func layoutStack(_ n: Int, _ c: BoxConstraints, main: Int) -> SIMD2<Float> { c.min }
+  /// Flex по модели Flutter. Размер по main: max[main], если есть flex-дети и он конечен, иначе сумма детей + spacing.
+  /// Неограниченный main при flex-детях: свободного места нет, flex-дети получают 0.
+  private mutating func layoutStack(_ n: Int, _ c: BoxConstraints, main: Int) -> SIMD2<Float> {
+    let cross = 1 - main
+    let props = layout[n]
+    var used: Float = 0, totalGrow: Float = 0, crossMax: Float = 0, count = 0
+
+    // Проход 1: дети без flex, main без ограничений, cross loose.
+    var child = nodes[n].firstChild
+    while child != RenderTree.none {
+      let k = Int(child)
+      count += 1
+      let grow = layout[k].flexGrow
+      if grow > 0 {
+        totalGrow += grow
+      } else {
+        var cc = BoxConstraints(min: .zero, max: c.max)
+        cc.max[main] = .infinity
+        let s = layoutNode(child, cc)
+        used += s[main]; crossMax = max(crossMax, s[cross])
+      }
+      child = nodes[k].nextSibling
+    }
+    used += props.spacing * Float(max(0, count - 1))
+
+    // Проход 2: остаток делится по flexGrow, main tight.
+    if totalGrow > 0 {
+      let free = c.max[main].isFinite ? max(0, c.max[main] - used) : 0
+      child = nodes[n].firstChild
+      while child != RenderTree.none {
+        let k = Int(child)
+        let grow = layout[k].flexGrow
+        if grow > 0 {
+          var cc = BoxConstraints(min: .zero, max: c.max)
+          let share = free * grow / totalGrow
+          cc.min[main] = share; cc.max[main] = share
+          let s = layoutNode(child, cc)
+          used += s[main]; crossMax = max(crossMax, s[cross])
+        }
+        child = nodes[k].nextSibling
+      }
+    }
+
+    var size = SIMD2<Float>(repeating: 0)
+    size[main] = (totalGrow > 0 && c.max[main].isFinite) ? c.max[main] : used
+    size[cross] = crossMax
+    size = c.constrain(size)
+
+    // Проход 3: расстановка.
+    var pos: Float = 0
+    child = nodes[n].firstChild
+    while child != RenderTree.none {
+      let k = Int(child)
+      let s = frames[k].size
+      var o = SIMD2<Float>(repeating: 0)
+      o[main] = pos
+      o[cross] = (size[cross] - s[cross]) * props.alignment[cross]
+      frames[k].origin = o
+      pos += s[main] + props.spacing
+      child = nodes[k].nextSibling
+    }
+    return size
+  }
 }
