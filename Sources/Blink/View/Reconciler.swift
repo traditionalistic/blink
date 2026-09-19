@@ -7,8 +7,8 @@
   public var tree = RenderTree()
   public internal(set) var rootElement: Int32 = ElementStore.none
   var rootNode: Int32 = RenderTree.none
-  /// Куда StateBox шлёт invalidate. nil в тестах чистой реконсиляции.
-  unowned let scene: Scene?
+  /// Кому StateBox шлёт invalidate (Scene). nil в тестах чистой реконсиляции.
+  unowned let owner: (any Invalidating)?
 
   var parentElement: Int32 = ElementStore.none
   var prevElement: Int32 = ElementStore.none
@@ -17,7 +17,7 @@
   var prevNode: Int32 = RenderTree.none
   var env: Int32 = 0
 
-  public init(scene: Scene? = nil) { self.scene = scene }
+  public init(owner: (any Invalidating)? = nil) { self.owner = owner }
 
   // MARK: - Вход
 
@@ -161,8 +161,24 @@
   }
 
   mutating func rebuild<V: View>(_ box: ViewBox<V>, _ e: Int32) {
+    bind(box, e)
     children(of: e) { r in r.child(box.view.body) }
     finish(e)
+  }
+
+  /// Привязка @State/@Environment к боксам элемента через Mirror (решение 3). Тип без динамических
+  /// свойств после первого прохода помечается, и Mirror для него больше не создаётся.
+  mutating func bind<V: View>(_ box: ViewBox<V>, _ e: Int32) {
+    guard box.hasDynamicProperties else { return }
+    var b = PropertyBinder(element: e, owner: owner, boxes: box.states,
+                           environment: store.environments[Int(store.elements[Int(e)].env)])
+    box.states = []            // буфер уникален у binder'а: append без COW
+    var found = false
+    for child in Mirror(reflecting: box.view).children {
+      if let dp = child.value as? any _DynamicProperty { dp._bind(&b); found = true }
+    }
+    box.states = b.boxes
+    box.hasDynamicProperties = found
   }
 
   /// Спуск по hasDirtyChild: needsBuild-элементы пересобираются через свой бокс, остальные не трогаются.
@@ -240,6 +256,3 @@ final class ViewBox<V: View>: ElementBox {
     (r.parentNode, r.prevNode) = saved
   }
 }
-
-/// Task 5 заменяет на настоящий StateBox (State.swift).
-@UIActor public final class StateBox { init() {} }

@@ -1,0 +1,120 @@
+import Testing
+@testable import Blink
+
+private let red = RGBA(r: 1, g: 0, b: 0), green = RGBA(r: 0, g: 1, b: 0)
+
+@UIActor final class DirtySpy: Invalidating {
+  var invalidated: [Int32] = []
+  func invalidate(element: Int32) { invalidated.append(element) }
+}
+
+@UIActor enum BodyCounter {
+  static var counts: [String: Int] = [:]
+  static func hit(_ key: String) { counts[key, default: 0] += 1 }
+  static func reset() { counts = [:] }
+}
+
+private struct Counter: View {
+  @State fileprivate var count = 1
+  var label: String
+  var body: some View {
+    BodyCounter.hit("Counter")
+    return VStack {
+      if count > 1 { Rectangle(fill: green) }
+      Rectangle(fill: red)
+    }
+  }
+}
+
+private struct Static: View, Equatable {
+  var n: Int
+  var body: some View {
+    BodyCounter.hit("Static")
+    return Rectangle(fill: red)
+  }
+}
+
+private struct Screen: View {
+  var body: some View {
+    VStack {
+      Static(n: 1)
+      Counter(label: "a")
+      Counter(label: "b")
+    }
+  }
+}
+
+/// Screen → VStack → TupleView → [Static, Counter, Counter]
+@UIActor private func tupleChildren(_ r: Reconciler) -> [Int32] {
+  r.store.children(of: r.store.children(of: r.store.children(of: r.rootElement)[0])[0])
+}
+
+@Test @UIActor func stateWriteRebuildsOnlyThatElement() {
+  BodyCounter.reset()
+  let spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Screen(), under: root)
+  #expect(BodyCounter.counts["Counter"] == 2 && BodyCounter.counts["Static"] == 1)
+  let kids = tupleChildren(r)
+  #expect(kids.count == 3)
+  let boxB = r.store.boxes[Int(kids[2])] as! ViewBox<Counter>
+  #expect(boxB.hasDynamicProperties)
+  boxB.view.count = 2                       // запись через handle: StateBox → owner.invalidate
+  #expect(spy.invalidated == [kids[2]])
+  r.store.markNeedsBuild(kids[2])           // то, что сделает Scene.invalidate (Task 8)
+  r.rebuildDirty()
+  #expect(BodyCounter.counts["Counter"] == 3 && BodyCounter.counts["Static"] == 1)   // пересобрался только b
+  let vs = r.tree.children(of: root)[0]
+  let bNodes = r.tree.children(of: r.tree.children(of: vs)[2])
+  #expect(bNodes.count == 2 && r.tree.paint[Int(bNodes[0])].fill == green)         // green встал перед red
+  #expect(!r.store.isDirty(r.rootElement))
+}
+
+@Test @UIActor func statePersistsWhenParentRecreatesView() {
+  let spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Screen(), under: root)
+  let kids = tupleChildren(r)
+  let box = r.store.boxes[Int(kids[1])] as! ViewBox<Counter>
+  box.view.count = 3
+  r.store.markNeedsBuild(kids[1]); r.rebuildDirty()
+  r.setRoot(Screen(), under: root)          // родитель пересоздал Counter(label:) с count = 1 по умолчанию
+  let box2 = r.store.boxes[Int(kids[1])] as! ViewBox<Counter>
+  #expect(box2 === box && box2.view.count == 3)      // тот же бокс, значение из StateBox, не initial
+  let vs = r.tree.children(of: root)[0]
+  #expect(r.tree.children(of: r.tree.children(of: vs)[1]).count == 2)
+}
+
+@Test @UIActor func equatableViewSkipsBodyAndKeepsNodeOrder() {
+  BodyCounter.reset()
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Screen(), under: root)
+  let vs = r.tree.children(of: root)[0]
+  let order = r.tree.children(of: vs)
+  r.setRoot(Screen(), under: root)
+  #expect(BodyCounter.counts["Static"] == 1)          // Equatable и равен → body не вызван
+  #expect(BodyCounter.counts["Counter"] == 4)         // non-Equatable → пересчитан
+  #expect(r.tree.children(of: vs) == order)           // соседи после пропущенного поддерева не сдвинулись
+  let staticBox = r.store.boxes[Int(tupleChildren(r)[0])] as! ViewBox<Static>
+  #expect(!staticBox.hasDynamicProperties)            // Mirror больше не зовётся
+}
+
+@Test @UIActor func bindingWritesThroughToState() {
+  let spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  let c = Counter(label: "x")
+  r.setRoot(c, under: root)
+  let b = c.$count
+  b.wrappedValue = 7
+  #expect(c.count == 7 && spy.invalidated == [r.rootElement])
+}
+
+@Test @UIActor func writeBeforeBindingIsIgnored() {
+  let c = Counter(label: "y")
+  c.count = 9                                          // ещё не в иерархии: некуда писать
+  #expect(c.count == 1)
+}
