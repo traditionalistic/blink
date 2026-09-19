@@ -39,3 +39,36 @@ public struct VStack<Content: View>: PrimitiveView {
     r.container(Self.self, kind: .vstack, layout: LayoutProps(alignment: SIMD2(view.alignment.rawValue, 0), spacing: view.spacing), content: view.content)
   }
 }
+
+/// Горизонтальный стек (нода .hstack): alignment — по cross-оси y.
+public struct HStack<Content: View>: PrimitiveView {
+  public var alignment: VerticalAlignment
+  public var spacing: Float
+  public let content: Content
+  public init(alignment: VerticalAlignment = .center, spacing: Float = 0, @ViewBuilder content: () -> Content) {
+    self.alignment = alignment; self.spacing = spacing; self.content = content()
+  }
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    r.container(Self.self, kind: .hstack, layout: LayoutProps(alignment: SIMD2(0, view.alignment.rawValue), spacing: view.spacing), content: view.content)
+  }
+}
+
+/// Наложение (нода .zstack): дети по alignment, размер — объединение детей.
+public struct ZStack<Content: View>: PrimitiveView {
+  public var alignment: Alignment
+  public let content: Content
+  public init(alignment: Alignment = .center, @ViewBuilder content: () -> Content) {
+    self.alignment = alignment; self.content = content()
+  }
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    r.container(Self.self, kind: .zstack, layout: LayoutProps(alignment: view.alignment.simd), content: view.content)
+  }
+}
+
+/// Растяжимый пробел в стеке (нода .spacer, flexGrow 1).
+public struct Spacer: PrimitiveView, Equatable {
+  public nonisolated init() {}
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    r.leaf(Self.self, kind: .spacer, layout: LayoutProps(flexGrow: 1))
+  }
+}
