@@ -1004,22 +1004,26 @@ private struct Screen: View {
   r.tree.layout(root: root, constraints: .tight(SIMD2(100, 50)))
   #expect(r.tree.frames[Int(kids[0])].size == SIMD2(10, 10))
   #expect(abs(r.tree.frames[Int(kids[1])].size.x + r.tree.frames[Int(kids[2])].size.x - 82) < 0.001)
-  #expect(r.tree.frames[Int(kids[2])].size.x == 82 * 2 / 3)
+  #expect(abs(r.tree.frames[Int(kids[2])].size.x - Float(82) * 2 / 3) < 0.001)
   #expect(r.tree.frames[Int(kids[0])].origin.y == 40)     // bottom alignment: 50 - 10
 }
 
 @Test @UIActor func zstackAlignmentAndFrameBounds() {
   var r = Reconciler()
   let root = r.tree.makeNode(.zstack)
+  // ZStack под loose-constraints корня ужимается до объединения детей (Flutter/SwiftUI): большой rect задаёт
+  // размер 100×100, маленький встаёт по .bottomTrailing в (80, 80); frame(min/max) ограничивает ребёнка.
   r.setRoot(ZStack(alignment: .bottomTrailing) {
-    Rectangle(fill: red).frame(minWidth: 5, maxWidth: 20, minHeight: 5, maxHeight: 20)
+    Rectangle(fill: red).frame(width: 100, height: 100)
+    Rectangle(fill: blue).frame(minWidth: 5, maxWidth: 20, minHeight: 5, maxHeight: 20)
   }, under: root)
   let z = r.tree.children(of: root)[0]
   #expect(r.tree.layoutProps[Int(z)].alignment == SIMD2(1, 1))
-  let f = r.tree.children(of: z)[0]
-  #expect(r.tree.layoutProps[Int(f)].minSize == SIMD2(5, 5) && r.tree.layoutProps[Int(f)].maxSize == SIMD2(20, 20))
-  r.tree.layout(root: root, constraints: .tight(SIMD2(100, 100)))
-  #expect(r.tree.frames[Int(f)].size == SIMD2(20, 20) && r.tree.frames[Int(f)].origin == SIMD2(80, 80))
+  let kids = r.tree.children(of: z)
+  #expect(r.tree.layoutProps[Int(kids[1])].minSize == SIMD2(5, 5) && r.tree.layoutProps[Int(kids[1])].maxSize == SIMD2(20, 20))
+  r.tree.layout(root: root, constraints: .tight(SIMD2(200, 200)))
+  #expect(r.tree.frames[Int(z)].size == SIMD2(100, 100))
+  #expect(r.tree.frames[Int(kids[1])].size == SIMD2(20, 20) && r.tree.frames[Int(kids[1])].origin == SIMD2(80, 80))
 }
 ```
 
