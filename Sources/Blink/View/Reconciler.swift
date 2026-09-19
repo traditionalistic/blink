@@ -76,6 +76,15 @@
     prevNode = n
   }
 
+  /// Ставит на курсор все верхние render-ноды поддерева элемента (пропущенное поддерево могло переехать —
+  /// ForEach переставляет элементы, а ноды двигает только place). Нода, уже стоящая на месте, стоит O(1).
+  mutating func placeNodes(of e: Int32) {
+    let n = store.elements[Int(e)].node
+    if n != RenderTree.none { place(n); return }
+    var c = store.elements[Int(e)].firstChild
+    while c != ElementStore.none { placeNodes(of: c); c = store.elements[Int(c)].nextSibling }
+  }
+
   /// Дети элемента e: сохранить курсор, обойти body, удалить несопоставленных старых, восстановить курсор.
   mutating func children(of e: Int32, _ body: (inout Reconciler) -> Void) {
     let saved = (parentElement, prevElement, cursor)
@@ -151,8 +160,7 @@
       let flags = store.elements[Int(e)].flags
       if !flags.contains(.needsBuild) && V._isEqual(box.view, v) {
         if flags.contains(.hasDirtyChild) { descendDirty(e) }
-        let last = lastNode(of: e)
-        if last != RenderTree.none { prevNode = last }
+        placeNodes(of: e)
         return
       }
       box.view = v
@@ -198,6 +206,8 @@
 
   /// Та же последовательность id → сопоставление по позиции без словаря. Иначе: словарь старых id → элемент,
   /// каждый существующий элемент переставляется на позицию курсора, новые создаются, не встретившиеся удаляются.
+  /// Инвариант: `box.ids` — id актуальных детей элемента, по порядку; дубликаты и лишние старые дети,
+  /// не попавшие в этот список, вычищаются при построении словаря.
   mutating func forEach<D: RandomAccessCollection, ID: Hashable, C: View>(_ v: ForEach<D, ID, C>) {
     let (e, _) = match(ForEach<D, ID, C>.self, node: nil) { ForEachBox<ID>() }
     let box = unsafeDowncast(store.boxes[Int(e)]!, to: ForEachBox<ID>.self)
@@ -214,11 +224,16 @@
     } else {
       box.index.removeAll(keepingCapacity: true)
       var c = cursor, i = 0
-      while c != ElementStore.none { box.index[box.ids[i]] = c; i += 1; c = store.elements[Int(c)].nextSibling }
+      while c != ElementStore.none {
+        let next = store.elements[Int(c)].nextSibling
+        if i < box.ids.count, box.index[box.ids[i]] == nil { box.index[box.ids[i]] = c } else { removeElement(c) }
+        i += 1; c = next
+      }
       box.ids.removeAll(keepingCapacity: true)
       for d in v.data {
         let id = d[keyPath: v.id]
         box.ids.append(id)
+        var wasNew = false
         if let old = box.index.removeValue(forKey: id) {
           if old != cursor {                       // переставить старый элемент на позицию курсора
             store.detach(old)
@@ -227,8 +242,10 @@
           cursor = old
         } else {
           cursor = ElementStore.none               // нового id не было: match создаст элемент после prevElement
+          wasNew = true
         }
         child(v.content(d))
+        if wasNew { cursor = store.elements[Int(prevElement)].nextSibling }   // восстановить позиционный курсор после вставки
       }
       for (_, old) in box.index { removeElement(old) }
       box.index.removeAll(keepingCapacity: true)

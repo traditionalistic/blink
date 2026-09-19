@@ -15,10 +15,11 @@ private struct ListView: View {
 }
 
 @UIActor private func rects(_ r: Reconciler, _ root: Int32) -> [Int32] { r.tree.children(of: r.tree.children(of: root)[0]) }
-@UIActor private func forEachBox(_ r: Reconciler) -> ForEachBox<Int> {
+@UIActor private func forEachElement(_ r: Reconciler) -> Int32 {
   // ListView → VStack → ForEach
-  r.store.boxes[Int(r.store.children(of: r.store.children(of: r.rootElement)[0])[0])] as! ForEachBox<Int>
+  r.store.children(of: r.store.children(of: r.rootElement)[0])[0]
 }
+@UIActor private func forEachBox(_ r: Reconciler) -> ForEachBox<Int> { r.store.boxes[Int(forEachElement(r))] as! ForEachBox<Int> }
 
 @Test @UIActor func reorderInsertRemoveKeepNodesPerID() {
   var r = Reconciler()
@@ -79,4 +80,40 @@ private struct Grid: View {
   r.setRoot(VStack { ForEach(["a", "bb"], id: \.count) { s in Rectangle(fill: RGBA(r: Float(s.count), g: 0, b: 0)) } }, under: root)
   let n = rects(r, root)
   #expect(n.count == 2 && r.tree.paint[Int(n[1])].fill.r == 2)
+}
+
+/// Row.body всегда Rectangle(fill: item.color) — при неизменном Item реконсиляция пропускает body по Equatable
+/// (composite skip). Ноды такого поддерева не должны застревать на старом месте после перестановки элементов.
+private struct Row: View, Equatable {
+  let item: Item
+  var body: some View { Rectangle(fill: item.color) }
+}
+private struct RowList: View {
+  var items: [Item]
+  var body: some View {
+    VStack { ForEach(items) { i in Row(item: i) } }
+  }
+}
+
+@Test @UIActor func reorderPlacesSkippedEquatableSubtrees() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(RowList(items: [Item(id: 1, color: c1), Item(id: 2, color: c2), Item(id: 3, color: c3)]), under: root)
+  let n = rects(r, root)
+  #expect(n.count == 3)
+  r.setRoot(RowList(items: [Item(id: 3, color: c3), Item(id: 1, color: c1), Item(id: 2, color: c2)]), under: root)
+  #expect(rects(r, root) == [n[2], n[0], n[1]] && r.tree.freeList.isEmpty)   // Row не пересобирался (Equatable), но нода переехала
+}
+
+@Test @UIActor func duplicateIDsDoNotLeakOrCrash() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  func pass(_ items: [Item]) {
+    r.setRoot(ListView(items: items), under: root)
+    #expect(r.store.children(of: forEachElement(r)).count == forEachBox(r).ids.count)
+  }
+  pass([Item(id: 1, color: c1), Item(id: 1, color: c1), Item(id: 2, color: c2)])
+  pass([Item(id: 2, color: c2), Item(id: 1, color: c1), Item(id: 1, color: c1)])
+  pass([Item(id: 1, color: c1), Item(id: 2, color: c2)])
+  #expect(r.tree.count == 2 + rects(r, root).count)   // root, vstack, и по одной ноде на живую строку
 }
