@@ -98,6 +98,33 @@ import Testing
   #expect(t.children(of: root) == [other, c, a] && t.nodes[Int(root)].lastChild == a)
 }
 
+@Test func detachFirstAndOnlyChild() {
+  // Первый ребёнок среди нескольких: в цикле detachChild s == i на самой первой итерации, prev остаётся none.
+  var t = RenderTree()
+  let root = t.makeNode(.hstack)
+  let a = t.makeNode(.rect), b = t.makeNode(.rect), c = t.makeNode(.rect)
+  t.appendChild(a, to: root); t.appendChild(b, to: root); t.appendChild(c, to: root)
+  t.layout(root: root, constraints: .tight(SIMD2(30, 30)))
+  #expect(!t.isDirty(root))
+  t.detachChild(a)
+  #expect(t.children(of: root) == [b, c])
+  #expect(t.nodes[Int(root)].firstChild == b && t.nodes[Int(root)].lastChild == c)   // firstChild сдвинулся, lastChild не тронут
+  #expect(t.nodes[Int(a)].parent == RenderTree.none && t.nodes[Int(a)].nextSibling == RenderTree.none)
+  #expect(t.isDirty(root))
+
+  // Единственный ребёнок: prev остаётся none и после цикла next тоже none — firstChild и lastChild гаснут оба.
+  var solo = RenderTree()
+  let onlyParent = solo.makeNode(.frame), onlyChild = solo.makeNode(.rect)
+  solo.appendChild(onlyChild, to: onlyParent)
+  solo.layout(root: onlyParent, constraints: .tight(SIMD2(10, 10)))
+  #expect(!solo.isDirty(onlyParent))
+  solo.detachChild(onlyChild)
+  #expect(solo.children(of: onlyParent) == [])
+  #expect(solo.nodes[Int(onlyParent)].firstChild == RenderTree.none && solo.nodes[Int(onlyParent)].lastChild == RenderTree.none)
+  #expect(solo.nodes[Int(onlyChild)].parent == RenderTree.none && solo.nodes[Int(onlyChild)].nextSibling == RenderTree.none)
+  #expect(solo.isDirty(onlyParent))
+}
+
 @Test func boxConstraintsAndPaintHelpers() {
   let c = BoxConstraints(min: SIMD2(10, 0), max: SIMD2(100, .infinity))
   #expect(c.constrain(SIMD2(5, 5)) == SIMD2(10, 5))
