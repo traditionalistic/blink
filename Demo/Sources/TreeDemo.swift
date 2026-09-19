@@ -7,6 +7,7 @@ import Blink
   nonisolated let scene: Scene
   private var rows: [Int32] = []
   private var task: Task<Void, Never>?
+  private var t0: Double = 0   // база отсчёта: см. start()
 
   nonisolated init(viewport: SIMD2<Float>) {
     scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.08, g: 0.08, b: 0.1), root: .vstack)
@@ -15,10 +16,14 @@ import Blink
   func start() {
     guard task == nil else { return }
     if rows.isEmpty { buildGrid() }
+    // Фаза — время от старта, а не абсолютный CACurrentMediaTime: у Float32 ulp на величине «секунды с
+    // загрузки» (10^5…10^6) уже 8…31 мс, соседние тики схлопывались бы в одно значение, setLayout не менял бы
+    // дерево, commit() возвращал бы false — кадр не рисуется и не попадает в fps.
+    t0 = CACurrentMediaTime()
     // ponytail: тик по Task.sleep; планировщик кадров по vsync и коалесцирование — подпроект 3.
     task = Task { @UIActor [self] in
       while !Task.isCancelled {
-        tick(Float(CACurrentMediaTime()))
+        tick(Float(CACurrentMediaTime() - t0))
         scene.commit()
         try? await Task.sleep(for: .milliseconds(8))
       }
