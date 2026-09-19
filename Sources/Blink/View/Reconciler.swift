@@ -194,6 +194,51 @@
     store.elements[Int(e)].flags.subtract(.hasDirtyChild)
   }
 
+  // MARK: - ForEach
+
+  /// Та же последовательность id → сопоставление по позиции без словаря. Иначе: словарь старых id → элемент,
+  /// каждый существующий элемент переставляется на позицию курсора, новые создаются, не встретившиеся удаляются.
+  mutating func forEach<D: RandomAccessCollection, ID: Hashable, C: View>(_ v: ForEach<D, ID, C>) {
+    let (e, _) = match(ForEach<D, ID, C>.self, node: nil) { ForEachBox<ID>() }
+    let box = unsafeDowncast(store.boxes[Int(e)]!, to: ForEachBox<ID>.self)
+    let saved = (parentElement, prevElement, cursor)
+    parentElement = e; prevElement = ElementStore.none; cursor = store.elements[Int(e)].firstChild
+
+    var same = box.ids.count == v.data.count
+    if same {
+      var i = 0
+      for d in v.data { if box.ids[i] != d[keyPath: v.id] { same = false; break }; i += 1 }
+    }
+    if same {
+      for d in v.data { child(v.content(d)) }
+    } else {
+      box.index.removeAll(keepingCapacity: true)
+      var c = cursor, i = 0
+      while c != ElementStore.none { box.index[box.ids[i]] = c; i += 1; c = store.elements[Int(c)].nextSibling }
+      box.ids.removeAll(keepingCapacity: true)
+      for d in v.data {
+        let id = d[keyPath: v.id]
+        box.ids.append(id)
+        if let old = box.index.removeValue(forKey: id) {
+          if old != cursor {                       // переставить старый элемент на позицию курсора
+            store.detach(old)
+            store.insertChild(old, into: e, after: prevElement)
+          }
+          cursor = old
+        } else {
+          cursor = ElementStore.none               // нового id не было: match создаст элемент после prevElement
+        }
+        child(v.content(d))
+      }
+      for (_, old) in box.index { removeElement(old) }
+      box.index.removeAll(keepingCapacity: true)
+      cursor = ElementStore.none
+    }
+    removeLeftovers()
+    (parentElement, prevElement, cursor) = saved
+    finish(e)
+  }
+
   // MARK: - Навигация по нодам (для точечного rebuild и пропусков)
 
   /// Ближайшая render-нода над элементом (или корневая).
