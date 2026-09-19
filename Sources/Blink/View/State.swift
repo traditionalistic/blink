@@ -8,13 +8,16 @@
 /// типизированный StateBox<T>, когда бенч покажет.
 @UIActor public final class StateBox {
   var value: Any
-  let element: Int32
+  /// none — элемент удалён: слот уже во freeList и мог достаться чужому элементу, звать invalidate по нему нельзя.
+  public private(set) var element: Int32
   unowned let owner: (any Invalidating)?
   init(_ value: Any, element: Int32, owner: (any Invalidating)?) {
     self.value = value; self.element = element; self.owner = owner
   }
+  func markDead() { element = ElementStore.none }
   func set(_ v: Any) {
     value = v
+    guard element != ElementStore.none else { return }
     owner?.invalidate(element: element)
   }
 }

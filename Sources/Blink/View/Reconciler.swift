@@ -249,10 +249,14 @@ final class ViewBox<V: View>: ElementBox {
   var hasDynamicProperties = true    // после первого Mirror-прохода без динамических свойств → false, Mirror не зовём
   init(_ v: V) { view = v }
   override func rebuild(_ r: inout Reconciler, element e: Int32) {
-    let saved = (r.parentNode, r.prevNode)
+    // env — такой же курсор прохода, как parentNode/prevNode: без него точечная пересборка
+    // проштампует всё поддерево слотом 0, потеряв окружение .environment(...) над элементом.
+    let saved = (r.parentNode, r.prevNode, r.env)
     r.parentNode = r.nearestNode(above: e)
     r.prevNode = r.nodeBefore(e)
+    r.env = r.store.elements[Int(e)].env
     r.rebuild(self, e)
-    (r.parentNode, r.prevNode) = saved
+    (r.parentNode, r.prevNode, r.env) = saved
   }
+  override func willFree() { for s in states { s.markDead() } }
 }

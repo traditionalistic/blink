@@ -118,3 +118,19 @@ private struct Screen: View {
   c.count = 9                                          // ещё не в иерархии: некуда писать
   #expect(c.count == 1)
 }
+
+@Test @UIActor func staleBindingAfterRemovalDoesNotInvalidate() {
+  let spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Screen(), under: root)
+  let kids = tupleChildren(r)
+  let b = (r.store.boxes[Int(kids[1])] as! ViewBox<Counter>).view.$count
+  r.setRoot(VStack { Rectangle(fill: red) }, under: root)   // другой корневой тип → всё поддерево Screen удалено
+  let before = spy.invalidated
+  b.wrappedValue = 7                                        // мёртвый бокс: значение пишется, invalidate не уходит
+  #expect(b.wrappedValue == 7 && spy.invalidated == before)
+  #expect(r.store.elements[Int(kids[1])].flags.isEmpty)     // освобождённый слот не помечен задним числом
+  let recycled = r.store.make(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, box: nil, env: 0)
+  #expect(r.store.elements[Int(recycled)].flags == .needsBuild)   // слот из freeList приходит чистым
+}

@@ -34,6 +34,9 @@ public struct EnvironmentValues: Equatable, Sendable {
   public nonisolated init() {}
   /// Пересобрать элемент по его сохранённому значению (после мутации @State). Реализует ViewBox (Reconciler.swift).
   func rebuild(_ r: inout Reconciler, element: Int32) { preconditionFailure("у элемента нет пересобираемого body") }
+  /// Зовётся ElementStore.free перед тем, как бокс отпускается: слот элемента уходит во freeList и будет
+  /// переиспользован, поэтому всё, что переживает бокс (StateBox в сбежавшем Binding), должно замолчать.
+  func willFree() {}
 }
 
 /// SoA-хранилище элементов. Живёт на UIActor (внутри Scene); не Sendable — держит боксы.
@@ -107,6 +110,7 @@ public struct EnvironmentValues: Equatable, Sendable {
     while c != ElementStore.none { let next = elements[Int(c)].nextSibling; free(c); c = next }
     elements[n] = Element(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, env: 0)
     elements[n].flags = []
+    boxes[n]?.willFree()
     boxes[n] = nil
     freeList.append(i)
   }
