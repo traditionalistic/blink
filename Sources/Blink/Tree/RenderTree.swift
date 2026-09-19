@@ -1,0 +1,131 @@
+@frozen public enum NodeKind: UInt8, Sendable {
+  case free                    // слот во freeList
+  case rect, spacer            // листья
+  case padding, frame          // один ребёнок (firstChild)
+  case zstack, hstack, vstack  // контейнеры
+}
+
+@frozen public struct NodeFlags: OptionSet, Sendable {
+  public var rawValue: UInt8
+  public init(rawValue: UInt8) { self.rawValue = rawValue }
+  public static let needsLayout        = NodeFlags(rawValue: 1)
+  public static let hasDirtyDescendant = NodeFlags(rawValue: 2)
+  public static let laidOut            = NodeFlags(rawValue: 4)   // layoutCache и frames валидны
+  public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
+}
+
+/// 20 байт. Дети — связный список по индексам; lastChild даёт O(1) append.
+@frozen public struct Node: Equatable, Sendable {
+  public var kind: NodeKind
+  public var flags: NodeFlags
+  public var parent: Int32 = RenderTree.none
+  public var firstChild: Int32 = RenderTree.none
+  public var lastChild: Int32 = RenderTree.none
+  public var nextSibling: Int32 = RenderTree.none
+  public init(kind: NodeKind, flags: NodeFlags = .needsLayout) { self.kind = kind; self.flags = flags }
+}
+
+/// SoA-дерево (спек §4): индекс ноды — Int32, один и тот же во всех массивах. Классов на ноду нет.
+/// Мутации только через методы: они поддерживают dirty-флаги и paintGeneration.
+/// ponytail: freeList без compaction и без prevSibling — удаление O(siblings); поменять, когда реконсиляция упрётся.
+public struct RenderTree: Sendable {
+  public static let none: Int32 = -1
+
+  public internal(set) var nodes: ContiguousArray<Node> = []
+  public internal(set) var layout: ContiguousArray<LayoutProps> = []
+  public internal(set) var paint: ContiguousArray<PaintProps> = []
+  public internal(set) var frames: ContiguousArray<Rect> = []                 // результат layout, в координатах родителя
+  public internal(set) var layoutCache: ContiguousArray<BoxConstraints> = []  // constraints последнего layout, валидно при .laidOut
+  public internal(set) var freeList: ContiguousArray<Int32> = []
+  /// Растёт при каждом изменении paint-свойств: Scene по нему решает, пересобирать ли snapshot.
+  public internal(set) var paintGeneration: UInt64 = 0
+
+  public init() {}
+
+  /// Живых нод.
+  public var count: Int { nodes.count - freeList.count }
+
+  public mutating func makeNode(_ kind: NodeKind, layout l: LayoutProps = LayoutProps(), paint p: PaintProps = PaintProps()) -> Int32 {
+    precondition(kind != .free)
+    if let slot = freeList.popLast() {
+      let i = Int(slot)
+      nodes[i] = Node(kind: kind); layout[i] = l; paint[i] = p; frames[i] = .zero; layoutCache[i] = .unbounded
+      return slot
+    }
+    nodes.append(Node(kind: kind)); layout.append(l); paint.append(p); frames.append(.zero); layoutCache.append(.unbounded)
+    return Int32(nodes.count - 1)
+  }
+
+  /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.
+  public mutating func appendChild(_ child: Int32, to parent: Int32) {
+    let c = Int(child), p = Int(parent)
+    precondition(nodes[c].parent == RenderTree.none, "нода \(child) уже в дереве")
+    nodes[c].parent = parent
+    nodes[c].nextSibling = RenderTree.none
+    if nodes[p].lastChild == RenderTree.none { nodes[p].firstChild = child }
+    else { nodes[Int(nodes[p].lastChild)].nextSibling = child }
+    nodes[p].lastChild = child
+    markNeedsLayout(child)
+  }
+
+  /// Отцепляет поддерево и возвращает его слоты во freeList (дети раньше родителя). Родитель перекладывается.
+  public mutating func removeSubtree(_ i: Int32) {
+    let n = Int(i)
+    let parent = nodes[n].parent
+    if parent != RenderTree.none {
+      let p = Int(parent)
+      var prev = RenderTree.none, s = nodes[p].firstChild
+      while s != i { prev = s; s = nodes[Int(s)].nextSibling }
+      let next = nodes[n].nextSibling
+      if prev == RenderTree.none { nodes[p].firstChild = next } else { nodes[Int(prev)].nextSibling = next }
+      if nodes[p].lastChild == i { nodes[p].lastChild = prev }
+      markNeedsLayout(parent)
+    }
+    free(i)
+  }
+
+  private mutating func free(_ i: Int32) {
+    let n = Int(i)
+    var c = nodes[n].firstChild
+    while c != RenderTree.none { let next = nodes[Int(c)].nextSibling; free(c); c = next }
+    nodes[n] = Node(kind: .free, flags: [])
+    freeList.append(i)
+  }
+
+  /// needsLayout на ноде, hasDirtyDescendant вверх до корня. Останавливается на первом уже помеченном предке:
+  /// его путь до корня уже помечен.
+  public mutating func markNeedsLayout(_ i: Int32) {
+    nodes[Int(i)].flags.insert(.needsLayout)
+    var p = nodes[Int(i)].parent
+    while p != RenderTree.none {
+      let n = Int(p)
+      if nodes[n].flags.contains(.hasDirtyDescendant) { return }
+      nodes[n].flags.insert(.hasDirtyDescendant)
+      p = nodes[n].parent
+    }
+  }
+
+  public func isDirty(_ i: Int32) -> Bool { !nodes[Int(i)].flags.isDisjoint(with: .dirty) }
+
+  /// Пишет только если изменилось: равные props не делают ноду грязной.
+  public mutating func setLayout(_ i: Int32, _ p: LayoutProps) {
+    guard layout[Int(i)] != p else { return }
+    layout[Int(i)] = p
+    markNeedsLayout(i)
+  }
+
+  /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration.
+  public mutating func setPaint(_ i: Int32, _ p: PaintProps) {
+    guard paint[Int(i)] != p else { return }
+    paint[Int(i)] = p
+    paintGeneration &+= 1
+  }
+
+  /// Не для горячего пути (аллоцирует массив). Горячие циклы идут по firstChild/nextSibling напрямую.
+  public func children(of i: Int32) -> [Int32] {
+    var out: [Int32] = []
+    var c = nodes[Int(i)].firstChild
+    while c != RenderTree.none { out.append(c); c = nodes[Int(c)].nextSibling }
+    return out
+  }
+}
