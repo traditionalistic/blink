@@ -28,7 +28,7 @@
 
 /// Ссылка динамического свойства (@State, @Environment). Обёртка обязана хранить её ПЕРВЫМ stored-свойством:
 /// Reconciler.bind читает ссылку по офсету поля view без Mirror (решение 11) — как объект базового класса.
-@UIActor open class DynamicRef {
+@UIActor public class DynamicRef {
   nonisolated init() {}
   /// Привязать к боксам/окружению элемента перед body.
   func bind(_ b: inout PropertyBinder) {}

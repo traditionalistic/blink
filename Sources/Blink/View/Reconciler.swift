@@ -206,17 +206,20 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     box.states = b.boxes
   }
 
-  /// Один Mirror на тип: дети-обёртки → офсеты полей. Проверка тождества (объект по офсету == _ref) ловит обёртку,
-  /// у которой DynamicRef не первое stored-свойство. Вложенные обёртки (внутри других структур) не находятся —
-  /// как и раньше с Mirror.
+  /// Один Mirror на тип: дети-обёртки → офсеты полей. Проверка тождества сравнивает сырое слово по офсету
+  /// с адресом _ref обёртки БЕЗ ретейна (raw.load as: UnsafeRawPointer, не DynamicRef) — офсет может указывать
+  /// не на объект вовсе, и load(as: DynamicRef.self) до проверки удержал бы мусор как объект. Это ловит
+  /// обёртку, у которой DynamicRef не первое stored-свойство. Вложенные обёртки (внутри других структур)
+  /// не находятся — как и раньше с Mirror.
   private mutating func discover<V: View>(_ v: V, _ tid: ObjectIdentifier) -> PropertyLayout {
+    precondition(!(V.self is AnyObject.Type), "\(V.self): View-класс не поддерживается (офсеты полей считаются для структур)")
     var offsets: [Int] = []
     withUnsafePointer(to: v) { p in
       let raw = UnsafeRawPointer(p)
       for (i, child) in Mirror(reflecting: v).children.enumerated() {
         guard let dp = child.value as? any _DynamicProperty else { continue }
         let off = _childOffset(V.self, index: i)
-        precondition(raw.load(fromByteOffset: off, as: DynamicRef.self) === dp._ref,
+        precondition(raw.load(fromByteOffset: off, as: UnsafeRawPointer.self) == Unmanaged.passUnretained(dp._ref).toOpaque(),
                      "\(V.self): DynamicRef должен быть первым stored-свойством обёртки")
         offsets.append(off)
       }
@@ -343,7 +346,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 final class ViewBox<V: View>: ElementBox {
   var view: V
   var states: [StateBox] = []
-  var hasDynamicProperties = true    // после первого Mirror-прохода без динамических свойств → false, Mirror не зовём
+  var hasDynamicProperties = true    // false, если layout типа уже известен и пуст — тогда bind выходит сразу, Mirror не зовётся вовсе
   init(_ v: V) { view = v }
   override func rebuild(_ r: inout Reconciler, element e: Int32) {
     // env — такой же курсор прохода, как parentNode/prevNode: без него точечная пересборка

@@ -194,17 +194,20 @@ private struct Mixed: View {
 @Test @UIActor func bindingByOffsetReachesEveryWrapper() {
   var r = Reconciler()
   let root = r.tree.makeNode(.zstack)
-  r.setRoot(Mixed(n: 1, name: "x", flag: true), under: root)
+  r.setRoot(Mixed(n: 1, name: "x", flag: true).environment(\.font, Font(size: 30)), under: root)
   let layout = r.store.layouts[ObjectIdentifier(Mixed.self)]!
   #expect(layout.offsets.count == 3)
-  let box = r.store.boxes[Int(r.rootElement)] as! ViewBox<Mixed>
+  let element = r.store.children(of: r.rootElement)[0]        // Mixed под .environment(...)
+  let box = r.store.boxes[Int(element)] as! ViewBox<Mixed>
   #expect(box.states.count == 2 && box.view.a == 1 && box.view.b == "s")   // два бокса у @State; @Environment без бокса
-  #expect(box.view.font == Font())
+  #expect(box.view.font == Font(size: 30))                     // @Environment реально читает модификатор, не default
   box.view.a = 5
   #expect(box.states[0].value as? Int == 5)
-  r.setRoot(Mixed(n: 2, name: "y", flag: false), under: root)              // новое значение → те же боксы по офсетам
-  let box2 = r.store.boxes[Int(r.rootElement)] as! ViewBox<Mixed>
+  r.setRoot(Mixed(n: 2, name: "y", flag: false).environment(\.font, Font(size: 30)), under: root)   // новое значение → те же боксы по офсетам
+  let element2 = r.store.children(of: r.rootElement)[0]
+  let box2 = r.store.boxes[Int(element2)] as! ViewBox<Mixed>
   #expect(box2 === box && box2.view.a == 5 && box2.view.b == "s" && box2.view.n == 2)
+  #expect(box2.view.font == Font(size: 30))
   #expect(r.store.layouts.count == 1)                                       // Mirror был один раз на тип
 }
 
