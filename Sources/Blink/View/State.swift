@@ -26,9 +26,18 @@
   }
 }
 
-/// Свойство view, которому нужен бокс или окружение: @State, @Environment (Task 7).
+/// Ссылка динамического свойства (@State, @Environment). Обёртка обязана хранить её ПЕРВЫМ stored-свойством:
+/// Reconciler.bind читает ссылку по офсету поля view без Mirror (решение 11) — как объект базового класса.
+@UIActor open class DynamicRef {
+  nonisolated init() {}
+  /// Привязать к боксам/окружению элемента перед body.
+  func bind(_ b: inout PropertyBinder) {}
+}
+
+/// Свойство view, которому нужен бокс или окружение. Требование используется только при обнаружении
+/// (проверка, что по офсету лежит именно эта ссылка); горячий путь идёт через DynamicRef.bind.
 public protocol _DynamicProperty {
-  @UIActor func _bind(_ b: inout PropertyBinder)
+  @UIActor var _ref: DynamicRef { get }
 }
 
 /// Контекст привязки: выдаёт боксы по порядку объявления, создавая недостающие при первом проходе.
@@ -48,10 +57,11 @@ public protocol _DynamicProperty {
 /// Состояние view. Обёртка держит Ref (класс), который реконсиляция привязывает к StateBox элемента
 /// перед каждым body. До привязки чтение даёт initial, запись игнорируется (view ещё не в иерархии).
 @propertyWrapper public struct State<Value>: _DynamicProperty {
-  @UIActor final class Ref {
+  @UIActor final class Ref: DynamicRef {
     var box: StateBox?
     let initial: Value
     init(_ v: Value) { initial = v }
+    override func bind(_ b: inout PropertyBinder) { box = b.box { initial } }
   }
   let ref: Ref
 
@@ -71,9 +81,7 @@ public protocol _DynamicProperty {
     Binding(get: { self.wrappedValue }, set: { self.wrappedValue = $0 })
   }
 
-  @UIActor public func _bind(_ b: inout PropertyBinder) {
-    ref.box = b.box { ref.initial }
-  }
+  @UIActor public var _ref: DynamicRef { ref }
 }
 
 /// Ссылка на чужое состояние ($state). Замыкания — не горячий путь.

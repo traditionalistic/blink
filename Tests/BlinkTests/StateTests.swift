@@ -179,3 +179,42 @@ private struct Shell: View, Equatable {
   #expect(inner.count == 2 && r.tree.paint[Int(inner[0])].fill == green)
   #expect(!r.store.isDirty(r.rootElement))
 }
+
+/// Обёртки вперемешку с обычными полями: офсеты должны попасть ровно в @State/@Environment.
+private struct Mixed: View {
+  var n: Int
+  @State fileprivate var a = 1
+  var name: String
+  @Environment(\.font) fileprivate var font
+  @State fileprivate var b = "s"
+  var flag: Bool
+  var body: some View { Rectangle(fill: .white) }
+}
+
+@Test @UIActor func bindingByOffsetReachesEveryWrapper() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Mixed(n: 1, name: "x", flag: true), under: root)
+  let layout = r.store.layouts[ObjectIdentifier(Mixed.self)]!
+  #expect(layout.offsets.count == 3)
+  let box = r.store.boxes[Int(r.rootElement)] as! ViewBox<Mixed>
+  #expect(box.states.count == 2 && box.view.a == 1 && box.view.b == "s")   // два бокса у @State; @Environment без бокса
+  #expect(box.view.font == Font())
+  box.view.a = 5
+  #expect(box.states[0].value as? Int == 5)
+  r.setRoot(Mixed(n: 2, name: "y", flag: false), under: root)              // новое значение → те же боксы по офсетам
+  let box2 = r.store.boxes[Int(r.rootElement)] as! ViewBox<Mixed>
+  #expect(box2 === box && box2.view.a == 5 && box2.view.b == "s" && box2.view.n == 2)
+  #expect(r.store.layouts.count == 1)                                       // Mirror был один раз на тип
+}
+
+/// Тип без динамических свойств: пустой layout, bind выходит сразу.
+private struct Plain: View { var n: Int; var body: some View { Rectangle(fill: .white) } }
+
+@Test @UIActor func typeWithoutWrappersHasEmptyLayout() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Plain(n: 1), under: root)
+  #expect(r.store.layouts[ObjectIdentifier(Plain.self)]!.offsets.isEmpty)
+  #expect((r.store.boxes[Int(r.rootElement)] as! ViewBox<Plain>).hasDynamicProperties == false)
+}

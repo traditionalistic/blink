@@ -1,3 +1,8 @@
+/// Офсет i-го stored-свойства структуры — рантайм-вызов, которым пользуется сам Mirror
+/// (swift_reflectionMirror_recursiveChildOffset, ABI-стабилен с Swift 5.0). Индекс совпадает с индексом ребёнка Mirror.
+@_silgen_name("swift_reflectionMirror_recursiveChildOffset")
+private func _childOffset(_ type: Any.Type, index: Int) -> Int
+
 /// Один проход реконсиляции (спек §2, §8): чистая функция над (ElementStore, RenderTree) через inout.
 /// Курсор элементов: parentElement — чьих детей сопоставляем, prevElement — последний сопоставленный,
 /// cursor — следующий старый ребёнок для пробы по позиции. Курсор нод: parentNode — под какую render-ноду
@@ -180,23 +185,45 @@
     finish(e)
   }
 
-  /// Привязка @State/@Environment к боксам элемента через Mirror (решение 3). Тип без динамических
-  /// свойств после первого прохода помечается, и Mirror для него больше не создаётся — сначала по боксу,
-  /// затем по типу: новый бокс известного «пустого» типа Mirror не платит вовсе.
+  /// Привязка @State/@Environment к боксам элемента по офсетам полей (решение 11): Mirror — один раз на тип
+  /// (discover), дальше — чтение DynamicRef по офсету и bind. Тип без обёрток помечается в боксе и не платит ничего.
   mutating func bind<V: View>(_ box: ViewBox<V>, _ e: Int32) {
     guard box.hasDynamicProperties else { return }
     let tid = store.elements[Int(e)].typeID
-    if store.reflects[tid] == false { box.hasDynamicProperties = false; return }
+    let layout = store.layouts[tid] ?? discover(box.view, tid)
+    if layout.offsets.isEmpty { box.hasDynamicProperties = false; return }
     var b = PropertyBinder(element: e, owner: owner, boxes: box.states,
                            environment: store.environments[Int(store.elements[Int(e)].env)])
     box.states = []            // буфер уникален у binder'а: append без COW
-    var found = false
-    for child in Mirror(reflecting: box.view).children {
-      if let dp = child.value as? any _DynamicProperty { dp._bind(&b); found = true }
+    withUnsafePointer(to: box.view) { p in
+      let raw = UnsafeRawPointer(p)
+      var i = 0
+      while i < layout.offsets.count {
+        raw.load(fromByteOffset: layout.offsets[i], as: DynamicRef.self).bind(&b)
+        i += 1
+      }
     }
     box.states = b.boxes
-    box.hasDynamicProperties = found
-    store.reflects[tid] = found
+  }
+
+  /// Один Mirror на тип: дети-обёртки → офсеты полей. Проверка тождества (объект по офсету == _ref) ловит обёртку,
+  /// у которой DynamicRef не первое stored-свойство. Вложенные обёртки (внутри других структур) не находятся —
+  /// как и раньше с Mirror.
+  private mutating func discover<V: View>(_ v: V, _ tid: ObjectIdentifier) -> PropertyLayout {
+    var offsets: [Int] = []
+    withUnsafePointer(to: v) { p in
+      let raw = UnsafeRawPointer(p)
+      for (i, child) in Mirror(reflecting: v).children.enumerated() {
+        guard let dp = child.value as? any _DynamicProperty else { continue }
+        let off = _childOffset(V.self, index: i)
+        precondition(raw.load(fromByteOffset: off, as: DynamicRef.self) === dp._ref,
+                     "\(V.self): DynamicRef должен быть первым stored-свойством обёртки")
+        offsets.append(off)
+      }
+    }
+    let layout = PropertyLayout(offsets: offsets)
+    store.layouts[tid] = layout
+    return layout
   }
 
   /// Спуск по hasDirtyChild: needsBuild-элементы пересобираются через свой бокс, остальные не трогаются.

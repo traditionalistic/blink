@@ -35,6 +35,10 @@
   func willFree() {}
 }
 
+/// Офсеты полей-обёрток (@State/@Environment) в значении view: одна запись на тип, заполняет
+/// Reconciler.discover. Пустой список — динамических свойств нет.
+struct PropertyLayout { var offsets: [Int] }
+
 /// SoA-хранилище элементов. Живёт на UIActor (внутри Scene) и Sendable ровно по изоляции, а не по
 /// содержимому: в boxes лежат классы (ViewBox со @State). Отсюда инвариант — ни одно хранимое свойство
 /// не должно стать nonisolated: граф боксов обязан остаться на UIActor.
@@ -47,8 +51,9 @@
   public internal(set) var freeList: ContiguousArray<Int32> = []
   /// Слоты окружения удалённых модификаторов: pushEnvironment берёт оттуда, иначе таблица растёт вечно.
   var freeEnvironments: ContiguousArray<Int32> = []
-  /// Есть ли у типа view динамические свойства: первый бокс типа платит Mirror, остальные — только lookup.
-  var reflects: [ObjectIdentifier: Bool] = [:]
+  /// Офсеты полей-обёрток (@State/@Environment) в значении view: один Mirror на тип при первом bind,
+  /// дальше Reconciler.bind читает DynamicRef по офсету. Пустой список — динамических свойств нет.
+  var layouts: [ObjectIdentifier: PropertyLayout] = [:]
 
   public nonisolated init() {}
 

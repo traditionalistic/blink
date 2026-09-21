@@ -57,10 +57,13 @@ extension View {
 
 /// Чтение окружения в body. Привязывается вместе с @State (снимок значений элемента на момент rebuild).
 @propertyWrapper public struct Environment<Value>: _DynamicProperty {
-  @UIActor final class Ref { var values = EnvironmentValues() }
+  @UIActor final class Ref: DynamicRef {
+    var values = EnvironmentValues()
+    override func bind(_ b: inout PropertyBinder) { values = b.environment }
+  }
+  let ref = Ref()                        // первым: bind читает ссылку по офсету поля (решение 11)
   let key: KeyPath<EnvironmentValues, Value>
-  let ref = Ref()
   @UIActor public init(_ key: KeyPath<EnvironmentValues, Value>) { self.key = key }
   @UIActor public var wrappedValue: Value { ref.values[keyPath: key] }
-  @UIActor public func _bind(_ b: inout PropertyBinder) { ref.values = b.environment }
+  @UIActor public var _ref: DynamicRef { ref }
 }

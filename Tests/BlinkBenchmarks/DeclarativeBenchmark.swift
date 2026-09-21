@@ -99,6 +99,11 @@ final class DeclarativeBenchmark: XCTestCase {
       let allocs = MallocCounter.mallocs { scene.setContent(CellGrid()); scene.commit() }
       let total = median(30) { scene.setContent(CellGrid()); scene.commit() }
       print("composites 2k: \(total * 1000) ms, allocs \(allocs)")
+      #if !DEBUG
+      // Без Mirror на ячейку остаются State.Ref (1) и два замыкания Binding из CellRegistry.append (цена бенча):
+      // ~3 на ячейку + ForEach. Было 16002 с Mirror.
+      XCTAssertLessThan(allocs, 8000, "Mirror вернулся в bind?")
+      #endif
       #if os(iOS) && !targetEnvironment(simulator)
       XCTAssertLessThan(total, 0.004, "composites 2k: UIActor > 4 ms")
       #endif
