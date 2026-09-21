@@ -56,9 +56,11 @@ import Synchronization
   // commitTask?.cancel(): задача проверяет Task.isCancelled перед commit().
 
   /// Корневая view. Тот же тип → обновление значения (rebuild), другой → замена. Планирует commit.
+  /// Реконсиляция идёт здесь, а не в commit'е (он увидит уже чистое дерево), поэтому и стадию .build
+  /// записываем здесь: иначе полная пересборка не попадала бы в статистику вообще, и оверлей показывал бы 0.
   public func setContent<V: View>(_ v: V) {
     pendingStreak = 0
-    withReconciler { $0.setRoot(v, under: root) }
+    measure(.build) { withReconciler { $0.setRoot(v, under: root) } }
     schedule()
   }
 

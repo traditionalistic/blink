@@ -64,16 +64,16 @@ final class DeclarativeBenchmark: XCTestCase {
       let scene = Scene(viewport: SIMD2(393, 852))
       var phase: Float = 0
       for _ in 0..<3 { scene.setContent(BenchGrid(phase: phase)); scene.commit(); phase += 0.1 }   // прогрев
-      XCTAssertEqual(scene.tree.count, 4082)
+      XCTAssertEqual(scene.tree.count, 4082)   // 4081 нода содержимого + собственная корневая нода Scene
       let allocs = MallocCounter.mallocs { scene.setContent(BenchGrid(phase: phase)); scene.commit() }
       phase += 0.1
-      // stats.average(.build) здесь 0: commit меряет .build только для точечного rebuildDirty, а полную
-      // пересборку делает сам setContent, до commit'а (Task 8). Поэтому build-стадию меряем по setContent,
-      // а бюджет UIActor — по total, иначе оба ассерта на устройстве стали бы пустыми.
+      // Полную пересборку делает сам setContent, до commit'а (Task 8) — стадию .build он и записывает.
+      // Своя медиана всё равно нужна: stats.average усредняет по окну в 120 замеров, включая прогрев,
+      // и device-ассерт вешаем на неё; бюджет UIActor — на total.
       let build = median(30) { scene.setContent(BenchGrid(phase: phase)); phase += 0.1 }
       let total = median(30) { scene.setContent(BenchGrid(phase: phase)); scene.commit(); phase += 0.1 }
       let s = scene.stats
-      print("declarative 2k: setContent+commit \(total * 1000) ms, build (setContent) \(build * 1000) ms, layout avg \(s.average(.layout) * 1000) ms, snapshot avg \(s.average(.snapshot) * 1000) ms, allocs \(allocs) per rebuild")
+      print("declarative 2k: setContent+commit \(total * 1000) ms, build (setContent) \(build * 1000) ms, build avg \(s.average(.build) * 1000) ms, layout avg \(s.average(.layout) * 1000) ms, snapshot avg \(s.average(.snapshot) * 1000) ms, allocs \(allocs) per rebuild")
       #if os(iOS) && !targetEnvironment(simulator)
       XCTAssertLessThan(build, 0.002, "build 2k > 2 ms")
       XCTAssertLessThan(total, 0.004, "UIActor > 4 ms")

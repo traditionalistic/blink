@@ -71,7 +71,8 @@ private struct SelfWriter: View {
   let scene = Scene(viewport: SIMD2(100, 100))
   scene.setContent(Bar(width: 1))
   scene.commit()
+  #expect(scene.stats.average(.build) > 0)   // полную пересборку делает setContent — она же и есть build-стадия
   scene.invalidate(element: scene.rootElement)
   scene.commit()
-  #expect(scene.stats.average(.build) > 0)
+  #expect(scene.stats.average(.build) > 0)   // точечная пересборка из commit'а пишет в ту же стадию
 }
