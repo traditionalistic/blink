@@ -1,6 +1,7 @@
 @frozen public enum NodeKind: UInt8, Sendable {
   case free                    // слот во freeList
   case rect, spacer            // листья
+  case text, image             // листья с payload: texts[payload] / ImageID (Task 6)
   case padding, frame          // один ребёнок (firstChild)
   case zstack, hstack, vstack  // контейнеры
 }
@@ -49,6 +50,15 @@ public struct RenderTree: Sendable {
   /// Растёт при каждом изменении paint-свойств: Scene по нему решает, пересобирать ли snapshot.
   public internal(set) var paintGeneration: UInt64 = 0
 
+  /// Side-массив text-нод (решение 6): нода .text ссылается через Node.payload. shaped пишет layout.
+  public struct TextPayload: Sendable {
+    public var props: TextProps
+    public internal(set) var shaped: ShapedText?
+  }
+  public internal(set) var texts: ContiguousArray<TextPayload> = []
+  var freeTexts: ContiguousArray<Int32> = []
+  var textCache = TextCache()
+
   public init() {}
 
   /// Живых нод.
@@ -63,6 +73,28 @@ public struct RenderTree: Sendable {
     }
     nodes.append(Node(kind: kind)); layoutProps.append(l); paint.append(p); frames.append(.zero); layoutCache.append(.unbounded)
     return Int32(nodes.count - 1)
+  }
+
+  /// Нода .text. Цвет текста — paint.fill (по умолчанию белый).
+  public mutating func makeText(_ props: TextProps, paint p: PaintProps = PaintProps(fill: .white)) -> Int32 {
+    let n = makeNode(.text, paint: p)
+    setText(n, props)
+    return n
+  }
+
+  /// Пишет только если изменилось: shaped сбрасывается, нода → needsLayout. У свежей ноды (payload none)
+  /// выделяет слот в texts.
+  public mutating func setText(_ i: Int32, _ p: TextProps) {
+    precondition(nodes[Int(i)].kind == .text, "setText на ноде \(nodes[Int(i)].kind)")
+    var t = nodes[Int(i)].payload
+    if t == RenderTree.none {
+      if let slot = freeTexts.popLast() { t = slot } else { texts.append(TextPayload(props: p, shaped: nil)); t = Int32(texts.count - 1) }
+      nodes[Int(i)].payload = t
+    } else if texts[Int(t)].props == p {
+      return
+    }
+    texts[Int(t)] = TextPayload(props: p, shaped: nil)
+    markNeedsLayout(i)
   }
 
   /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.
@@ -115,6 +147,10 @@ public struct RenderTree: Sendable {
     let n = Int(i)
     var c = nodes[n].firstChild
     while c != RenderTree.none { let next = nodes[Int(c)].nextSibling; free(c); c = next }
+    if nodes[n].kind == .text, nodes[n].payload != RenderTree.none {
+      texts[Int(nodes[n].payload)].shaped = nil
+      freeTexts.append(nodes[n].payload)
+    }
     nodes[n] = Node(kind: .free, flags: [])
     freeList.append(i)
   }

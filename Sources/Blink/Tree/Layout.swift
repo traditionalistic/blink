@@ -3,6 +3,7 @@ extension RenderTree {
   /// снимает dirty-флаги. Чистая: результат зависит только от дерева и constraints. Нода без dirty-флагов
   /// и с теми же constraints пропускается вместе с поддеревом (кэш, спек §5). Origin корня — (0,0).
   public mutating func layout(root: Int32, constraints: BoxConstraints) {
+    textCache.nextGeneration()
     _ = layoutNode(root, constraints)
     frames[Int(root)].origin = .zero
   }
@@ -18,6 +19,8 @@ extension RenderTree {
     switch nodes[n].kind {
     case .rect: size = c.biggest
     case .spacer: size = c.min                       // в стеке растёт через flexGrow, см. layoutStack
+    case .text: size = layoutText(n, c)
+    case .image: size = c.biggest                   // без intrinsic size (решение 8): как rect
     case .padding: size = layoutPadding(n, c)
     case .frame: size = layoutFrame(n, c)
     case .zstack: size = layoutZStack(n, c)
@@ -31,6 +34,19 @@ extension RenderTree {
     nodes[n].flags.subtract(.dirty)
     nodes[n].flags.insert(.laidOut)
     return size
+  }
+
+  /// Intrinsic size текста под maxWidth = c.max.x, зажатый в constraints. Быстрый путь: у ноды уже есть shaped,
+  /// подходящий этой ширине (та же wrapWidth, либо без переносов и влезает) — ни словаря, ни хеша строки.
+  private mutating func layoutText(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
+    let t = Int(nodes[n].payload)
+    let maxWidth = c.max.x
+    if let s = texts[t].shaped, s.wrapWidth == maxWidth || (s.wrapWidth == .infinity && s.size.x <= maxWidth) {
+      return c.constrain(s.size)
+    }
+    let s = textCache.shaped(texts[t].props, maxWidth: maxWidth)
+    texts[t].shaped = s
+    return c.constrain(s.size)
   }
 
   private mutating func layoutPadding(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
