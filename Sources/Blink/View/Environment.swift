@@ -1,12 +1,5 @@
 public enum LayoutDirection: UInt8, Sendable { case leftToRight, rightToLeft }
 
-/// Шрифт v1: размер и вес. Shaping и метрики — подпроект 4.
-public struct Font: Equatable, Sendable {
-  public var size: Float
-  public var weight: Float
-  public init(size: Float = 17, weight: Float = 400) { self.size = size; self.weight = weight }
-}
-
 /// Окружение (спек §8, v1). Слот 0 в ElementStore.environments — значения по умолчанию.
 /// ponytail: layoutDirection только переносится; зеркалирование layout — подпроекты 5/7.
 public struct EnvironmentValues: Equatable, Sendable {
