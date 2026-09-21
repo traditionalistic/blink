@@ -13,19 +13,21 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
   }
 }
 
-/// Две сцены: дерево 2k нод с relayout (по умолчанию) и 20k rect напрямую в DisplayList. Двойной тап переключает.
+/// Три сцены по двойному тапу: дерево 2k нод (императивно), та же сетка через View (4081 нод), 20k rect в DisplayList.
 final class DemoViewController: UIViewController {
+  private enum Mode: CaseIterable { case tree, declarative, stress }
   private var loop: FrameLoop?
   private var overlayTimer: Timer?
   private let stress = StressScene(count: 20_000)
   private let tree = TreeDemo(viewport: SIMD2(393, 852))
-  private var useTree = true
+  private let decl = DeclarativeDemo(viewport: SIMD2(393, 852))
+  private var mode = Mode.tree
   private let label = UILabel()
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
-    let tree = tree
-    Task { @UIActor in tree.stop() }
+    let tree = tree, decl = decl
+    Task { @UIActor in tree.stop(); decl.stop() }
   }
 
   override func loadView() { view = BlinkHostView(frame: .zero) }
@@ -52,35 +54,52 @@ final class DemoViewController: UIViewController {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + 8, width: 270, height: 76)
+    label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + 8, width: 270, height: 92)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
-    let tree = tree
-    Task { @UIActor in tree.scene.viewport = vp }
+    let tree = tree, decl = decl
+    Task { @UIActor in tree.scene.viewport = vp; decl.scene.viewport = vp }
   }
 
-  @objc private func toggleScene() { useTree.toggle(); attachScene() }
+  @objc private func toggleScene() {
+    let all = Mode.allCases
+    mode = all[(all.firstIndex(of: mode)! + 1) % all.count]
+    attachScene()
+  }
 
   /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop().
   private func attachScene() {
     loop?.stop()
-    let tree = tree, useTree = useTree
-    Task { @UIActor in if useTree { tree.start() } else { tree.stop() } }
-    loop = try! (view as! BlinkHostView).attach(useTree ? tree.scene.source : stress)
+    let tree = tree, decl = decl, mode = mode
+    Task { @UIActor in
+      if mode == .tree { tree.start() } else { tree.stop() }
+      if mode == .declarative { decl.start() } else { decl.stop() }
+    }
+    let source: FrameSource = switch mode {
+      case .tree: tree.scene.source
+      case .declarative: decl.scene.source
+      case .stress: stress
+    }
+    loop = try! (view as! BlinkHostView).attach(source)
   }
 
   private func refreshOverlay() {
     guard let r = loop?.stats else { return }
     let ms = { (s: Double) in s * 1000 }
-    if useTree {
+    // fps — min(частота commit'ов, vsync): FrameLoop считает кадр только на новом поколении snapshot'а.
+    // encode — один renderer.encode: DisplayListBuilder и BatchBuilder отрабатывают внутри nextFrame до t0.
+    switch mode {
+    case .tree:
       let u = tree.scene.stats
-      // fps — это min(частота commit'ов TreeDemo, vsync): FrameLoop считает кадр только на новом поколении.
-      // encode — один renderer.encode: DisplayListBuilder и BatchBuilder отрабатывают внутри nextFrame, до
-      // того как FrameLoop берёт t0, поэтому третьему числу бенчмарка (display list + batches) здесь пары нет.
       label.text = String(format: " tree 2k  fps %.0f\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
-    } else {
+    case .declarative:
+      let u = decl.scene.stats
+      label.text = String(format: " view 4k  fps %.0f\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+                          ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
+    case .stress:
       label.text = String(format: " stress 20k  fps %.0f\n encode avg %.2f ms  p99 %.2f ms", r.fps, ms(r.average(.encode)), ms(r.p99(.encode)))
     }
   }
