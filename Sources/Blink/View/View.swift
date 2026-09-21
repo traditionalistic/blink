@@ -89,5 +89,7 @@ extension Optional: View where Wrapped: View {
   public static func buildEither<A: View, B: View>(first: A) -> _ConditionalContent<A, B> { .init(storage: .first(first)) }
   public static func buildEither<A: View, B: View>(second: B) -> _ConditionalContent<A, B> { .init(storage: .second(second)) }
   public static func buildOptional<V: View>(_ v: V?) -> V? { v }
+  /// `if #available(...)` в блоке: ветка отдаётся как есть, идентичность поддерева не меняется.
+  public static func buildLimitedAvailability<V: View>(_ v: V) -> V { v }
   public static func buildExpression<V: View>(_ v: V) -> V { v }
 }

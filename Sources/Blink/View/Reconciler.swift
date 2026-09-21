@@ -16,6 +16,8 @@
   var parentNode: Int32 = RenderTree.none
   var prevNode: Int32 = RenderTree.none
   var env: Int32 = 0
+  /// > 0 — внутри области, чьё окружение изменилось в этом проходе: Equatable-пропуск запрещён.
+  var envChanged = 0
 
   public init(owner: (any Invalidating)? = nil) { self.owner = owner }
 
@@ -125,22 +127,23 @@
 
   // MARK: - Примитивы
 
-  /// Лист с нодой kind: props в ноду, нода на место.
-  mutating func leaf<V: View>(_: V.Type, kind: NodeKind, layout: LayoutProps = LayoutProps(), paint: PaintProps = PaintProps()) {
+  /// Лист с нодой kind: props в ноду, нода на место. nil-props не пишутся вовсе — нода из makeNode
+  /// уже создана со значениями по умолчанию, и запись была бы сравнением с самой собой.
+  mutating func leaf<V: View>(_: V.Type, kind: NodeKind, layout: LayoutProps? = nil, paint: PaintProps? = nil) {
     let (e, _) = match(V.self, node: kind) { nil }
     let n = store.elements[Int(e)].node
-    tree.setLayout(n, layout)
-    tree.setPaint(n, paint)
+    if let layout { tree.setLayout(n, layout) }
+    if let paint { tree.setPaint(n, paint) }
     place(n)
     finish(e)
   }
 
   /// Контейнер с нодой kind: content ложится под неё.
-  mutating func container<V: View, C: View>(_: V.Type, kind: NodeKind, layout: LayoutProps = LayoutProps(), paint: PaintProps = PaintProps(), content: C) {
+  mutating func container<V: View, C: View>(_: V.Type, kind: NodeKind, layout: LayoutProps? = nil, paint: PaintProps? = nil, content: C) {
     let (e, _) = match(V.self, node: kind) { nil }
     let n = store.elements[Int(e)].node
-    tree.setLayout(n, layout)
-    tree.setPaint(n, paint)
+    if let layout { tree.setLayout(n, layout) }
+    if let paint { tree.setPaint(n, paint) }
     place(n)
     let saved = (parentNode, prevNode)
     parentNode = n; prevNode = RenderTree.none
@@ -153,12 +156,15 @@
 
   /// View с body: элемент без ноды, ViewBox хранит значение и StateBox'ы (Task 5).
   /// Не needsBuild и _isEqual → body не вызывается; dirty-потомки пересобираются точечно.
+  /// envChanged перебивает пропуск: под изменившимся окружением @Environment-ссылки надо перепривязать,
+  /// а листья — переставить с новыми props. Грубо (пересобирается вся область, не только её читатели),
+  /// зато без учёта того, кто какой ключ читает.
   public mutating func composite<V: View>(_ v: V) {
     let (e, created) = match(V.self, node: nil) { ViewBox(v) }
     let box = unsafeDowncast(store.boxes[Int(e)]!, to: ViewBox<V>.self)
     if !created {
       let flags = store.elements[Int(e)].flags
-      if !flags.contains(.needsBuild) && V._isEqual(box.view, v) {
+      if !flags.contains(.needsBuild) && envChanged == 0 && V._isEqual(box.view, v) {
         if flags.contains(.hasDirtyChild) { descendDirty(e) }
         placeNodes(of: e)
         return
@@ -175,9 +181,12 @@
   }
 
   /// Привязка @State/@Environment к боксам элемента через Mirror (решение 3). Тип без динамических
-  /// свойств после первого прохода помечается, и Mirror для него больше не создаётся.
+  /// свойств после первого прохода помечается, и Mirror для него больше не создаётся — сначала по боксу,
+  /// затем по типу: новый бокс известного «пустого» типа Mirror не платит вовсе.
   mutating func bind<V: View>(_ box: ViewBox<V>, _ e: Int32) {
     guard box.hasDynamicProperties else { return }
+    let tid = store.elements[Int(e)].typeID
+    if store.reflects[tid] == false { box.hasDynamicProperties = false; return }
     var b = PropertyBinder(element: e, owner: owner, boxes: box.states,
                            environment: store.environments[Int(store.elements[Int(e)].env)])
     box.states = []            // буфер уникален у binder'а: append без COW
@@ -187,6 +196,7 @@
     }
     box.states = b.boxes
     box.hasDynamicProperties = found
+    store.reflects[tid] = found
   }
 
   /// Спуск по hasDirtyChild: needsBuild-элементы пересобираются через свой бокс, остальные не трогаются.

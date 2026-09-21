@@ -67,6 +67,7 @@ import Synchronization
   /// От StateBox: его элемент пересобрать на следующем commit. Несколько мутаций за ход актора → один commit.
   /// Запись во время body → pending, применяется после прохода (ещё один commit, не цикл внутри этого).
   public func invalidate(_ box: StateBox) {
+    guard box.element != ElementStore.none else { return }   // бокс пережил свой элемент: метить нечего
     if committing { pending.append(box); return }
     pendingStreak = 0
     elements.markNeedsBuild(box.element)

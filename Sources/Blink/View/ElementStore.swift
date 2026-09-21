@@ -44,6 +44,10 @@
   public internal(set) var boxes: ContiguousArray<ElementBox?> = []
   public internal(set) var environments: ContiguousArray<EnvironmentValues> = [EnvironmentValues()]   // 0 = по умолчанию
   public internal(set) var freeList: ContiguousArray<Int32> = []
+  /// Слоты окружения удалённых модификаторов: pushEnvironment берёт оттуда, иначе таблица растёт вечно.
+  var freeEnvironments: ContiguousArray<Int32> = []
+  /// Есть ли у типа view динамические свойства: первый бокс типа платит Mirror, остальные — только lookup.
+  var reflects: [ObjectIdentifier: Bool] = [:]
 
   public nonisolated init() {}
 
@@ -108,6 +112,8 @@
     elements[n] = Element(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, env: 0)
     elements[n].flags = []
     boxes[n]?.willFree()
+    // Динамический каст только здесь: удаление элемента — путь структурных изменений, не горячий.
+    if let env = boxes[n] as? EnvironmentBox { freeEnvironments.append(env.slot) }
     boxes[n] = nil
     freeList.append(i)
   }
@@ -127,6 +133,10 @@
   public func isDirty(_ i: Int32) -> Bool { !elements[Int(i)].flags.isDisjoint(with: .dirty) }
 
   public mutating func pushEnvironment(_ v: EnvironmentValues) -> Int32 {
+    if let slot = freeEnvironments.popLast() {
+      environments[Int(slot)] = v
+      return slot
+    }
     environments.append(v)
     return Int32(environments.count - 1)
   }

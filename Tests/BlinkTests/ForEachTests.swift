@@ -117,3 +117,41 @@ private struct RowList: View {
   pass([Item(id: 1, color: c1), Item(id: 2, color: c2)])
   #expect(r.tree.count == 2 + rects(r, root).count)   // root, vstack, и по одной ноде на живую строку
 }
+
+/// @State строки переживает перестановку ForEach: тот же элемент, тот же бокс, та же нода.
+private let rowRed = RGBA(r: 1, g: 0, b: 0), rowGreen = RGBA(r: 0, g: 1, b: 0)
+private struct StatefulRow: View {
+  let id: Int
+  @State fileprivate var hits = 0
+  var body: some View { Rectangle(fill: hits > 0 ? rowGreen : rowRed) }
+}
+private struct StatefulList: View {
+  var ids: [Int]
+  var body: some View {
+    VStack { ForEach(ids, id: \.self) { StatefulRow(id: $0) } }
+  }
+}
+
+@Test @UIActor func stateSurvivesForEachReorder() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(StatefulList(ids: [1, 2, 3]), under: root)
+  let n = rects(r, root)
+  // StatefulList → VStack → ForEach
+  let fe = r.store.children(of: r.store.children(of: r.rootElement)[0])[0]
+  let rows = r.store.children(of: fe)
+  let box = r.store.boxes[Int(rows[1])] as! ViewBox<StatefulRow>
+  let rectElement = r.store.children(of: rows[1])[0]
+  #expect(r.store.elements[Int(rectElement)].node == n[1])
+  box.view.hits = 1                      // запись через StateBox строки id 2
+  r.store.markNeedsBuild(rows[1])
+  r.rebuildDirty()
+  #expect(r.tree.paint[Int(n[1])].fill == rowGreen)
+  r.setRoot(StatefulList(ids: [3, 1, 2]), under: root)
+  let moved = r.store.children(of: fe)
+  #expect(moved.count == 3 && moved[2] == rows[1])          // тот же слот элемента, просто в конце списка
+  #expect(r.store.boxes[Int(moved[2])] === box)             // тот же бокс — StateBox не пересоздан
+  #expect(r.store.children(of: moved[2]) == [rectElement] && r.store.elements[Int(rectElement)].node == n[1])
+  #expect(rects(r, root) == [n[2], n[0], n[1]])             // ноды переехали в новый порядок
+  #expect(r.tree.paint[Int(n[1])].fill == rowGreen)         // hits пережил переезд
+}

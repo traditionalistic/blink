@@ -72,3 +72,54 @@ private struct TintedStateful: View {
   #expect(r.tree.paint[Int(rectNode)].fill == red)
   #expect(r.store.elements[Int(element)].env == envSlot)
 }
+
+/// Final review: смена окружения над Equatable-composite обязана перебить пропуск по равенству —
+/// иначе @Environment-ссылки не перепривязываются, и смена темы/шрифта не меняет ничего.
+private struct Themed: View, Equatable {
+  var n: Int
+  @Environment(\.foregroundColor) private var color
+  /// == только по n: @Environment хранит класс-ref, синтезировать нечего. nonisolated — как у синтезированного.
+  nonisolated static func == (a: Self, b: Self) -> Bool { a.n == b.n }
+  var body: some View {
+    BodyCounter.hit("Themed")
+    return Rectangle(fill: color)
+  }
+}
+
+@Test @UIActor func environmentChangeRebuildsEqualCompositeScope() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  let fill = { r.tree.paint[Int(r.tree.children(of: r.tree.children(of: root)[0])[0])].fill }
+  let hits = { BodyCounter.counts["Themed", default: 0] }
+  let base = hits()
+  r.setRoot(VStack { Themed(n: 1) }.environment(\.foregroundColor, red), under: root)
+  #expect(fill() == red && hits() == base + 1)
+  r.setRoot(VStack { Themed(n: 1) }.environment(\.foregroundColor, green), under: root)
+  #expect(fill() == green && hits() == base + 2)   // окружение изменилось → Equatable-пропуск запрещён
+  r.setRoot(VStack { Themed(n: 1) }.environment(\.foregroundColor, green), under: root)
+  #expect(fill() == green && hits() == base + 2)   // окружение то же → body не пересчитывается
+}
+
+/// Слот окружения удалённого модификатора уходит в freeEnvironments и переиспользуется следующим.
+private struct Toggler: View {
+  var on: Bool
+  var body: some View {
+    VStack {
+      if on { Rectangle(fill: green).environment(\.foregroundColor, green) }
+      else { Rectangle(fill: red) }
+    }
+  }
+}
+
+@Test @UIActor func removedEnvironmentSlotsAreReused() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  var counts: [Int] = []
+  for _ in 0..<3 {
+    r.setRoot(Toggler(on: true), under: root)
+    counts.append(r.store.environments.count)
+    r.setRoot(Toggler(on: false), under: root)   // ветка else → модификатор удалён вместе со слотом
+  }
+  #expect(counts == [2, 2, 2])                   // слот 0 (по умолчанию) + один слот модификатора на все циклы
+  #expect(r.store.freeEnvironments.count == 1)
+}

@@ -150,3 +150,32 @@ private struct Screen: View {
   let recycled = r.store.make(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, box: nil, env: 0)
   #expect(r.store.elements[Int(recycled)].flags == .needsBuild)   // слот из freeList приходит чистым
 }
+
+/// Equatable-обёртка пропускает свой body, но грязного потомка обязана пересобрать (hasDirtyChild → descendDirty).
+private struct Shell: View, Equatable {
+  var tag: Int
+  var body: some View {
+    BodyCounter.hit("Shell")
+    return VStack { Counter(label: "in") }
+  }
+}
+
+@Test @UIActor func equatableSkipStillRebuildsDirtyChild() {
+  BodyCounter.reset()
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Shell(tag: 1), under: root)
+  let vsElement = r.store.children(of: r.rootElement)[0]
+  let counterElement = r.store.children(of: vsElement)[0]
+  let shellStack = r.tree.children(of: root)[0]
+  let order = r.tree.children(of: shellStack)
+  (r.store.boxes[Int(counterElement)] as! ViewBox<Counter>).view.count = 2
+  r.store.markNeedsBuild(counterElement)
+  r.setRoot(Shell(tag: 1), under: root)               // Equatable-равен, но с грязным потомком
+  #expect(BodyCounter.counts["Shell"] == 1)           // body обёртки пропущен
+  #expect(BodyCounter.counts["Counter"] == 2)         // ровно одна пересборка грязного потомка
+  #expect(r.tree.children(of: shellStack) == order)   // порядок нод под обёрткой цел
+  let inner = r.tree.children(of: order[0])
+  #expect(inner.count == 2 && r.tree.paint[Int(inner[0])].fill == green)
+  #expect(!r.store.isDirty(r.rootElement))
+}

@@ -24,7 +24,7 @@ final class EnvironmentBox: ElementBox {
 
 /// Переопределяет одно значение окружения для поддерева. Элемент без ноды; свой слот — в EnvironmentBox
 /// (Element.env для этого элемента — окружение родителя, как для любого элемента), при rebuild
-/// перезаписывается на месте. ponytail: слоты удалённых модификаторов не переиспользуются.
+/// перезаписывается на месте.
 public struct _EnvironmentModifier<Content: View, T>: PrimitiveView {
   let key: WritableKeyPath<EnvironmentValues, T>
   let value: T
@@ -34,11 +34,16 @@ public struct _EnvironmentModifier<Content: View, T>: PrimitiveView {
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: EnvironmentBox.self)
     var values = r.store.environments[Int(r.env)]
     values[keyPath: view.key] = view.value
+    // Значения изменились → поддерево обязано пересобраться целиком, даже если его Equatable-view равны:
+    // иначе @Environment-ссылки не перепривязываются (см. Reconciler.envChanged).
+    let changed = !created && r.store.environments[Int(box.slot)] != values
     if created { box.slot = r.store.pushEnvironment(values) }
     else { r.store.environments[Int(box.slot)] = values }
     let saved = r.env
     r.env = box.slot
+    if changed { r.envChanged += 1 }
     r.children(of: e) { $0.child(view.content) }
+    if changed { r.envChanged -= 1 }
     r.env = saved
     r.finish(e)
   }

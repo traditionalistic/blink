@@ -74,9 +74,33 @@ final class DeclarativeBenchmark: XCTestCase {
       let total = median(30) { scene.setContent(BenchGrid(phase: phase)); scene.commit(); phase += 0.1 }
       let s = scene.stats
       print("declarative 2k: setContent+commit \(total * 1000) ms, build (setContent) \(build * 1000) ms, build avg \(s.average(.build) * 1000) ms, layout avg \(s.average(.layout) * 1000) ms, snapshot avg \(s.average(.snapshot) * 1000) ms, allocs \(allocs) per rebuild")
+      #if !DEBUG
+      XCTAssertLessThan(allocs, 500, "потерян -cross-module-optimization? без него ~4163")
+      #endif
       #if os(iOS) && !targetEnvironment(simulator)
       XCTAssertLessThan(build, 0.002, "build 2k > 2 ms")
       XCTAssertLessThan(total, 0.004, "UIActor > 4 ms")
+      #endif
+      sem.signal()
+    }
+    sem.wait()
+  }
+
+  /// Полная пересборка 2000 composite-ячеек: CellGrid не Equatable, поэтому каждый setContent проходит
+  /// по всем Cell с их @State (bind + body), а не только по примитивам, как BenchGrid.
+  /// В цену входит и CellRegistry.append из Cell.body (по Binding на ячейку) — цена самого бенча, не слоя.
+  func testFullRebuildComposites() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      CellRegistry.bindings.removeAll()
+      let scene = Scene(viewport: SIMD2(393, 852))
+      for _ in 0..<3 { scene.setContent(CellGrid()); scene.commit() }   // прогрев
+      XCTAssertEqual(scene.tree.count, 4082)
+      let allocs = MallocCounter.mallocs { scene.setContent(CellGrid()); scene.commit() }
+      let total = median(30) { scene.setContent(CellGrid()); scene.commit() }
+      print("composites 2k: \(total * 1000) ms, allocs \(allocs)")
+      #if os(iOS) && !targetEnvironment(simulator)
+      XCTAssertLessThan(total, 0.004, "composites 2k: UIActor > 4 ms")
       #endif
       sem.signal()
     }

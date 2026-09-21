@@ -8,6 +8,9 @@ let package = Package(
   targets: [
     // -cross-module-optimization: view объявляются в другом модуле (тесты, демо), и без него дженерики
     // Reconciler/View не специализируются через границу модуля.
+    // Плата: unsafeFlags запрещены SwiftPM в зависимостях по версии, то есть пакет нельзя подключить как
+    // версионную удалённую зависимость. Blink подключается по пути (демо); бинарная поставка или @inlinable
+    // на горячих дженериках — решение отдельным подпроектом, когда появится внешний потребитель.
     .target(name: "Blink", resources: [.process("Render/Shaders.metal")],
             swiftSettings: [.unsafeFlags(["-cross-module-optimization"], .when(configuration: .release))]),
     .testTarget(name: "BlinkTests", dependencies: ["Blink"]),
