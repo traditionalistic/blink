@@ -36,8 +36,10 @@ struct Grid: View {
     t0 = CACurrentMediaTime()   // elapsed, не абсолютное время: см. TreeDemo
     // ponytail: тик по Task.sleep 4 мс, как в TreeDemo; setContent сам планирует commit, явный commit() здесь —
     // чтобы стадии попали в этот же тик (плановый commit потом находит чистое дерево и стоит ~0).
-    task = Task { @UIActor [self] in
+    task = Task { @UIActor [weak self] in
       while !Task.isCancelled {
+        // weak: без stop() цикл иначе держал бы себя вечно (задача владеет self, self — задачей).
+        guard let self else { return }
         scene.setContent(Grid(phase: Float(CACurrentMediaTime() - t0)))
         scene.commit()
         try? await Task.sleep(for: .milliseconds(4), tolerance: .zero)

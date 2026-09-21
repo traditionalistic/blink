@@ -25,8 +25,10 @@ import Blink
     // nextFrame вернул true, то есть на новом поколении snapshot'а. Период тика при 8 мс — это 8 мс + tick +
     // commit + leeway таймера, то есть заведомо больше 8.33 мс, и оверлей показывал бы ~105–115 даже когда
     // все стадии внутри бюджета. Вдвое более частый тик упирает fps в vsync, а не в собственный сон цикла.
-    task = Task { @UIActor [self] in
+    task = Task { @UIActor [weak self] in
       while !Task.isCancelled {
+        // weak: без stop() цикл иначе держал бы себя вечно (задача владеет self, self — задачей).
+        guard let self else { return }
         tick(Float(CACurrentMediaTime() - t0))
         scene.commit()
         try? await Task.sleep(for: .milliseconds(4), tolerance: .zero)

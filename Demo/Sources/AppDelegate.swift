@@ -88,15 +88,22 @@ final class DemoViewController: UIViewController {
     let ms = { (s: Double) in s * 1000 }
     // fps — min(частота commit'ов, vsync): FrameLoop считает кадр только на новом поколении snapshot'а.
     // encode — один renderer.encode: DisplayListBuilder и BatchBuilder отрабатывают внутри nextFrame до t0.
+    // Debug собирается без -cross-module-optimization и медленнее Release в 4–5 раз: бюджет устройства
+    // судим только по Release-сборке, поэтому Debug честно подписан в первой строке оверлея.
+    #if DEBUG
+    let cfg = " [debug]"
+    #else
+    let cfg = ""
+    #endif
     switch mode {
     case .tree:
       let u = tree.scene.stats
-      label.text = String(format: " tree 2k  fps %.0f\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+      label.text = String(format: " tree 2k  fps %.0f\(cfg)\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
     case .declarative:
       let u = decl.scene.stats
-      label.text = String(format: " view 4k  fps %.0f\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+      label.text = String(format: " view 4k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .stress:
