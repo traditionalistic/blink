@@ -5,7 +5,7 @@ private let red = RGBA(r: 1, g: 0, b: 0), green = RGBA(r: 0, g: 1, b: 0)
 
 @UIActor final class DirtySpy: Invalidating {
   var invalidated: [Int32] = []
-  func invalidate(element: Int32) { invalidated.append(element) }
+  func invalidate(_ box: StateBox) { invalidated.append(box.element) }
 }
 
 @UIActor enum BodyCounter {
@@ -111,6 +111,22 @@ private struct Screen: View {
   let b = c.$count
   b.wrappedValue = 7
   #expect(c.count == 7 && spy.invalidated == [r.rootElement])
+}
+
+/// Сбежавший Binding переживает свою Scene: сцену рушит целиком, willFree() по её элементам не зовётся,
+/// и бокс остаётся «живым». owner weak → запись просто кладёт значение; unowned дал бы trap.
+@Test @UIActor func bindingOutlivesItsScene() async {
+  var scene: Scene? = Scene(viewport: SIMD2(100, 100))
+  let c = Counter(label: "z")
+  scene!.setContent(c)
+  let b = c.$count
+  await scene!.commitTask?.value          // плановый commit отработал и отпустил self
+  weak var dead: Scene?
+  dead = scene
+  scene = nil
+  #expect(dead == nil)                    // сцена действительно освобождена, иначе тест ничего не проверяет
+  b.wrappedValue = 42                     // owner уже nil: значение пишется, invalidate никуда не уходит
+  #expect(b.wrappedValue == 42)
 }
 
 @Test @UIActor func writeBeforeBindingIsIgnored() {

@@ -6,19 +6,28 @@ import Synchronization
   public var tree: RenderTree
   public let root: Int32
   public var viewport: SIMD2<Float> {
-    didSet { if viewport != oldValue { tree.markNeedsLayout(root) } }
+    didSet {
+      guard viewport != oldValue else { return }
+      // Смена viewport приходит хопом с main thread (см. демо) и внутрь синхронного commit'а попасть не может.
+      // Если попала — tree сейчас выменяно в Reconciler и пустое, markNeedsLayout(root) ушёл бы за границы.
+      precondition(!committing, "viewport меняют во время реконсиляции: дерево выменяно в Reconciler")
+      tree.markNeedsLayout(root)
+    }
   }
   public nonisolated let source: SnapshotSource
 
   /// Element-дерево декларативного слоя (пусто до setContent). Императивный доступ к tree остаётся.
-  public var elements = ElementStore()
+  public internal(set) var elements = ElementStore()
   public internal(set) var rootElement: Int32 = ElementStore.none
   /// Внутри прохода реконсиляции: elements/tree выменяны в Reconciler, трогать их нельзя.
   private var committing = false
-  /// Commit уже запланирован на следующий ход актора — следующие мутации в него и попадут.
-  private var scheduled = false
-  /// Элементы, которым нужен rebuild, но invalidate пришёл во время body (pending применяется после прохода).
-  private var pending: ContiguousArray<Int32> = []
+  /// Запланированный commit (nil — не запланирован); держит self до своего хода. internal: тесты его ждут.
+  var commitTask: Task<Void, Never>?
+  /// Боксы, чей элемент надо пересобрать, но invalidate пришёл во время body (применяется после прохода).
+  private var pending: ContiguousArray<StateBox> = []
+  /// Сколько commit'ов подряд запланировано из pending: body, пишущая своё состояние без условия, даёт
+  /// бесконечную пересборку. Сбрасывается любой инвалидацией извне прохода.
+  private var pendingStreak = 0
 
   // ponytail: два snapshot'а по очереди — Mutex в source всегда держит другой, запись идёт в уникальный буфер
   // без COW. Если render thread ещё держит свою копию (nextFrame дольше кадра UIActor), будет одна COW-копия, не гонка.
@@ -33,38 +42,58 @@ import Synchronization
 
   public nonisolated init(viewport: SIMD2<Float>, clearColor: RGBA = .black, root kind: NodeKind = .zstack) {
     source = SnapshotSource(clearColor: clearColor)
-    self.viewport = viewport
     var t = RenderTree()
     let r = t.makeNode(kind)
     tree = t
     root = r
+    self.viewport = viewport   // после tree/root: didSet в init не зовётся, но порядок держим честным
   }
+
+  // deinit'а здесь нет намеренно. Задача планового commit'а захватывает self сильно, поэтому пока
+  // commitTask != nil, сцена жива; к моменту deinit тело задачи уже отработало и обнулило commitTask —
+  // отменять нечего. `isolated deinit` (чтобы всё же дотянуться до commitTask) требует macOS 15.4/iOS 18.4,
+  // а пакет собирается с macOS 15.0/iOS 18.0. Кому нужно снять плановый commit досрочно —
+  // commitTask?.cancel(): задача проверяет Task.isCancelled перед commit().
 
   /// Корневая view. Тот же тип → обновление значения (rebuild), другой → замена. Планирует commit.
   public func setContent<V: View>(_ v: V) {
+    pendingStreak = 0
     withReconciler { $0.setRoot(v, under: root) }
     schedule()
   }
 
-  /// От StateBox: элемент пересобрать на следующем commit. Несколько мутаций за ход актора → один commit.
+  /// От StateBox: его элемент пересобрать на следующем commit. Несколько мутаций за ход актора → один commit.
   /// Запись во время body → pending, применяется после прохода (ещё один commit, не цикл внутри этого).
+  public func invalidate(_ box: StateBox) {
+    if committing { pending.append(box); return }
+    pendingStreak = 0
+    elements.markNeedsBuild(box.element)
+    schedule()
+  }
+
+  /// Ручная пометка элемента (императивный доступ к элементам, тесты). Внутри прохода запрещена:
+  /// слоты в нём переезжают, и индекс, взятый до прохода, укажет не туда.
   public func invalidate(element: Int32) {
-    if committing { pending.append(element); return }
+    precondition(!committing, "invalidate(element:) во время реконсиляции: слот мог переехать")
+    pendingStreak = 0
     elements.markNeedsBuild(element)
     schedule()
   }
 
   private func schedule() {
-    guard !scheduled else { return }
-    scheduled = true
-    Task { @UIActor [self] in
-      scheduled = false
+    guard commitTask == nil else { return }
+    commitTask = Task { @UIActor [self] in
+      commitTask = nil
+      guard !Task.isCancelled else { return }
       commit()
     }
   }
 
   /// Забирает elements/tree в реконсилятор через swap (без COW) и возвращает.
   private func withReconciler(_ body: (inout Reconciler) -> Void) {
+    // Внутри прохода self.elements/tree пустые: вложенный setContent/commit реконсилировал бы пустой store,
+    // а его `committing = false` погасил бы флаг внешнего прохода.
+    precondition(!committing, "реентерантная реконсиляция: setContent/commit из body")
     var r = Reconciler(owner: self)
     swap(&r.store, &elements)
     swap(&r.tree, &tree)
@@ -77,8 +106,11 @@ import Synchronization
     swap(&r.tree, &tree)
     rootElement = r.rootElement
     if !pending.isEmpty {
-      for e in pending { elements.markNeedsBuild(e) }
+      // Бокс мог умереть тем же проходом (его элемент удалён) — слот уже во freeList, метить его нельзя.
+      for b in pending where b.element != ElementStore.none { elements.markNeedsBuild(b.element) }
       pending.removeAll(keepingCapacity: true)
+      pendingStreak += 1
+      assert(pendingStreak < 64, "body пишет своё состояние без условия — бесконечная пересборка")
       schedule()
     }
   }

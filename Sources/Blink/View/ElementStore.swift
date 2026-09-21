@@ -34,7 +34,9 @@
   func willFree() {}
 }
 
-/// SoA-хранилище элементов. Живёт на UIActor (внутри Scene); не Sendable — держит боксы.
+/// SoA-хранилище элементов. Живёт на UIActor (внутри Scene) и Sendable ровно по изоляции, а не по
+/// содержимому: в boxes лежат классы (ViewBox со @State). Отсюда инвариант — ни одно хранимое свойство
+/// не должно стать nonisolated: граф боксов обязан остаться на UIActor.
 @UIActor public struct ElementStore {
   public nonisolated static let none: Int32 = -1
 

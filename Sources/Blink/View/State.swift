@@ -1,6 +1,8 @@
 /// Кому StateBox сообщает о мутации. Scene (Task 8) реализует: needsBuild на элемент + планирование commit.
+/// Передаётся бокс, а не индекс: индекс — это слот, который тот же проход реконсиляции может освободить
+/// и отдать другому элементу, а бокс о своей смерти знает сам (markDead → element == none).
 @UIActor public protocol Invalidating: AnyObject {
-  func invalidate(element: Int32)
+  func invalidate(_ box: StateBox)
 }
 
 /// Персистентное хранилище одного динамического свойства элемента (спек §8: «handle в текущий store»).
@@ -10,7 +12,9 @@
   var value: Any
   /// none — элемент удалён: слот уже во freeList и мог достаться чужому элементу, звать invalidate по нему нельзя.
   public private(set) var element: Int32
-  unowned let owner: (any Invalidating)?
+  /// weak, не unowned: сбежавший Binding переживает Scene, а при её освобождении elements рушится целиком
+  /// и willFree() не зовётся — бокс остаётся «живым» (element != none), и unowned дал бы trap на записи.
+  weak var owner: (any Invalidating)?
   init(_ value: Any, element: Int32, owner: (any Invalidating)?) {
     self.value = value; self.element = element; self.owner = owner
   }
@@ -18,7 +22,7 @@
   func set(_ v: Any) {
     value = v
     guard element != ElementStore.none else { return }
-    owner?.invalidate(element: element)
+    owner?.invalidate(self)
   }
 }
 

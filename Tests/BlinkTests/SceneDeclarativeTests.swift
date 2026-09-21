@@ -43,7 +43,11 @@ private struct SelfWriter: View {
   _ = scene.source.nextFrame(into: &frame, targetTime: 0)
   toggle.on = true; toggle.on = false; toggle.on = true          // три записи за один ход актора
   #expect(scene.elements.isDirty(scene.rootElement))
-  for _ in 0..<3 { await Task.yield() }                          // плановый commit отработал
+  let scheduled = scene.commitTask
+  #expect(scheduled != nil)
+  toggle.on = true                                               // четвёртая запись в тот же ход
+  #expect(scene.commitTask == scheduled)                         // второй задачи не завели — тот же экземпляр
+  await scene.commitTask?.value                                  // плановый commit отработал
   #expect(!scene.elements.isDirty(scene.rootElement))
   #expect(scene.source.nextFrame(into: &frame, targetTime: 0) && frame.rects[0].color0 == green.simd)
   #expect(!scene.source.nextFrame(into: &frame, targetTime: 0))  // ровно одна публикация
@@ -59,7 +63,7 @@ private struct SelfWriter: View {
   var frame = FrameBatches()
   #expect(scene.source.nextFrame(into: &frame, targetTime: 0) && frame.rects[0].color0 == green.simd)
   #expect(!scene.elements.isDirty(scene.rootElement))
-  for _ in 0..<3 { await Task.yield() }                          // плановый commit отработал
+  await scene.commitTask?.value                                  // плановый commit отработал
   #expect(!scene.source.nextFrame(into: &frame, targetTime: 0))  // второй записи не было — и публикации тоже
 }
 
