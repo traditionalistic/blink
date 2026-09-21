@@ -1,8 +1,3 @@
-/// Окружение (спек §8, Environment v1). Task 7 наполняет; здесь — чтобы у ElementStore был слот 0.
-public struct EnvironmentValues: Equatable, Sendable {
-  public init() {}
-}
-
 /// Dirty-состояние элемента: тот же инвариант, что у NodeFlags — помечен ⇒ помечены все предки,
 /// снимает флаги только Reconciler.
 @frozen public struct ElementFlags: OptionSet, Sendable {
