@@ -16,22 +16,28 @@ public struct EnvironmentValues: Equatable, Sendable {
   public nonisolated init() {}
 }
 
-/// Переопределяет одно значение окружения для поддерева. Элемент без ноды; свой слот в environments,
-/// при rebuild перезаписывается на месте. ponytail: слоты удалённых модификаторов не переиспользуются.
+/// Слот окружения, который модификатор выдал своим детям. Живёт в боксе, а не в Element.env: match при
+/// переиспользовании элемента пишет туда окружение родителя, и читать «свой» слот из этого поля нельзя.
+final class EnvironmentBox: ElementBox {
+  var slot: Int32 = ElementStore.none
+}
+
+/// Переопределяет одно значение окружения для поддерева. Элемент без ноды; свой слот — в EnvironmentBox
+/// (Element.env для этого элемента — окружение родителя, как для любого элемента), при rebuild
+/// перезаписывается на месте. ponytail: слоты удалённых модификаторов не переиспользуются.
 public struct _EnvironmentModifier<Content: View, T>: PrimitiveView {
   let key: WritableKeyPath<EnvironmentValues, T>
   let value: T
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    let (e, created) = r.match(Self.self, node: nil) { nil }
+    let (e, created) = r.match(Self.self, node: nil) { EnvironmentBox() }
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: EnvironmentBox.self)
     var values = r.store.environments[Int(r.env)]
     values[keyPath: view.key] = view.value
-    let slot: Int32
-    if created { slot = r.store.pushEnvironment(values) }
-    else { slot = r.store.elements[Int(e)].env; r.store.environments[Int(slot)] = values }
-    r.store.elements[Int(e)].env = slot          // у модификатора env = слот для детей
+    if created { box.slot = r.store.pushEnvironment(values) }
+    else { r.store.environments[Int(box.slot)] = values }
     let saved = r.env
-    r.env = slot
+    r.env = box.slot
     r.children(of: e) { $0.child(view.content) }
     r.env = saved
     r.finish(e)

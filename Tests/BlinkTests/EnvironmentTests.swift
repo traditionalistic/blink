@@ -28,18 +28,26 @@ private struct Screen: View {
 @Test @UIActor func modifierScopesValuesToSubtreeAndRebuildReusesSlot() {
   var r = Reconciler()
   let root = r.tree.makeNode(.zstack)
-  r.setRoot(Screen(inner: green), under: root)
-  let vs = r.tree.children(of: root)[0]
-  let kids = r.tree.children(of: vs)                                // [frame, frame, vstack]
   let rect = { (f: Int32) in r.tree.children(of: f)[0] }
-  #expect(r.tree.paint[Int(rect(kids[0]))].fill == .white && r.tree.layoutProps[Int(kids[0])].maxSize.y == 17)
-  #expect(r.tree.paint[Int(rect(kids[1]))].fill == red)
-  let innerFrame = r.tree.children(of: kids[2])[0]
-  #expect(r.tree.paint[Int(rect(innerFrame))].fill == green && r.tree.layoutProps[Int(innerFrame)].maxSize.y == 40)
-  let slots = r.store.environments.count
-  r.setRoot(Screen(inner: red), under: root)
-  #expect(r.store.environments.count == slots)                     // слоты модификаторов переиспользованы
-  #expect(r.tree.paint[Int(rect(r.tree.children(of: kids[2])[0]))].fill == red)
+  var slots: Int? = nil
+  var modifierSlot: Int32? = nil
+  for inner in [green, red, RGBA(r: 0, g: 0, b: 1)] {
+    r.setRoot(Screen(inner: inner), under: root)
+    let vs = r.tree.children(of: root)[0]
+    let kids = r.tree.children(of: vs)                              // [frame, frame, vstack]
+    #expect(r.tree.paint[Int(rect(kids[0]))].fill == .white && r.tree.layoutProps[Int(kids[0])].maxSize.y == 17)
+    #expect(r.tree.paint[Int(rect(kids[1]))].fill == red)
+    let innerFrame = r.tree.children(of: kids[2])[0]
+    #expect(r.tree.paint[Int(rect(innerFrame))].fill == inner && r.tree.layoutProps[Int(innerFrame)].maxSize.y == 40)
+    #expect(r.store.environments[0] == EnvironmentValues())         // модификаторы не портят слот 0 по умолчанию
+    // Screen → VStack → TupleView → children[1]: элемент-обёртка .environment(\.foregroundColor, red) вокруг Tinted()
+    let modifierElement = r.store.children(of: r.store.children(of: r.store.children(of: r.rootElement)[0])[0])[1]
+    let box = r.store.boxes[Int(modifierElement)] as! EnvironmentBox
+    if let slots { #expect(r.store.environments.count == slots) }   // слоты модификаторов переиспользованы
+    if let modifierSlot { #expect(box.slot == modifierSlot) }       // тот же слот, не новый
+    slots = r.store.environments.count
+    modifierSlot = box.slot
+  }
 }
 
 /// Task 5 review: точечный rebuild внутри .environment(...) не должен терять окружение поддерева.
