@@ -279,21 +279,19 @@
     return rootNode
   }
 
-  /// Последняя render-нода перед элементом e под его parentNode (none — e первый).
+  /// Последняя render-нода перед элементом e под его parentNode (none — e первый). Идёт назад по prevSibling:
+  /// обычно первый же сосед даёт ноду (O(1)); пустые соседи (EmptyView, ForEach без детей) — по шагу на каждого.
   func nodeBefore(_ e: Int32) -> Int32 {
     var x = e
     while true {
-      let p = store.elements[Int(x)].parent
-      if p == ElementStore.none { return RenderTree.none }
-      var last = RenderTree.none
-      var c = store.elements[Int(p)].firstChild
-      while c != x {
-        let n = lastNode(of: c)
-        if n != RenderTree.none { last = n }
-        c = store.elements[Int(c)].nextSibling
+      var s = store.elements[Int(x)].prevSibling
+      while s != ElementStore.none {
+        let n = lastNode(of: s)
+        if n != RenderTree.none { return n }
+        s = store.elements[Int(s)].prevSibling
       }
-      if last != RenderTree.none { return last }
-      if store.elements[Int(p)].node != RenderTree.none { return RenderTree.none }
+      let p = store.elements[Int(x)].parent
+      if p == ElementStore.none || store.elements[Int(p)].node != RenderTree.none { return RenderTree.none }
       x = p
     }
   }

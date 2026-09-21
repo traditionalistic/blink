@@ -20,20 +20,23 @@
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 
-/// 20 байт. Дети — связный список по индексам; lastChild даёт O(1) append.
+/// 28 байт. Дети — двусвязный список по индексам: lastChild даёт O(1) append, prevSibling — O(1) detach.
 @frozen public struct Node: Equatable, Sendable {
   public var kind: NodeKind
   public var flags: NodeFlags
   public var parent: Int32 = RenderTree.none
   public var firstChild: Int32 = RenderTree.none
   public var lastChild: Int32 = RenderTree.none
+  public var prevSibling: Int32 = RenderTree.none
   public var nextSibling: Int32 = RenderTree.none
+  /// Данные листа вне SoA-массивов: .text → индекс в tree.texts, .image → ImageID с флагом fit (Task 4/6); иначе none.
+  public var payload: Int32 = RenderTree.none
   public init(kind: NodeKind, flags: NodeFlags = .needsLayout) { self.kind = kind; self.flags = flags }
 }
 
 /// SoA-дерево (спек §4): индекс ноды — Int32, один и тот же во всех массивах. Классов на ноду нет.
 /// Мутации только через методы: они поддерживают dirty-флаги и paintGeneration.
-/// ponytail: freeList без compaction и без prevSibling — удаление O(siblings); поменять, когда реконсиляция упрётся.
+/// ponytail: freeList без compaction.
 public struct RenderTree: Sendable {
   public static let none: Int32 = -1
 
@@ -73,30 +76,31 @@ public struct RenderTree: Sendable {
     precondition(nodes[c].parent == RenderTree.none, "нода \(child) уже в дереве")
     precondition(child != parent, "нода \(child) не может быть своим ребёнком")
     nodes[c].parent = parent
+    nodes[c].prevSibling = prev
+    let next: Int32
     if prev == RenderTree.none {
-      nodes[c].nextSibling = nodes[p].firstChild
+      next = nodes[p].firstChild
       nodes[p].firstChild = child
     } else {
-      nodes[c].nextSibling = nodes[Int(prev)].nextSibling
+      next = nodes[Int(prev)].nextSibling
       nodes[Int(prev)].nextSibling = child
     }
-    if nodes[c].nextSibling == RenderTree.none { nodes[p].lastChild = child }
+    nodes[c].nextSibling = next
+    if next == RenderTree.none { nodes[p].lastChild = child } else { nodes[Int(next)].prevSibling = child }
     markNeedsLayout(child)
   }
 
-  /// Отцепляет поддерево от родителя, не освобождая слоты (перенос в другое место). Родитель перекладывается.
-  /// ponytail: без prevSibling — O(соседей); добавить prevSibling, если реконсиляция широких списков упрётся.
+  /// Отцепляет поддерево от родителя, не освобождая слоты (перенос в другое место). O(1). Родитель перекладывается.
   public mutating func detachChild(_ i: Int32) {
     let n = Int(i)
     let parent = nodes[n].parent
     precondition(parent != RenderTree.none, "нода \(i) не в дереве")
     let p = Int(parent)
-    var prev = RenderTree.none, s = nodes[p].firstChild
-    while s != i { prev = s; s = nodes[Int(s)].nextSibling }
-    let next = nodes[n].nextSibling
+    let prev = nodes[n].prevSibling, next = nodes[n].nextSibling
     if prev == RenderTree.none { nodes[p].firstChild = next } else { nodes[Int(prev)].nextSibling = next }
-    if nodes[p].lastChild == i { nodes[p].lastChild = prev }
+    if next == RenderTree.none { nodes[p].lastChild = prev } else { nodes[Int(next)].prevSibling = prev }
     nodes[n].parent = RenderTree.none
+    nodes[n].prevSibling = RenderTree.none
     nodes[n].nextSibling = RenderTree.none
     markNeedsLayout(parent)
   }

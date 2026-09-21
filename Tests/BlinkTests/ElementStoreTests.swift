@@ -52,3 +52,34 @@ private struct A {}; private struct B {}
   let slot = s.pushEnvironment(EnvironmentValues())
   #expect(slot == 1 && s.environments.count == 2)
 }
+
+@UIActor private func linksConsistent(_ s: ElementStore, _ parent: Int32) -> Bool {
+  var prev = ElementStore.none, c = s.elements[Int(parent)].firstChild
+  while c != ElementStore.none {
+    let e = s.elements[Int(c)]
+    if e.parent != parent || e.prevSibling != prev { return false }
+    prev = c; c = e.nextSibling
+  }
+  return s.elements[Int(parent)].lastChild == prev
+}
+
+@Test @UIActor func elementSiblingLinksStayConsistent() {
+  var s = ElementStore()
+  let id = ObjectIdentifier(A.self)
+  let root = s.make(typeID: id, node: RenderTree.none, box: nil, env: 0)
+  let a = s.make(typeID: id, node: 1, box: nil, env: 0), b = s.make(typeID: id, node: 2, box: nil, env: 0)
+  let c = s.make(typeID: id, node: 3, box: nil, env: 0), d = s.make(typeID: id, node: 4, box: nil, env: 0)
+  s.insertChild(a, into: root, after: ElementStore.none)
+  s.insertChild(b, into: root, after: a)
+  s.insertChild(c, into: root, after: b)
+  s.insertChild(d, into: root, after: a)                       // [a d b c]
+  #expect(s.children(of: root) == [a, d, b, c] && linksConsistent(s, root))
+  s.detach(d); s.detach(a); s.detach(c)
+  #expect(s.children(of: root) == [b] && linksConsistent(s, root))
+  #expect(s.elements[Int(d)].prevSibling == ElementStore.none && s.elements[Int(d)].nextSibling == ElementStore.none)
+  s.insertChild(c, into: root, after: ElementStore.none)
+  #expect(s.children(of: root) == [c, b] && linksConsistent(s, root))
+  s.remove(b)
+  #expect(s.children(of: root) == [c] && linksConsistent(s, root) && s.elements[Int(b)].prevSibling == ElementStore.none)
+  #expect(MemoryLayout<Element>.size == 40)
+}

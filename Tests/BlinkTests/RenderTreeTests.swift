@@ -141,3 +141,36 @@ import Testing
   #expect(PaintProps(borderColor: .white, borderWidth: 1).hasFill && !PaintProps(borderColor: .white).hasFill)
   #expect(PaintProps(shadowColor: .black, shadowBlur: 2).hasShadow && !PaintProps(shadowColor: .black).hasShadow)
 }
+
+/// prev/next согласованы вдоль всего списка детей, first/last совпадают с концами.
+private func linksConsistent(_ t: RenderTree, _ parent: Int32) -> Bool {
+  var prev = RenderTree.none, c = t.nodes[Int(parent)].firstChild
+  while c != RenderTree.none {
+    let n = t.nodes[Int(c)]
+    if n.parent != parent || n.prevSibling != prev { return false }
+    prev = c; c = n.nextSibling
+  }
+  return t.nodes[Int(parent)].lastChild == prev
+}
+
+@Test func siblingLinksStayConsistent() {
+  var t = RenderTree()
+  let root = t.makeNode(.hstack)
+  let a = t.makeNode(.rect), b = t.makeNode(.rect), c = t.makeNode(.rect), d = t.makeNode(.rect)
+  t.appendChild(a, to: root); t.appendChild(b, to: root); t.appendChild(c, to: root)
+  t.insertChild(d, into: root, after: a)                      // [a d b c]
+  #expect(t.children(of: root) == [a, d, b, c] && linksConsistent(t, root))
+  t.detachChild(d)                                            // середина
+  #expect(t.children(of: root) == [a, b, c] && linksConsistent(t, root))
+  #expect(t.nodes[Int(d)].prevSibling == RenderTree.none && t.nodes[Int(d)].nextSibling == RenderTree.none)
+  t.detachChild(a)                                            // голова
+  #expect(t.children(of: root) == [b, c] && linksConsistent(t, root))
+  t.detachChild(c)                                            // хвост
+  #expect(t.children(of: root) == [b] && linksConsistent(t, root) && t.nodes[Int(root)].lastChild == b)
+  t.insertChild(c, into: root, after: RenderTree.none)        // снова в голову: [c b]
+  #expect(t.children(of: root) == [c, b] && linksConsistent(t, root))
+  t.removeSubtree(b)
+  #expect(t.children(of: root) == [c] && linksConsistent(t, root))
+  #expect(t.nodes[Int(b)].prevSibling == RenderTree.none && t.nodes[Int(b)].payload == RenderTree.none)
+  #expect(MemoryLayout<Node>.size == 28)
+}

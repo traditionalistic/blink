@@ -10,13 +10,14 @@
 }
 
 /// Узел Element-дерева (спек §8): тип view (сопоставление по позиции), своя render-нода (или none у
-/// структурных/composite), связный список детей, dirty-флаги, окружение. 40 байт.
+/// структурных/composite), двусвязный список детей, dirty-флаги, окружение. 40 байт.
 @frozen public struct Element: Sendable {
   public var typeID: ObjectIdentifier
   public var node: Int32
   public var parent: Int32 = ElementStore.none
   public var firstChild: Int32 = ElementStore.none
   public var lastChild: Int32 = ElementStore.none
+  public var prevSibling: Int32 = ElementStore.none
   public var nextSibling: Int32 = ElementStore.none
   public var flags: ElementFlags = .needsBuild
   public var env: Int32
@@ -74,28 +75,30 @@
     guard parent != ElementStore.none else { return }
     let p = Int(parent)
     elements[c].parent = parent
+    elements[c].prevSibling = prev
+    let next: Int32
     if prev == ElementStore.none {
-      elements[c].nextSibling = elements[p].firstChild
+      next = elements[p].firstChild
       elements[p].firstChild = child
     } else {
-      elements[c].nextSibling = elements[Int(prev)].nextSibling
+      next = elements[Int(prev)].nextSibling
       elements[Int(prev)].nextSibling = child
     }
-    if elements[c].nextSibling == ElementStore.none { elements[p].lastChild = child }
+    elements[c].nextSibling = next
+    if next == ElementStore.none { elements[p].lastChild = child } else { elements[Int(next)].prevSibling = child }
   }
 
-  /// Отцепить поддерево (слоты целы). ponytail: O(соседей), без prevSibling.
+  /// Отцепить поддерево (слоты целы). O(1).
   public mutating func detach(_ i: Int32) {
     let n = Int(i)
     let parent = elements[n].parent
     guard parent != ElementStore.none else { return }
     let p = Int(parent)
-    var prev = ElementStore.none, s = elements[p].firstChild
-    while s != i { prev = s; s = elements[Int(s)].nextSibling }
-    let next = elements[n].nextSibling
+    let prev = elements[n].prevSibling, next = elements[n].nextSibling
     if prev == ElementStore.none { elements[p].firstChild = next } else { elements[Int(prev)].nextSibling = next }
-    if elements[p].lastChild == i { elements[p].lastChild = prev }
+    if next == ElementStore.none { elements[p].lastChild = prev } else { elements[Int(next)].prevSibling = prev }
     elements[n].parent = ElementStore.none
+    elements[n].prevSibling = ElementStore.none
     elements[n].nextSibling = ElementStore.none
   }
 
