@@ -101,6 +101,9 @@ public final class GlyphAtlas: @unchecked Sendable {
     guard let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace,
                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
     else { return nil }
+    // Гарантий, что makeBuffer отдаёт занулённую память, Metal не даёт, а первый prepare memset не делает:
+    // под глиф чистим ровно его прямоугольник (холодный путь, один раз на глиф).
+    ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
     ctx.setAllowsFontSmoothing(false)
     ctx.setShouldSmoothFonts(false)          // без LCD-сглаживания: атлас — маска, а не картинка на известном фоне
     ctx.translateBy(x: CGFloat(-x0) + subOff, y: CGFloat(-y0))
@@ -121,7 +124,12 @@ public final class GlyphAtlas: @unchecked Sendable {
   func allocate(_ w: Int, _ h: Int) -> (x: Int, y: Int)? {
     let side = GlyphAtlas.size
     if shelfX + w > side { shelfY += shelfH; shelfX = 0; shelfH = 0 }
-    guard w <= side, shelfY + h <= side else {
+    // Глиф шире всего атласа — это не заполнение: `full` не ставим, иначе настоящее заполнение потом не залогируется.
+    guard w <= side else {
+      Signposts.diagnostics.error("GlyphAtlas: глиф шире атласа (\(w, privacy: .public) px) — не рисуется")
+      return nil
+    }
+    guard shelfY + h <= side else {
       // ponytail: без вытеснения; глиф пропадает. Один лог на заполнение — иначе текст перестаёт появляться
       // частями без единого сигнала. Без assertionFailure: тест намеренно исчерпывает атлас.
       if !full {

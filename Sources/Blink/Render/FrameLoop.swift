@@ -9,8 +9,8 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private let renderer: Renderer
   private let source: FrameSource
   private let inflight: DispatchSemaphore
-  /// Один блок на весь срок жизни: `addCompletedHandler { ... }` с литеральным замыканием создавал бы контекст
-  /// и копию ObjC-блока каждый кадр.
+  /// Одно замыкание на весь срок жизни: литеральное `addCompletedHandler { ... }` создавало бы контекст
+  /// замыкания каждый кадр (мост в ObjC-блок остаётся в любом случае).
   private let signalInflight: MTLCommandBufferHandler
   /// `layer.contentsScale` пишет main thread, а читает render thread: битовый паттерн Float через атомик.
   /// Несинхронизированное чтение самого свойства могло бы дать промежуточное значение, а любое значение ≠

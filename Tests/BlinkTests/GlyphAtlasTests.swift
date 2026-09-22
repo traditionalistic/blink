@@ -63,7 +63,9 @@ import CoreText
   #expect(atlas.allocate(GlyphAtlas.size - 10, 20) != nil)
   let second = try #require(atlas.allocate(20, 30))          // не влезает в первую полку → новая под ней
   #expect(second.x == 0 && second.y == 20)
-  #expect(atlas.allocate(GlyphAtlas.size + 1, 1) == nil && atlas.full)
+  // Глиф шире атласа — отказ, но это не заполнение: иначе настоящее заполнение потом не залогируется.
+  #expect(atlas.allocate(GlyphAtlas.size + 1, 1) == nil && !atlas.full)
+  #expect(atlas.allocate(10, GlyphAtlas.size) == nil && atlas.full)   // по высоте уже не влезает — вот это full
 }
 
 /// Один текстовый op через DisplayListBuilder — как в кадре (build сам зовёт prepare и place).
