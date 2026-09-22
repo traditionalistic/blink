@@ -8,7 +8,14 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private let layer: CAMetalLayer
   private let renderer: Renderer
   private let source: FrameSource
-  private let inflight = DispatchSemaphore(value: 3)
+  private let inflight: DispatchSemaphore
+  /// Один блок на весь срок жизни: `addCompletedHandler { ... }` с литеральным замыканием создавал бы контекст
+  /// и копию ObjC-блока каждый кадр.
+  private let signalInflight: MTLCommandBufferHandler
+  /// `layer.contentsScale` пишет main thread, а читает render thread: битовый паттерн Float через атомик.
+  /// Несинхронизированное чтение самого свойства могло бы дать промежуточное значение, а любое значение ≠
+  /// текущего роняет атлас (сброс, новая эпоха, memset 16 МБ), а не просто портит uniforms одного кадра.
+  private let scaleBits: Atomic<UInt32>
   private var frame = FrameBatches()                  // только render thread
   private let statsLock = Mutex(FrameStats())
   private var link: CAMetalDisplayLink?
@@ -19,11 +26,22 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   /// (InlineArray с iOS 26) или отдавать сводку-POD вместо всей структуры.
   public var stats: FrameStats { statsLock.withLock { $0 } }
 
+  /// Scale, с которым render thread соберёт следующий кадр (internal: это же читают тесты).
+  var contentsScale: Float { Float(bitPattern: scaleBits.load(ordering: .relaxed)) }
+
   public init(layer: CAMetalLayer, renderer: Renderer, source: FrameSource) {
     self.layer = layer; self.renderer = renderer; self.source = source
+    let inflight = DispatchSemaphore(value: 3)
+    self.inflight = inflight
+    signalInflight = { _ in inflight.signal() }
+    scaleBits = Atomic(Float(layer.contentsScale).bitPattern)
     thread = RenderThread()
     super.init()
   }
+
+  /// Только main thread, рядом с записью `layer.contentsScale` (`BlinkHostView.didMoveToWindow`/`layoutSubviews`):
+  /// render thread сам это свойство не читает.
+  public func setContentsScale(_ s: CGFloat) { scaleBits.store(Float(s).bitPattern, ordering: .relaxed) }
 
   public func start() {
     guard link == nil else { return }   // повторный start() оставил бы висеть второй display link
@@ -50,12 +68,12 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-    let context = FrameContext(targetTime: update.targetTimestamp, scale: Float(layer.contentsScale), glyphs: renderer.glyphs, images: renderer.images)
+    let context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs, images: renderer.images)
     guard source.nextFrame(into: &frame, context: context) else { return }
     inflight.wait()
     let t0 = CACurrentMediaTime()
     guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
-    cb.addCompletedHandler { [inflight] _ in inflight.signal() }
+    cb.addCompletedHandler(signalInflight)
     let scale = context.scale
     let tex = update.drawable.texture           // размер берём у drawable: layer.drawableSize пишет main thread
     let uniforms = Uniforms(viewport: SIMD2(Float(tex.width) / scale, Float(tex.height) / scale), scale: scale)

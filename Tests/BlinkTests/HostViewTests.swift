@@ -37,4 +37,18 @@ final class StaticSource: FrameSource {
   #expect(loop.thread.isFinished)
   #expect(loop.stats.fps >= 0)
 }
+
+/// Scale едет к render thread только через main thread: FrameLoop берёт стартовое значение у слоя,
+/// дальше его пишет BlinkHostView там же, где ставит layer.contentsScale.
+@MainActor
+@Test func hostViewPushesContentsScaleToFrameLoop() throws {
+  let view = BlinkHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 50))
+  view.metalLayer.contentsScale = 2
+  let loop = try view.attach(StaticSource())
+  defer { loop.stop() }
+  #expect(loop.contentsScale == 2)
+  view.metalLayer.contentsScale = 3
+  view.layoutSubviews()
+  #expect(loop.contentsScale == 3)
+}
 #endif
