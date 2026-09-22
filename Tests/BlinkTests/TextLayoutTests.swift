@@ -77,3 +77,30 @@ import Testing
   t.layout(root: root, constraints: .tight(SIMD2(30, 20)))
   #expect(t.frames[Int(n)].size == SIMD2(30, 20))
 }
+
+/// Уборка ничего не нашла (все записи свежие) → highWater поднимается до 2× живых записей, иначе сцена
+/// с тысячами живых лейблов пересобирала бы словарь каждый layout.
+@Test func textCacheRaisesHighWaterWhenNothingIsStale() {
+  var c = TextCache()
+  let shaped = TextShaper.shape(TextProps("x"), maxWidth: .infinity)
+  for i in 0..<5000 { c.entries[TextCache.Key(props: TextProps("\(i)"), width: .infinity)] = TextCache.Entry(shaped: shaped, used: 0) }
+  c.nextGeneration()   // count 5000 > highWater 4096 → уборка, но удалять нечего
+  #expect(c.entries.count == 5000 && c.highWater == 10000)
+  c.nextGeneration()
+  #expect(c.entries.count == 5000 && c.highWater == 10000)   // следующий layout уже не подметает
+}
+
+/// Пиковый экран поднял highWater, экран ушёл — count меньше highWater и по нему уборки не будет никогда.
+/// Уборка обязана случиться по времени (раз в 240 поколений), а highWater — вернуться к базовому.
+@Test func textCacheSweepsByTimeAfterPeakAndLowersHighWater() {
+  var c = TextCache()
+  let shaped = TextShaper.shape(TextProps("x"), maxWidth: .infinity)
+  let live = (0..<10).map { TextCache.Key(props: TextProps("live \($0)"), width: .infinity) }
+  for i in 0..<5000 { c.entries[TextCache.Key(props: TextProps("gone \(i)"), width: .infinity)] = TextCache.Entry(shaped: shaped, used: 0) }
+  for k in live { c.entries[k] = TextCache.Entry(shaped: shaped, used: 0) }
+  c.highWater = 12000   // след пикового экрана: count 5010 его никогда не перерастёт
+  for _ in 0..<239 { c.nextGeneration() }
+  for k in live { c.entries[k]!.used = c.generation }   // эти лейблы всё ещё на экране
+  c.nextGeneration()                                    // поколение 240: периодическая уборка
+  #expect(c.entries.count == 10 && c.highWater == TextCache.baseHighWater)
+}

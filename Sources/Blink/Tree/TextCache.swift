@@ -1,13 +1,16 @@
 /// Кэш шейпинга (спек §10, решение 7). Ключ — (props, wrapWidth). Двухуровневый: результат без переносов
 /// (wrapWidth = .infinity) верен для любой maxWidth ≥ его ширины; иначе точная ширина. Уборка: записи, не тронутые
-/// 240 layout-поколений, когда записей больше highWater; highWater удваивается, если убирать почти нечего
-/// (иначе сцена с 5000 живых лейблов чистилась бы каждый layout).
+/// 240 layout-поколений, — при переполнении highWater и, независимо от него, раз в 240 поколений (только когда
+/// записей больше базового highWater). Один триггер по highWater не подметал бы никогда после пикового экрана:
+/// highWater поднимался бы до 2×пик и оставался там, а count после ухода с экрана уже меньше. Поэтому highWater
+/// пересчитывается после каждой уборки и может убывать до базовых 4096.
 struct TextCache: Sendable {
   struct Key: Hashable, Sendable { var props: TextProps; var width: Float }
   struct Entry: Sendable { var shaped: ShapedText; var used: UInt32 }
   var entries: [Key: Entry] = [:]
   var generation: UInt32 = 0
-  var highWater = 4096
+  static let baseHighWater = 4096
+  var highWater = TextCache.baseHighWater
   /// Сколько обращений дошло до шейпинга (тесты, бенчмарк).
   var misses = 0
 
@@ -36,9 +39,13 @@ struct TextCache: Sendable {
   /// Раз на layout(root:). Уборка редкая: filter строит новый словарь.
   mutating func nextGeneration() {
     generation &+= 1
-    guard entries.count > highWater else { return }
-    let before = entries.count
+    // Второй триггер (раз в 240 поколений, ~4 с при 60 Гц) — чтобы кэш сжимался и без переполнения: после
+    // экрана на 60k лейблов highWater ≈ 120k, и count 60k никогда бы его не перерос.
+    let periodic = generation != 0 && generation % 240 == 0 && entries.count > TextCache.baseHighWater
+    guard entries.count > highWater || periodic else { return }
     entries = entries.filter { generation &- $0.value.used < 240 }
-    if entries.count > before / 2 { highWater = entries.count * 2 }
+    // Живых записей мало → highWater возвращается к базовому, много → удваивается (иначе сцена с 5000 живых
+    // лейблов подметала бы каждый layout, ничего не удаляя).
+    highWater = max(TextCache.baseHighWater, entries.count * 2)
   }
 }
