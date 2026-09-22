@@ -43,4 +43,7 @@ extension View {
 
   public func opacity(_ value: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(opacity: value), content: self) }
   public func clipped() -> _GroupModifier<Self> { .init(paint: PaintProps(clipsChildren: true), content: self) }
+
+  public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
+  public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }
 }

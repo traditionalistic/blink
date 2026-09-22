@@ -157,6 +157,25 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     finish(e)
   }
 
+  /// Лист .text: props в side-массив (setText сравнивает и сбрасывает shaped), цвет — в paint.fill.
+  mutating func text<V: View>(_: V.Type, _ props: TextProps, color: RGBA) {
+    let (e, _) = match(V.self, node: .text) { nil }
+    let n = store.elements[Int(e)].node
+    tree.setText(n, props)
+    tree.setPaint(n, PaintProps(fill: color))
+    place(n)
+    finish(e)
+  }
+
+  /// Лист .image: payload = id | fit.
+  mutating func image<V: View>(_: V.Type, id: ImageID, fit: Bool) {
+    let (e, _) = match(V.self, node: .image) { nil }
+    let n = store.elements[Int(e)].node
+    tree.setImage(n, id, fit: fit)
+    place(n)
+    finish(e)
+  }
+
   // MARK: - Composite
 
   /// View с body: элемент без ноды, ViewBox хранит значение и StateBox'ы (Task 5).
