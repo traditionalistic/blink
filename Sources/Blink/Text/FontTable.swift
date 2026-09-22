@@ -43,6 +43,9 @@ public final class FontTable: Sendable {
   }
 
   /// Слот для Font (создаёт CTFont при первом обращении).
+  /// ponytail: таблица только растёт, а ключ — точные Float size/weight, поэтому анимация размера шрифта
+  /// заводит CTFont на каждое промежуточное значение; `precondition` на 65535 записей — жёсткий потолок
+  /// (молча подменять шрифт хуже явного падения). Апгрейд — квантование размера или вытеснение (подпроект 5).
   public func slot(for f: Font) -> UInt16 {
     state.withLock { s in
       if let i = s.byDesc[f] { return i }

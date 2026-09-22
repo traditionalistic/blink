@@ -6,8 +6,11 @@ public final class TextureTable: @unchecked Sendable {
   private var textures: [MTLTexture?] = Array(repeating: nil, count: TextureTable.capacity)
   private var free: [UInt32] = (0..<UInt32(TextureTable.capacity)).reversed()
   // ponytail: один shared буфер без версий. unregister + register того же слота при кадре в полёте (≤3)
-  // может подсунуть старому кадру новую текстуру. Пока слоты не переиспользуются на лету; в подпроекте
-  // «Текст» отложить освобождение слота на `slots` кадров или сделать кольцо буферов.
+  // может подсунуть старому кадру новую текстуру. Пока слоты не переиспользуются на лету; отложить
+  // освобождение слота на `slots` кадров или сделать кольцо буферов.
+  // Подпроект «Текст» добавил вторую запись в буфер на лету: `ImageStore.drain()` зовёт `tryRegister` в начале
+  // кадра, до `inflight.wait()`, то есть при кадрах в полёте. Безопасно ровно потому, что слот новый: старые
+  // кадры читают свои слоты, а в новый ещё никто не смотрел.
   let buffer: MTLBuffer
 
   init(device: MTLDevice) {

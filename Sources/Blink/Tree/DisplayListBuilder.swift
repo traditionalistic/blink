@@ -1,5 +1,7 @@
 public enum DisplayListBuilder {
-  /// Render thread. Чистая: `list` определяется snapshot (и атласом — мемоизацией растеризации).
+  /// Render thread. Идемпотентна: `list` определяется snapshot (и атласом — мемоизацией растеризации).
+  /// Исключение — ветка `.image`: `images.resolve` при первом обращении запускает фоновый декод (побочный
+  /// эффект), и попадёт ли картинка в список, зависит от того, успел ли декод.
   /// Rect-op → тень (если есть), затем заливка/бордер; text-op → квад на глиф из атласа; image — Task 6.
   /// opacity умножает альфу каждого примитива (спек §6, v1).
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, into list: inout DisplayList) {

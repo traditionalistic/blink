@@ -99,6 +99,7 @@ public struct RenderTree: Sendable {
 
   /// Нода .image: payload = ImageID | fit. Без intrinsic size — заполняет constraints (решение 8).
   public mutating func makeImage(_ id: ImageID, fit: Bool = false, paint p: PaintProps = PaintProps()) -> Int32 {
+    RenderTree.checkImage(id)
     let n = makeNode(.image, paint: p)
     nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit)
     return n
@@ -107,10 +108,19 @@ public struct RenderTree: Sendable {
   /// Смена картинки/режима не меняет layout — только paintGeneration.
   public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false) {
     precondition(nodes[Int(i)].kind == .image, "setImage на ноде \(nodes[Int(i)].kind)")
+    RenderTree.checkImage(id)
     let p = ImagePayload.encode(id: id, fit: fit)
     guard nodes[Int(i)].payload != p else { return }
     nodes[Int(i)].payload = p
     paintGeneration &+= 1
+  }
+
+  /// Чужой ImageID иначе падал бы позже и на render thread, внутри `ImageRegistry.source`. Только в Debug:
+  /// проверка берёт Mutex реестра, а `setImage` зовёт реконсиляция на каждый rebuild Image-view.
+  private static func checkImage(_ id: ImageID) {
+    #if DEBUG
+    precondition(ImageRegistry.shared.isRegistered(id), "ImageID \(id) не выдан ImageRegistry")
+    #endif
   }
 
   /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.
@@ -164,7 +174,7 @@ public struct RenderTree: Sendable {
     var c = nodes[n].firstChild
     while c != RenderTree.none { let next = nodes[Int(c)].nextSibling; free(c); c = next }
     if nodes[n].kind == .text, nodes[n].payload != RenderTree.none {
-      texts[Int(nodes[n].payload)].shaped = nil
+      texts[Int(nodes[n].payload)] = TextPayload(props: TextProps(""), shaped: nil)   // слот во free list не держит строку
       freeTexts.append(nodes[n].payload)
     }
     nodes[n] = Node(kind: .free, flags: [])

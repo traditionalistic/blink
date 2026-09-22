@@ -16,6 +16,8 @@ public final class Renderer: @unchecked Sendable {
   private let quads: RingBuffer
   private let uniforms: RingBuffer
   public let textures: TextureTable
+  /// Внутри — несинхронизированные словари (кэш глифов, состояния картинок), которые мутирует `nextFrame`
+  /// поставщика кадров: ресурсы одного Renderer'а ведёт не больше одного FrameSource одновременно.
   public let glyphs: GlyphAtlas
   public let images: ImageStore
   private var depthTexture: MTLTexture?

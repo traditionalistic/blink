@@ -12,7 +12,8 @@ public struct TextProps: Hashable, Sendable {
 }
 
 /// Глиф после шейпинга: id в шрифте `font` (слот FontTable), позиция в points от левого верхнего угла текста,
-/// y — baseline строки (вниз).
+/// y — baseline строки (вниз). `font` выдаётся в порядке первой регистрации в процессе и потому не
+/// воспроизводим между запусками: на нём нельзя строить golden-файлы.
 @frozen public struct Glyph: Equatable, Sendable {
   public var id: UInt16
   public var font: UInt16

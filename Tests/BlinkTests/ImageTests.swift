@@ -121,3 +121,40 @@ func decodedImageReachesScreenWithoutNewGeneration() async throws {
   }
   #expect(drained && !frame.quads.isEmpty && frame.quads[0].slot != renderer.glyphs.slot)
 }
+
+/// Провалившийся декод остаётся failed навсегда: повторный resolve не заводит второй Task.detached, иначе
+/// сцена с битой картинкой запускала бы декод каждый кадр.
+@Test func failedDecodeIsNotRetried() async throws {
+  let ctx = try MetalContext.make()
+  let store = ImageStore(device: ctx.device, textures: TextureTable(device: ctx.device))
+  let id = ImageRegistry.shared.id(for: .data(Data([1, 2, 3])))   // не картинка: декод вернёт nil
+  #expect(store.resolve(id, maxPixel: 8) == nil)
+  var drained = false, attempts = 0
+  while attempts < 100, !drained {
+    try await Task.sleep(for: .milliseconds(20))
+    drained = store.drain()
+    attempts += 1
+  }
+  #expect(drained)
+  for _ in 0..<5 { #expect(store.resolve(id, maxPixel: 8) == nil) }
+  try await Task.sleep(for: .milliseconds(100))
+  #expect(store.drain() == false)   // новых декодов в inbox нет
+}
+
+/// Слоты TextureTable кончились (они общие с атласом глифов): картинка помечается failed, а не роняет кадр.
+@Test func imageWithoutFreeTextureSlotFailsInsteadOfTrapping() async throws {
+  let ctx = try MetalContext.make()
+  let table = TextureTable(device: ctx.device)
+  let store = ImageStore(device: ctx.device, textures: table)
+  let dummy = PixelHarness.makeTexture(ctx.device, width: 1, height: 1, bgra: [0, 0, 0, 255])
+  for _ in 0..<TextureTable.capacity { _ = table.register(dummy) }
+  let id = ImageRegistry.shared.id(for: .data(makePNG()))
+  #expect(store.resolve(id, maxPixel: 8) == nil)
+  var drained = false, attempts = 0
+  while attempts < 100, !drained {
+    try await Task.sleep(for: .milliseconds(20))
+    drained = store.drain()
+    attempts += 1
+  }
+  #expect(drained && store.resolve(id, maxPixel: 8) == nil)   // .failed: без слота, но и без трапа
+}

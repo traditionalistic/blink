@@ -13,7 +13,8 @@ public enum ImageSource: Hashable, Sendable {
 public typealias ImageID = UInt32
 
 /// Процесс-глобальный реестр источников: id выдаётся на UIActor (Image._reconcile), декодер по id находит
-/// источник. Только добавление.
+/// источник. Только добавление. ponytail: без вытеснения — `.data`-источник держит свои байты до конца
+/// процесса; лимит памяти и вытеснение картинок — подпроект 5.
 public final class ImageRegistry: Sendable {
   public static let shared = ImageRegistry()
   private struct State { var ids: [ImageSource: ImageID] = [:]; var sources: [ImageSource] = [] }
@@ -32,6 +33,9 @@ public final class ImageRegistry: Sendable {
   }
 
   func source(_ id: ImageID) -> ImageSource { state.withLock { $0.sources[Int(id)] } }
+
+  /// Debug-проверка на стороне дерева: id выдан этим реестром (см. `RenderTree.makeImage`).
+  func isRegistered(_ id: ImageID) -> Bool { state.withLock { Int(id) < $0.sources.count } }
 }
 
 /// Node.payload картинки: ImageID в младших 31 бите, старший бит — fit (вписать с сохранением пропорций).

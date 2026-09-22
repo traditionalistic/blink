@@ -7,7 +7,10 @@ import Synchronization
 /// `ImageStore.drain()` забрал что-то из inbox (готовое или неудачное) — декод, пришедший на статичной сцене
 /// (Scene.commit публикует новую generation только когда дерево грязное), обязан попасть на экран и без
 /// изменений дерева. Пересборка от того же retained snapshot безопасна: `build` чистая функция.
-/// `nextFrame` обычно зовёт render thread, но вызов с любого треда безопасен: весь его стейт под `render`.
+/// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
+/// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
+/// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
+/// не зовут параллельно с чужого треда.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render { var list = DisplayList(); var last: UInt64 = 0 }
 

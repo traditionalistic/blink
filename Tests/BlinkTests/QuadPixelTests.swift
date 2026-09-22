@@ -69,3 +69,20 @@ func mixedRectAndQuadInOneEncode() throws {
   table.unregister(a)
   #expect(table.register(t) == 0)
 }
+
+/// Самая частая реальная композиция — текст или картинка поверх непрозрачной карточки: rect уходит в opaque-проход
+/// с записью depth, quad — во второй, только с тестом. Неверный depth или порядок проходов срезал бы quad,
+/// а соседний тест ставит их рядом, не внахлёст, и этого не видит.
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func quadDrawsOverOpaqueRect() throws {
+  let ctx = try MetalContext.make()
+  let renderer = try Renderer(context: ctx)
+  let green = PixelHarness.makeTexture(ctx.device, width: 1, height: 1, bgra: [0, 255, 0, 255])
+  let slot = renderer.textures.register(green)
+  let px = try PixelHarness.render(size: (16, 16), renderer: renderer) { l in
+    l.addRect(RectInstance(origin: .zero, size: SIMD2(16, 16), color0: SIMD4(1, 0, 0, 1)))   // непрозрачная карточка
+    l.addQuad(QuadInstance(origin: SIMD2(4, 4), size: SIMD2(8, 8), slot: slot))              // «текст» на ней
+  }
+  #expect(near(px[8, 8], 0, 255, 0))   // quad поверх непрозрачного rect
+  #expect(near(px[1, 1], 255, 0, 0))   // вне quad — карточка
+}

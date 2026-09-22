@@ -49,3 +49,18 @@ import CoreText
   #expect(CTFontGetSymbolicTraits(FontTable.shared.entry(c).font).contains(.traitBold))
   #expect(FontTable.shared.slot(for: FontTable.shared.entry(c).font) == c)   // CTFont run'а → тот же слот
 }
+
+/// Глифы второй строки лежат на line-height ниже первой. Агрегаты (lineCount, size, число глифов) ошибку
+/// знака в конверсии y-up → y-down не ловят: она прячется внутри суммы.
+@Test func secondLineSitsOneLineHeightBelowTheFirst() {
+  let p = TextProps("one two", font: Font(size: 17))
+  let free = TextShaper.shape(p, maxWidth: .infinity)
+  let s = TextShaper.shape(p, maxWidth: free.size.x * 0.6)
+  #expect(s.lineCount == 2 && s.glyphs.count == free.glyphs.count)
+  let baselines = Set(s.glyphs.map(\.position.y))
+  #expect(baselines.count == 2)
+  let first = s.glyphs[0].position.y, second = s.glyphs[s.glyphs.count - 1].position.y
+  #expect(second > first)                                       // вторая строка ниже, а не выше
+  #expect(abs((second - first) - s.size.y / 2) <= 1)            // ровно на одну строку
+  #expect(s.glyphs[s.glyphs.count - 1].position.x < s.size.x)   // и начинается заново слева
+}
