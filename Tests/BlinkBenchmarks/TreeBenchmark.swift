@@ -120,8 +120,11 @@ final class TreeBenchmark: XCTestCase {
       SnapshotBuilder.build(t, root: root, viewport: Self.viewport, into: &s)
     }
     XCTAssertEqual(ui, 0, "layout + snapshot аллоцируют после прогрева")
-    XCTAssertEqual(MallocCounter.mallocs { DisplayListBuilder.build(s, into: &list) }, 0,
-                   "display list аллоцирует после прогрева")
+    // Счёт — в локальную переменную, а не внутрь autoclosure XCTAssertEqual: там замыкание счётчика боксит
+    // захваченные list/batches, и первый в процессе такой замер видит эти боксы (7 и 11 malloc'ов) как свои.
+    // Тот же приём, что в testSceneCommitZeroMalloc ниже.
+    let displayListMallocs = MallocCounter.mallocs { DisplayListBuilder.build(s, into: &list) }
+    XCTAssertEqual(displayListMallocs, 0, "display list аллоцирует после прогрева")
     // ponytail: batches ассертятся только в Release. В Debug BatchBuilder.build даёт ~9927 malloc'ов, и это не
     // его аллокации: при -Onone кадр witness-корутины `Collection.subscript` стоит один malloc на элемент, а
     // BatchBuilder.swift ходит по данным через for-in (строки 54, 63-67, 73, 81) и зовёт `batches.last` из
@@ -130,8 +133,8 @@ final class TreeBenchmark: XCTestCase {
     #if DEBUG
     BatchBuilder.build(list, into: &batches)
     #else
-    XCTAssertEqual(MallocCounter.mallocs { BatchBuilder.build(list, into: &batches) }, 0,
-                   "batches аллоцируют после прогрева")
+    let batchMallocs = MallocCounter.mallocs { BatchBuilder.build(list, into: &batches) }
+    XCTAssertEqual(batchMallocs, 0, "batches аллоцируют после прогрева")
     #endif
     XCTAssertEqual(s.ops.count, 2000)
     XCTAssertEqual(batches.rects.count, 2000)
