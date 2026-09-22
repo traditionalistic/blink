@@ -62,12 +62,12 @@ private func snapshot(_ paint: PaintProps, opacity: Float = 1,
 @Test func snapshotSourceSkipsUnchangedGeneration() {
   let src = SnapshotSource(clearColor: .white)
   var frame = FrameBatches()
-  #expect(src.nextFrame(into: &frame, targetTime: 0) == false)   // generation 0 == начальный lastGeneration
+  #expect(src.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) == false)   // generation 0 == начальный lastGeneration
   var s = snapshot(PaintProps(fill: .white)); s.generation = 1
   src.publish(s)
-  #expect(src.nextFrame(into: &frame, targetTime: 0) == true && frame.rects.count == 1)
-  #expect(src.nextFrame(into: &frame, targetTime: 0) == false)
+  #expect(src.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) == true && frame.rects.count == 1)
+  #expect(src.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) == false)
   s.generation = 2; src.publish(s)
-  #expect(src.nextFrame(into: &frame, targetTime: 0) == true)
+  #expect(src.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) == true)
   #expect(src.clearColor == .white)
 }

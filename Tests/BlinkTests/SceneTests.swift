@@ -14,19 +14,19 @@ import Dispatch
   scene.tree.appendChild(a, to: scene.root)
   #expect(scene.commit())
   var frame = FrameBatches()
-  #expect(scene.source.nextFrame(into: &frame, targetTime: 0) && frame.rects.count == 1)
+  #expect(scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) && frame.rects.count == 1)
   #expect(frame.rects[0].size == SIMD2(100, 10))
 
   #expect(!scene.commit())                                     // ничего не менялось
-  #expect(!scene.source.nextFrame(into: &frame, targetTime: 0))
+  #expect(!scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)))
 
   scene.tree.setPaint(a, PaintProps(fill: .black))             // только paint: snapshot без layout
-  #expect(scene.commit() && scene.source.nextFrame(into: &frame, targetTime: 0))
+  #expect(scene.commit() && scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)))
   #expect(frame.rects[0].color0 == SIMD4(0, 0, 0, 1))
   #expect(!scene.commit())
 
   scene.viewport = SIMD2(50, 50)                                // viewport → relayout, frame зажат родителем
-  #expect(scene.commit() && scene.source.nextFrame(into: &frame, targetTime: 0))
+  #expect(scene.commit() && scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)))
   #expect(frame.rects[0].size == SIMD2(50, 10))
   #expect(scene.stats.average(.snapshot) > 0 && scene.stats.average(.layout) > 0)
 }

@@ -17,9 +17,9 @@ final class StressScene: FrameSource, @unchecked Sendable {
 
   init(count: Int) { self.count = count }
 
-  func nextFrame(into frame: inout FrameBatches, targetTime: Double) -> Bool {
+  func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
     let vp = viewport
-    let t = Float(targetTime)
+    let t = Float(context.targetTime)
     list.reset()
     let cols = 100
     for i in 0..<count {

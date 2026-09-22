@@ -16,7 +16,7 @@ import UIKit
 
 final class StaticSource: FrameSource {
   var clearColor: RGBA { .black }
-  func nextFrame(into frame: inout FrameBatches, targetTime: Double) -> Bool {
+  func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
     var list = DisplayList()
     list.addRect(RectInstance(origin: .zero, size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1)))
     BatchBuilder.build(list, into: &frame)

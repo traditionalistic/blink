@@ -28,10 +28,10 @@ private struct SelfWriter: View {
   #expect(scene.rootElement != ElementStore.none && scene.elements.isDirty(scene.rootElement) == false)
   #expect(scene.commit())
   var frame = FrameBatches()
-  #expect(scene.source.nextFrame(into: &frame, targetTime: 0) && frame.rects.count == 1 && frame.rects[0].size == SIMD2(40, 10))
+  #expect(scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) && frame.rects.count == 1 && frame.rects[0].size == SIMD2(40, 10))
   #expect(!scene.commit())
   scene.setContent(Bar(width: 60))
-  #expect(scene.commit() && scene.source.nextFrame(into: &frame, targetTime: 0) && frame.rects[0].size.x == 60)
+  #expect(scene.commit() && scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) && frame.rects[0].size.x == 60)
 }
 
 @Test @UIActor func stateWritesCoalesceIntoOneScheduledCommit() async {
@@ -40,7 +40,7 @@ private struct SelfWriter: View {
   scene.setContent(toggle)
   scene.commit()
   var frame = FrameBatches()
-  _ = scene.source.nextFrame(into: &frame, targetTime: 0)
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0))
   toggle.on = true; toggle.on = false; toggle.on = true          // три записи за один ход актора
   #expect(scene.elements.isDirty(scene.rootElement))
   let scheduled = scene.commitTask
@@ -49,8 +49,8 @@ private struct SelfWriter: View {
   #expect(scene.commitTask == scheduled)                         // второй задачи не завели — тот же экземпляр
   await scene.commitTask?.value                                  // плановый commit отработал
   #expect(!scene.elements.isDirty(scene.rootElement))
-  #expect(scene.source.nextFrame(into: &frame, targetTime: 0) && frame.rects[0].color0 == green.simd)
-  #expect(!scene.source.nextFrame(into: &frame, targetTime: 0))  // ровно одна публикация
+  #expect(scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) && frame.rects[0].color0 == green.simd)
+  #expect(!scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)))  // ровно одна публикация
 }
 
 /// StateBox.set пишет значение сразу, через Scene идёт только invalidate: body видит свою же запись,
@@ -61,10 +61,10 @@ private struct SelfWriter: View {
   #expect(scene.elements.isDirty(scene.rootElement))             // запись ушла в pending и применена после прохода
   #expect(scene.commit())                                        // build-стадия пересобрала, проход не зациклился
   var frame = FrameBatches()
-  #expect(scene.source.nextFrame(into: &frame, targetTime: 0) && frame.rects[0].color0 == green.simd)
+  #expect(scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) && frame.rects[0].color0 == green.simd)
   #expect(!scene.elements.isDirty(scene.rootElement))
   await scene.commitTask?.value                                  // плановый commit отработал
-  #expect(!scene.source.nextFrame(into: &frame, targetTime: 0))  // второй записи не было — и публикации тоже
+  #expect(!scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0)))  // второй записи не было — и публикации тоже
 }
 
 @Test @UIActor func buildStageIsRecorded() {

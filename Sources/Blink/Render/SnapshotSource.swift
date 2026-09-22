@@ -18,12 +18,13 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// кадр, либо нарисует snapshot, которого в дереве не было.
   func publish(_ s: FrameSnapshot) { latest.withLock { $0 = s } }
 
-  public func nextFrame(into frame: inout FrameBatches, targetTime: Double) -> Bool {
+  public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
     let s = latest.withLock { $0 }
     return render.withLock { r in
       guard s.generation != r.last else { return false }
       r.last = s.generation
-      DisplayListBuilder.build(s, into: &r.list)
+      context.glyphs?.prepare(scale: context.scale)
+      DisplayListBuilder.build(s, scale: context.scale, glyphs: context.glyphs, into: &r.list)
       BatchBuilder.build(r.list, into: &frame)
       return true
     }
