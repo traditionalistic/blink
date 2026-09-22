@@ -8,6 +8,7 @@ private struct Row: View {
   var body: some View {
     HStack(spacing: 1) {
       ForEach(0..<n) { i in Rectangle(fill: RGBA(r: Float(i) / 10, g: on ? 1 : 0, b: 0)).flexGrow(1) }
+      Text("\(n)")
     }.frame(height: 10)
   }
 }
@@ -17,9 +18,12 @@ private struct Screen: View {
   var body: some View { VStack(spacing: 2) { ForEach(rows, id: \.self) { Row(n: $0) } } }
 }
 
+private struct TextSig: Equatable { var glyphs: [Glyph]; var size: SIMD2<Float>; var color: RGBA }
+
 private struct Replay: Equatable {
   var ops: [[FrameSnapshot.Op]] = []
   var paints: [[PaintProps]] = []
+  var texts: [[TextSig]] = []
 }
 
 @UIActor private func replay() -> Replay {
@@ -38,6 +42,7 @@ private struct Replay: Equatable {
     scene.commit()
     SnapshotBuilder.build(scene.tree, root: scene.root, viewport: scene.viewport, into: &snap)
     out.ops.append(Array(snap.ops)); out.paints.append(Array(snap.paint))
+    out.texts.append(snap.texts.map { TextSig(glyphs: Array($0.shaped.glyphs), size: $0.shaped.size, color: $0.color) })
   }
   return out
 }
@@ -45,9 +50,10 @@ private struct Replay: Equatable {
 @Test @UIActor func replayIsDeterministic() {
   let a = replay(), b = replay()
   #expect(a == b)
-  #expect(a.ops[0].count == 10 && a.ops[3].count == 9)          // rect-op на ячейку: 3+5+2 и 7+2; frame/стеки без заливки op не дают
-  #expect(a.ops[0].allSatisfy { $0.kind == .rect })
-  #expect(a.paints[2].filter { $0.fill.g == 1 }.isEmpty)          // до мутации зелёных нет
-  #expect(a.paints[3].filter { $0.fill.g == 1 }.count == 2)       // ряд id 2 (две ячейки) стал зелёным в том же кадре
-  #expect(a.ops[4] == a.ops[3] && a.paints[4] == a.paints[3])     // повтор скрипта без изменений — тот же кадр
+  #expect(a.ops[0].count == 13 && a.ops[3].count == 11)                     // 10 rect + 3 text; 9 rect + 2 text
+  #expect(a.ops[0].filter { $0.kind == .rect }.count == 10 && a.texts[0].count == 3)
+  #expect(a.texts[0][0].glyphs.count == 1 && a.texts[2][3].glyphs.count == 1)   // "3", "7"
+  #expect(a.paints[2].filter { $0.fill.g == 1 }.isEmpty)
+  #expect(a.paints[3].filter { $0.fill.g == 1 }.count == 2)
+  #expect(a.ops[4] == a.ops[3] && a.paints[4] == a.paints[3] && a.texts[4] == a.texts[3])
 }
