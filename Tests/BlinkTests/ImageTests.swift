@@ -15,7 +15,7 @@ private let onSimulator = false
 /// CGColor(red:green:blue:alpha:) (deviation: последний по умолчанию берёт "Generic RGB Profile", отличный
 /// от CGColorSpaceCreateDeviceRGB() на этой системе, и CoreGraphics цветоматчит заливку в пикселях с
 /// заметной цветовой примесью — тест ниже сравнивает пиксели почти точно).
-func makePNG() -> Data {
+private func makePNG() -> Data {
   let space = CGColorSpaceCreateDeviceRGB()
   let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: space,
                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
@@ -85,4 +85,39 @@ func imageQuadAppearsAfterDecodeAndFits() async throws {
   }
   #expect(near(px[10, 8], 255, 0, 0) && near(px[22, 8], 0, 0, 255))
   #expect(near(px[3, 8], 0, 0, 0) && near(px[28, 8], 0, 0, 0))   // поля fit — фон
+}
+
+/// Регрессия на критическую находку ревью: decode, пришедший на статичной сцене (generation дерева не
+/// менялась — Scene.commit не публикует новую generation, если дерево не грязное), обязан попасть на экран.
+/// Идёт через SnapshotSource.nextFrame (не DisplayListBuilder.build напрямую), как production render loop:
+/// первый true — от смены generation, квада ещё нет; второй true — от `ImageStore.drain()`, без publish
+/// между вызовами и без мутации дерева.
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func decodedImageReachesScreenWithoutNewGeneration() async throws {
+  let renderer = try Renderer(context: MetalContext.make())
+  let source = SnapshotSource(clearColor: .black)
+  var tree = RenderTree()
+  let root = tree.makeNode(.zstack)
+  let id = ImageRegistry.shared.id(for: .data(makePNG()))
+  let n = tree.makeImage(id, fit: true)
+  tree.appendChild(n, to: root)
+  tree.layout(root: root, constraints: .tight(SIMD2(32, 16)))
+  var snap = FrameSnapshot()
+  SnapshotBuilder.build(tree, root: root, viewport: SIMD2(32, 16), into: &snap)
+  snap.generation = 1
+  source.publish(snap)
+
+  var frame = FrameBatches()
+  let context = FrameContext(targetTime: 0, glyphs: renderer.glyphs, images: renderer.images)
+  #expect(source.nextFrame(into: &frame, context: context) == true)
+  #expect(frame.quads.isEmpty)   // та же публикация: ImageStore только запустила фоновый decode
+
+  var drained = false
+  var attempts = 0
+  while attempts < 100, !drained {
+    try await Task.sleep(for: .milliseconds(20))
+    drained = source.nextFrame(into: &frame, context: context)   // ни publish, ни мутации дерева между вызовами
+    attempts += 1
+  }
+  #expect(drained && !frame.quads.isEmpty && frame.quads[0].slot != renderer.glyphs.slot)
 }

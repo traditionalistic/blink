@@ -70,7 +70,7 @@ public enum SnapshotBuilder {
       return
     case .image:
       // Квад на весь frame; слот/декод — render thread (решение 8). Свой rect не рисует.
-      if frame.intersects(clip) {
+      if tree.nodes[n].payload != RenderTree.none, frame.intersects(clip) {
         out.ops.append(Op(kind: .image, node: i, paint: tree.nodes[n].payload, opacity: a, frame: frame))
       }
       return

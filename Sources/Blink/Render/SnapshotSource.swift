@@ -3,8 +3,11 @@ import Synchronization
 /// Мост UIActor → render thread. Два замка: `latest` — передача snapshot'а (publish кладёт, nextFrame забирает
 /// копию, retain буферов), `render` — скретч render-стороны (DisplayList и номер уже отрисованного кадра).
 /// Раздельно, потому что сборка кадра под `latest` держала бы UIActor на publish.
-/// Тот же generation → кадр пропускается (спек §3). `nextFrame` обычно зовёт render thread, но вызов
-/// с любого треда безопасен: весь его стейт под `render`.
+/// Тот же generation без свежего декода → кадр пропускается (спек §3); но кадр также пересобирается, если
+/// `ImageStore.drain()` забрал что-то из inbox (готовое или неудачное) — декод, пришедший на статичной сцене
+/// (Scene.commit публикует новую generation только когда дерево грязное), обязан попасть на экран и без
+/// изменений дерева. Пересборка от того же retained snapshot безопасна: `build` чистая функция.
+/// `nextFrame` обычно зовёт render thread, но вызов с любого треда безопасен: весь его стейт под `render`.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render { var list = DisplayList(); var last: UInt64 = 0 }
 
@@ -21,9 +24,9 @@ public final class SnapshotSource: FrameSource, Sendable {
   public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
     let s = latest.withLock { $0 }
     return render.withLock { r in
-      guard s.generation != r.last else { return false }
+      let drained = context.images?.drain() ?? false
+      guard s.generation != r.last || drained else { return false }
       r.last = s.generation
-      context.images?.drain()
       DisplayListBuilder.build(s, scale: context.scale, glyphs: context.glyphs, images: context.images, into: &r.list)
       BatchBuilder.build(r.list, into: &frame)
       return true

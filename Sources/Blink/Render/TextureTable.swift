@@ -16,7 +16,14 @@ public final class TextureTable: @unchecked Sendable {
   }
 
   public func register(_ texture: MTLTexture) -> UInt32 {
-    guard let slot = free.popLast() else { fatalError("TextureTable: превышен лимит \(TextureTable.capacity) текстур") }
+    guard let slot = tryRegister(texture) else { fatalError("TextureTable: превышен лимит \(TextureTable.capacity) текстур") }
+    return slot
+  }
+
+  /// Как `register`, но nil вместо fatalError при исчерпании слотов — для вызывающих, которые сами решают,
+  /// что делать при переполнении (например, ImageStore помечает картинку failed).
+  public func tryRegister(_ texture: MTLTexture) -> UInt32? {
+    guard let slot = free.popLast() else { return nil }
     textures[Int(slot)] = texture
     buffer.contents().assumingMemoryBound(to: MTLResourceID.self)[Int(slot)] = texture.gpuResourceID
     return slot

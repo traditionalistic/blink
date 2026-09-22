@@ -119,13 +119,13 @@ private func makeOffscreenLeafTree(_ paint: PaintProps) -> (t: RenderTree, root:
   let a = t.makeText(TextProps("hi"), paint: PaintProps(fill: .white)); t.appendChild(a, to: root)
   let b = t.makeText(TextProps("hidden"), paint: PaintProps(fill: .clear)); t.appendChild(b, to: root)
   let c = t.makeText(TextProps("far"), paint: PaintProps(fill: .white)); t.appendChild(c, to: root)
-  t.appendChild(t.makeNode(.image), to: root)
+  t.appendChild(t.makeNode(.image), to: root)                   // без payload — не эмитит op, как .text без payload
   t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
   t.frames[Int(c)].origin = SIMD2(500, 500)                    // за viewport'ом — culling
   var s = FrameSnapshot()
   SnapshotBuilder.build(t, root: root, viewport: SIMD2(100, 100), into: &s)
-  #expect(s.ops.count == 2 && s.ops[0].kind == .text && s.ops[1].kind == .image)
+  #expect(s.ops.count == 1 && s.ops[0].kind == .text)
   #expect(s.texts.count == 1 && s.texts[0].shaped === t.texts[Int(t.nodes[Int(a)].payload)].shaped && s.texts[0].color == .white)
-  #expect(s.ops[0].paint == 0 && s.ops[1].paint == RenderTree.none)   // image без payload: payload ноды как есть
+  #expect(s.ops[0].paint == 0)
   #expect(s.paint.isEmpty)                                            // текст и картинка не рисуют свой rect
 }
