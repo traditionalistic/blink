@@ -2,6 +2,7 @@ import Metal
 import CoreText
 import CoreGraphics
 import Synchronization
+import os
 
 /// Атлас глифов (спек §10, решения 1–3, 5). Только render thread; владеет Renderer.
 /// Линейная текстура поверх shared MTLBuffer: CGBitmapContext рисует глиф прямо в память буфера, отдельной выгрузки
@@ -34,6 +35,8 @@ public final class GlyphAtlas: @unchecked Sendable {
   public private(set) var scale: Float = 0
   public private(set) var epoch: UInt32 = 0
   public private(set) var full = false
+  /// Глифов, не нарисованных из-за переполнения атласа (диагностика: текст начинает пропадать частями).
+  public private(set) var droppedGlyphs = 0
   private var entries: [Key: Entry] = [:]
   private var shelfX = 0, shelfY = 0, shelfH = 0
   private let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -62,18 +65,22 @@ public final class GlyphAtlas: @unchecked Sendable {
   /// Начало кадра. Смена scale (другой экран) — атлас с нуля и новая эпоха.
   func prepare(scale s: Float) {
     if s == scale { return }
+    // Первый prepare (scale 0 — ещё ничего не растеризовано) идёт по памяти от makeBuffer, а она уже занулена:
+    // memset здесь разом закоммитил бы 16 МБ физических страниц в самом дорогом, холодном кадре.
+    let dirty = scale != 0
     scale = s
     epoch = GlyphAtlas.epochs.add(1, ordering: .relaxed).newValue
     entries.removeAll(keepingCapacity: true)
     shelfX = 0; shelfY = 0; shelfH = 0; full = false
-    memset(buffer.contents(), 0, buffer.length)
+    droppedGlyphs = 0
+    if dirty { memset(buffer.contents(), 0, buffer.length) }
   }
 
   /// Глиф в атласе (растеризует при первом обращении). nil — атлас полон: глиф не рисуется.
   func resolve(font: UInt16, glyph: UInt16, sub: UInt8) -> Entry? {
     let k = Key(font: font, glyph: glyph, sub: sub)
     if let e = entries[k] { return e }
-    guard let e = rasterize(k) else { return nil }
+    guard let e = rasterize(k) else { droppedGlyphs += 1; return nil }
     entries[k] = e
     return e
   }
@@ -114,7 +121,15 @@ public final class GlyphAtlas: @unchecked Sendable {
   func allocate(_ w: Int, _ h: Int) -> (x: Int, y: Int)? {
     let side = GlyphAtlas.size
     if shelfX + w > side { shelfY += shelfH; shelfX = 0; shelfH = 0 }
-    guard w <= side, shelfY + h <= side else { full = true; return nil }   // ponytail: без вытеснения; глиф пропадает
+    guard w <= side, shelfY + h <= side else {
+      // ponytail: без вытеснения; глиф пропадает. Один лог на заполнение — иначе текст перестаёт появляться
+      // частями без единого сигнала. Без assertionFailure: тест намеренно исчерпывает атлас.
+      if !full {
+        full = true
+        Signposts.diagnostics.error("GlyphAtlas заполнен (scale \(self.scale, privacy: .public)): новые глифы не рисуются")
+      }
+      return nil
+    }
     let p = (x: shelfX, y: shelfY)
     shelfX += w
     shelfH = max(shelfH, h)

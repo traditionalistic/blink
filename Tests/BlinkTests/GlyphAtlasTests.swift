@@ -65,3 +65,69 @@ import CoreText
   #expect(second.x == 0 && second.y == 20)
   #expect(atlas.allocate(GlyphAtlas.size + 1, 1) == nil && atlas.full)
 }
+
+/// Один текстовый op через DisplayListBuilder — как в кадре (build сам зовёт prepare и place).
+private func buildText(_ shaped: ShapedText, scale: Float, atlas: GlyphAtlas, into list: inout DisplayList) {
+  var snap = FrameSnapshot()
+  snap.ops.append(FrameSnapshot.Op(kind: .text, node: 0, paint: 0, opacity: 1, frame: Rect(origin: .zero, size: shaped.size)))
+  snap.texts.append(FrameSnapshot.TextRun(shaped: shaped, color: .white))
+  DisplayListBuilder.build(snap, scale: scale, glyphs: atlas, into: &list)
+}
+
+/// Исчерпанный атлас не роняет кадр и не молчит: глифы просто не рисуются, но их считает droppedGlyphs
+/// (без него текст пропадал бы частями без единого сигнала).
+@Test func fullAtlasDropsGlyphsAndCountsThem() throws {
+  let ctx = try MetalContext.make()
+  let atlas = GlyphAtlas(device: ctx.device, textures: TextureTable(device: ctx.device))
+  atlas.prepare(scale: 1)
+  #expect(atlas.allocate(GlyphAtlas.size, GlyphAtlas.size) != nil)   // одна полка во весь атлас: места больше нет
+  let shaped = TextShaper.shape(TextProps("Hello", font: Font(size: 17)), maxWidth: .infinity)
+  var list = DisplayList()
+  buildText(shaped, scale: 1, atlas: atlas, into: &list)
+  #expect(shaped.glyphs.count == 5 && list.quads.isEmpty)
+  #expect(atlas.full && atlas.droppedGlyphs == shaped.glyphs.count)
+}
+
+/// Смена scale протухает размещение на ShapedText: тот же текст перекладывается по крупнее растеризованным
+/// глифам — иначе на экране остался бы мыльный атлас предыдущего scale.
+@Test func placementIsRecomputedAfterScaleChange() throws {
+  let ctx = try MetalContext.make()
+  let atlas = GlyphAtlas(device: ctx.device, textures: TextureTable(device: ctx.device))
+  let shaped = TextShaper.shape(TextProps("Hello", font: Font(size: 17)), maxWidth: .infinity)
+  var list = DisplayList()
+  buildText(shaped, scale: 2, atlas: atlas, into: &list)
+  let at2 = Array(list.quads)
+  let epoch2 = atlas.epoch
+  buildText(shaped, scale: 3, atlas: atlas, into: &list)
+  let at3 = Array(list.quads)
+  #expect(at2.count == shaped.glyphs.count && at3.count == at2.count && atlas.epoch != epoch2)
+  // uv — доля от 2048², то есть прямо размер битмапа: при scale 3 глиф растеризован крупнее.
+  #expect(at3[0].uv1.x - at3[0].uv0.x > at2[0].uv1.x - at2[0].uv0.x)
+  #expect(at3[0].uv1.y - at3[0].uv0.y > at2[0].uv1.y - at2[0].uv0.y)
+  // Размер квада — в points: тот же глиф, ±пиксель запаса под AA.
+  #expect(abs(at3[0].size.x - at2[0].size.x) < 1 && abs(at3[0].size.y - at2[0].size.y) < 1)
+}
+
+/// Два атласа (два Renderer'а) на один ShapedText: эпохи уникальны на процесс, поэтому каждый кадр несёт
+/// slot и uv своего атласа, а не чужое размещение.
+@Test func twoAtlasesEachPlaceTheSameTextThemselves() throws {
+  let ctx = try MetalContext.make()
+  let table = TextureTable(device: ctx.device)        // общая таблица: слоты атласов заведомо разные
+  let a = GlyphAtlas(device: ctx.device, textures: table)
+  let b = GlyphAtlas(device: ctx.device, textures: table)
+  a.prepare(scale: 2)
+  b.prepare(scale: 2)
+  #expect(b.allocate(300, 40) != nil)                 // b упакован иначе: тот же глиф ляжет не туда, где в a
+  let shaped = TextShaper.shape(TextProps("Hello", font: Font(size: 17)), maxWidth: .infinity)
+  var list = DisplayList()
+  buildText(shaped, scale: 2, atlas: a, into: &list)
+  let inA = Array(list.quads)
+  buildText(shaped, scale: 2, atlas: b, into: &list)
+  let inB = Array(list.quads)
+  buildText(shaped, scale: 2, atlas: a, into: &list)
+  let backInA = Array(list.quads)
+  #expect(a.slot != b.slot)
+  #expect(inA.allSatisfy { $0.slot == a.slot } && inB.allSatisfy { $0.slot == b.slot })
+  #expect(inA[0].uv0 != inB[0].uv0)
+  #expect(backInA.map(\.uv0) == inA.map(\.uv0) && backInA.allSatisfy { $0.slot == a.slot })
+}
