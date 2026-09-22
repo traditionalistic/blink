@@ -17,6 +17,7 @@ public final class Renderer: @unchecked Sendable {
   private let uniforms: RingBuffer
   public let textures: TextureTable
   public let glyphs: GlyphAtlas
+  public let images: ImageStore
   private var depthTexture: MTLTexture?
   /// Один дескриптор на весь срок жизни: per-frame MTLRenderPassDescriptor() — это аллокация в горячем цикле.
   private let pass = MTLRenderPassDescriptor()
@@ -63,6 +64,7 @@ public final class Renderer: @unchecked Sendable {
     uniforms = RingBuffer(device: d, label: "uniforms", initialLength: 256)
     textures = TextureTable(device: d)
     glyphs = GlyphAtlas(device: d, textures: textures)
+    images = ImageStore(device: d, textures: textures)
 
     pass.colorAttachments[0].loadAction = .clear
     pass.colorAttachments[0].storeAction = .store

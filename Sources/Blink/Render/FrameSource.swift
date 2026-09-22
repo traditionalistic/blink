@@ -1,11 +1,12 @@
 /// Что render thread даёт поставщику кадра: время, scale экрана и render-ресурсы (решение 13).
-/// glyphs == nil (headless-тесты без Metal) — текст не рисуется.
+/// glyphs == nil (headless-тесты без Metal) — текст не рисуется. images == nil — картинки не рисуются.
 public struct FrameContext {
   public var targetTime: Double
   public var scale: Float
   public var glyphs: GlyphAtlas?
-  public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil) {
-    self.targetTime = targetTime; self.scale = scale; self.glyphs = glyphs
+  public var images: ImageStore?
+  public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil) {
+    self.targetTime = targetTime; self.scale = scale; self.glyphs = glyphs; self.images = images
   }
 }
 

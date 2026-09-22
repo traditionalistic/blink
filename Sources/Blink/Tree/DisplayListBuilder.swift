@@ -2,7 +2,7 @@ public enum DisplayListBuilder {
   /// Render thread. Чистая: `list` определяется snapshot (и атласом — мемоизацией растеризации).
   /// Rect-op → тень (если есть), затем заливка/бордер; text-op → квад на глиф из атласа; image — Task 6.
   /// opacity умножает альфу каждого примитива (спек §6, v1).
-  public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, into list: inout DisplayList) {
+  public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, into list: inout DisplayList) {
     list.reset()
     // Индексный цикл, а не for-in: в Debug for-in по ContiguousArray идёт через witness-корутину
     // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.
@@ -47,7 +47,17 @@ public enum DisplayListBuilder {
                                     tint: p.isColor ? a : tint, slot: glyphs.slot))
         }
       case .image:
-        break   // Task 6
+        guard let images else { break }
+        let (id, fit) = ImagePayload.decode(op.paint)
+        let px = op.frame.size * scale
+        guard let img = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up))) else { break }
+        var frame = op.frame
+        if fit {   // вписать по центру с сохранением пропорций
+          let k = min(op.frame.size.x / img.size.x, op.frame.size.y / img.size.y)
+          let s = img.size * k
+          frame = Rect(origin: op.frame.origin + (op.frame.size - s) / 2, size: s)
+        }
+        list.addQuad(QuadInstance(origin: frame.origin, size: frame.size, tint: SIMD4(1, 1, 1, op.opacity), slot: img.slot))
       }
     }
   }

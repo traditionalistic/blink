@@ -50,7 +50,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-    let context = FrameContext(targetTime: update.targetTimestamp, scale: Float(layer.contentsScale), glyphs: renderer.glyphs)
+    let context = FrameContext(targetTime: update.targetTimestamp, scale: Float(layer.contentsScale), glyphs: renderer.glyphs, images: renderer.images)
     guard source.nextFrame(into: &frame, context: context) else { return }
     inflight.wait()
     let t0 = CACurrentMediaTime()

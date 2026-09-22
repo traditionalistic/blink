@@ -97,6 +97,22 @@ public struct RenderTree: Sendable {
     markNeedsLayout(i)
   }
 
+  /// Нода .image: payload = ImageID | fit. Без intrinsic size — заполняет constraints (решение 8).
+  public mutating func makeImage(_ id: ImageID, fit: Bool = false, paint p: PaintProps = PaintProps()) -> Int32 {
+    let n = makeNode(.image, paint: p)
+    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit)
+    return n
+  }
+
+  /// Смена картинки/режима не меняет layout — только paintGeneration.
+  public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false) {
+    precondition(nodes[Int(i)].kind == .image, "setImage на ноде \(nodes[Int(i)].kind)")
+    let p = ImagePayload.encode(id: id, fit: fit)
+    guard nodes[Int(i)].payload != p else { return }
+    nodes[Int(i)].payload = p
+    paintGeneration &+= 1
+  }
+
   /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.
   public mutating func appendChild(_ child: Int32, to parent: Int32) {
     insertChild(child, into: parent, after: nodes[Int(parent)].lastChild)

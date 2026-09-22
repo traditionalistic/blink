@@ -23,7 +23,8 @@ public final class SnapshotSource: FrameSource, Sendable {
     return render.withLock { r in
       guard s.generation != r.last else { return false }
       r.last = s.generation
-      DisplayListBuilder.build(s, scale: context.scale, glyphs: context.glyphs, into: &r.list)
+      context.images?.drain()
+      DisplayListBuilder.build(s, scale: context.scale, glyphs: context.glyphs, images: context.images, into: &r.list)
       BatchBuilder.build(r.list, into: &frame)
       return true
     }
