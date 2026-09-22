@@ -13,21 +13,23 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
   }
 }
 
-/// Три сцены по двойному тапу: дерево 2k нод (императивно), та же сетка через View (4081 нод), 20k rect в DisplayList.
+/// Четыре сцены по двойному тапу: дерево 2k нод (императивно), та же сетка через View (4081 нод),
+/// 2k текстовых лейблов, 20k rect в DisplayList.
 final class DemoViewController: UIViewController {
-  private enum Mode: CaseIterable { case tree, declarative, stress }
+  private enum Mode: CaseIterable { case tree, declarative, text, stress }
   private var loop: FrameLoop?
   private var overlayTimer: Timer?
   private let stress = StressScene(count: 20_000)
   private let tree = TreeDemo(viewport: SIMD2(393, 852))
   private let decl = DeclarativeDemo(viewport: SIMD2(393, 852))
+  private let text = TextDemo(viewport: SIMD2(393, 852))
   private var mode = Mode.tree
   private let label = UILabel()
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
-    let tree = tree, decl = decl
-    Task { @UIActor in tree.stop(); decl.stop() }
+    let tree = tree, decl = decl, text = text
+    Task { @UIActor in tree.stop(); decl.stop(); text.stop() }
   }
 
   override func loadView() { view = BlinkHostView(frame: .zero) }
@@ -57,8 +59,8 @@ final class DemoViewController: UIViewController {
     label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + 8, width: 270, height: 92)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
-    let tree = tree, decl = decl
-    Task { @UIActor in tree.scene.viewport = vp; decl.scene.viewport = vp }
+    let tree = tree, decl = decl, text = text
+    Task { @UIActor in tree.scene.viewport = vp; decl.scene.viewport = vp; text.scene.viewport = vp }
   }
 
   @objc private func toggleScene() {
@@ -70,14 +72,16 @@ final class DemoViewController: UIViewController {
   /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop().
   private func attachScene() {
     loop?.stop()
-    let tree = tree, decl = decl, mode = mode
+    let tree = tree, decl = decl, text = text, mode = mode
     Task { @UIActor in
       if mode == .tree { tree.start() } else { tree.stop() }
       if mode == .declarative { decl.start() } else { decl.stop() }
+      if mode == .text { text.start() } else { text.stop() }
     }
     let source: FrameSource = switch mode {
       case .tree: tree.scene.source
       case .declarative: decl.scene.source
+      case .text: text.scene.source
       case .stress: stress
     }
     loop = try! (view as! BlinkHostView).attach(source)
@@ -104,6 +108,11 @@ final class DemoViewController: UIViewController {
     case .declarative:
       let u = decl.scene.stats
       label.text = String(format: " view 4k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+                          ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
+    case .text:
+      let u = text.scene.stats
+      label.text = String(format: " text 2k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .stress:
