@@ -39,6 +39,8 @@ extension RenderTree {
   /// Intrinsic size текста под maxWidth = c.max.x, зажатый в constraints. Быстрый путь: у ноды уже есть shaped,
   /// подходящий этой ширине (та же wrapWidth, либо без переносов и влезает) — ни словаря, ни хеша строки.
   private mutating func layoutText(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
+    // Сырой makeNode(.text) без setText оставляет payload none: текста нет — нулевой размер под constraints.
+    guard nodes[n].payload != RenderTree.none else { return c.constrain(.zero) }
     let t = Int(nodes[n].payload)
     let maxWidth = c.max.x
     if let s = texts[t].shaped, s.wrapWidth == maxWidth || (s.wrapWidth == .infinity && s.size.x <= maxWidth) {

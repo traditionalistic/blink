@@ -28,6 +28,7 @@ public enum DisplayListBuilder {
         }
       case .text:
         guard let glyphs else { break }
+        glyphs.prepare(scale: scale)   // идемпотентно; здесь единственное место, где атлас переходит на новый scale
         let run = s.texts[Int(op.paint)]
         let t = run.shaped
         if t.placedEpoch != glyphs.epoch { place(t, scale: scale, in: glyphs) }
@@ -36,9 +37,11 @@ public enum DisplayListBuilder {
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
         let tint = run.color.simd * a
         let inv = 1 / scale
+        // Локальная копия (COW, без аллокации): иначе каждый глиф — разыменование ссылки на класс.
+        let placed = t.placed
         var g = 0
-        while g < t.placed.count {
-          let p = t.placed[g]
+        while g < placed.count {
+          let p = placed[g]
           g += 1
           list.addQuad(QuadInstance(origin: (o + p.origin) * inv, size: p.size * inv, uv0: p.uv0, uv1: p.uv1,
                                     tint: p.isColor ? a : tint, slot: glyphs.slot))

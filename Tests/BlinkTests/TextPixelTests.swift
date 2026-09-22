@@ -10,7 +10,6 @@ private let onSimulator = false
 
 private func renderText(_ shaped: ShapedText, color: RGBA, opacity: Float, at origin: SIMD2<Float>, scale: Float,
                         size: (Int, Int), renderer: Renderer) throws -> Pixels {
-  renderer.glyphs.prepare(scale: scale)   // как SnapshotSource: атлас готовит вызывающий build
   var snap = FrameSnapshot()
   snap.viewport = SIMD2(Float(size.0) / scale, Float(size.1) / scale)
   snap.ops.append(FrameSnapshot.Op(kind: .text, node: 0, paint: 0, opacity: opacity, frame: Rect(origin: origin, size: shaped.size)))

@@ -56,7 +56,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     let t0 = CACurrentMediaTime()
     guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
     cb.addCompletedHandler { [inflight] _ in inflight.signal() }
-    let scale = Float(layer.contentsScale)
+    let scale = context.scale
     let tex = update.drawable.texture           // размер берём у drawable: layer.drawableSize пишет main thread
     let uniforms = Uniforms(viewport: SIMD2(Float(tex.width) / scale, Float(tex.height) / scale), scale: scale)
     Signposts.interval(.encode) {

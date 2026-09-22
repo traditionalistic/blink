@@ -23,7 +23,6 @@ public final class SnapshotSource: FrameSource, Sendable {
     return render.withLock { r in
       guard s.generation != r.last else { return false }
       r.last = s.generation
-      context.glyphs?.prepare(scale: context.scale)
       DisplayListBuilder.build(s, scale: context.scale, glyphs: context.glyphs, into: &r.list)
       BatchBuilder.build(r.list, into: &frame)
       return true

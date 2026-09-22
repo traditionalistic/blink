@@ -62,7 +62,8 @@ public enum SnapshotBuilder {
     switch tree.nodes[n].kind {
     case .text:
       // Лист без собственного rect'а: fill — цвет текста (решение 6). Culling по frame.
-      if let s = tree.texts[Int(tree.nodes[n].payload)].shaped, p.fill.a > 0, frame.intersects(clip) {
+      if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
+         p.fill.a > 0, frame.intersects(clip) {
         out.ops.append(Op(kind: .text, node: i, paint: Int32(out.texts.count), opacity: a, frame: frame))
         out.texts.append(FrameSnapshot.TextRun(shaped: s, color: p.fill))
       }
