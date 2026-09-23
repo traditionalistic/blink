@@ -10,8 +10,13 @@ public struct FrameContext {
   /// SnapshotSource перерисовывает кадр, когда loop сменился, даже если generation и версия скроллов те же:
   /// re-attach даёт новый FrameLoop с пустым "уже нарисовано", и старое состояние источника не должно его обмануть.
   public var loop: UInt64
-  public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, loop: UInt64 = 0) {
+  /// Когда покажут кадр, который UIActor соберёт в ответ на этот vsync (время показа этого + период, шкала
+  /// CACurrentMediaTime). Под него Scene считает анимации (решение 6 плана 6); 0 — неизвестно (headless).
+  public var nextFrameTime: Double
+  public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, loop: UInt64 = 0,
+              nextFrameTime: Double = 0) {
     self.targetTime = targetTime; self.scale = scale; self.glyphs = glyphs; self.images = images; self.loop = loop
+    self.nextFrameTime = nextFrameTime
   }
 }
 

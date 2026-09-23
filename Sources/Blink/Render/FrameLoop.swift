@@ -17,6 +17,10 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   /// текущего роняет атлас (сброс, новая эпоха, memset 16 МБ), а не просто портит uniforms одного кадра.
   private let scaleBits: Atomic<UInt32>
   private var frame = FrameBatches()                  // только render thread
+  /// Время показа прошлого кадра и оценка периода (только render thread): время показа следующего кадра уходит в
+  /// FrameContext.nextFrameTime — под него UIActor считает анимации (решение 6 плана 6).
+  private var lastPresentation: Double = 0
+  private var frameInterval: Double = 1.0 / 120
   private let statsLock = Mutex(FrameStats())
   private var link: CAMetalDisplayLink?
   let thread: RenderThread   // internal: тесты проверяют join после stop()
@@ -73,8 +77,12 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+    let presentation = update.targetPresentationTimestamp
+    let d = presentation - lastPresentation
+    if lastPresentation > 0, d > 0.002, d < 0.1 { frameInterval += (d - frameInterval) * 0.2 }
+    lastPresentation = presentation
     let context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs,
-                               images: renderer.images, loop: loopID)
+                               images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval)
     guard source.nextFrame(into: &frame, context: context) else { return }
     inflight.wait()
     let t0 = CACurrentMediaTime()

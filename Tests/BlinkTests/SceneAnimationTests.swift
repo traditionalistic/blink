@@ -1,0 +1,70 @@
+import Testing
+import Synchronization
+@testable import Blink
+
+private final class Times: Sendable {
+  private let value = Mutex<[Double]>([])
+  func add(_ t: Double) { value.withLock { $0.append(t) } }
+  var all: [Double] { value.withLock { $0 } }
+}
+
+/// Полоса 100×10 с чёрной заливкой под корнем сцены.
+@UIActor private func bar(_ scene: Scene) -> Int32 {
+  let n = scene.tree.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 10), maxSize: SIMD2(100, 10)),
+                              paint: PaintProps(fill: .black))
+  scene.tree.appendChild(n, to: scene.root)
+  return n
+}
+
+/// Часы, которые двигает тест (класс, а не захваченная var: UIActor-замыкание в Swift 6 — Sendable).
+@UIActor private final class Clock { var now = 0.0 }
+
+@Test @UIActor func commitTicksAnimationsOnSceneClock() {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  let clock = Clock()
+  clock.now = 100
+  scene.clock = { clock.now }
+  let n = bar(scene)
+  scene.commit()
+  scene.tree.setPaint(n, PaintProps(fill: .white), animation: .linear(duration: 1), time: clock.now)
+  clock.now = 100.5
+  #expect(scene.commit())
+  var frame = FrameBatches()
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0))
+  #expect(abs(frame.rects[0].color0.x - 0.5) < 1e-4)
+  clock.now = 101
+  #expect(scene.commit() && !scene.tree.isAnimating)
+  #expect(scene.stats.average(.animate) > 0)
+  #expect(!scene.commit())
+}
+
+@Test func sourceAsksForFramesOnlyWhileAnimating() {
+  let source = SnapshotSource()
+  let times = Times()
+  source.onFrame { times.add($0) }
+  var frame = FrameBatches()
+  _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 5))
+  source.setAnimating(true)
+  _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 7))
+  source.setAnimating(false)
+  _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 9))
+  #expect(times.all == [7])
+}
+
+/// render thread (nextFrame) просит кадр на время показа следующего кадра — commit на UIActor считает анимацию на него.
+@Test @UIActor func animationFramesAreDrivenByVsyncTime() async {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  scene.clock = { 0 }
+  let n = bar(scene)
+  scene.commit()
+  scene.tree.setPaint(n, PaintProps(fill: .white), animation: .linear(duration: 1), time: 0)
+  scene.commit()                                                    // t = 0: ещё чёрный, source просит кадры
+  var frame = FrameBatches()
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 0.25))
+  var r: Float = 0
+  for _ in 0..<200 where r == 0 {
+    try? await Task.sleep(for: .milliseconds(5))
+    r = scene.tree.paint[Int(n)].fill.r
+  }
+  #expect(abs(r - 0.25) < 1e-4)
+}

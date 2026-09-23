@@ -1,7 +1,7 @@
 /// Кольцо последних `window` замеров на стадию. Чистый value-тип.
 public struct FrameStats: Sendable {
   public static let window = 120
-  public enum Stage: Int, CaseIterable, Sendable { case build, layout, snapshot, encode, present }
+  public enum Stage: Int, CaseIterable, Sendable { case build, layout, snapshot, encode, present, animate }
 
   private var samples: [[Double]] = Array(repeating: Array(repeating: 0, count: FrameStats.window), count: Stage.allCases.count)
   private var counts: [Int] = Array(repeating: 0, count: Stage.allCases.count)

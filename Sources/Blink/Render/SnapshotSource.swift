@@ -34,6 +34,10 @@ public final class SnapshotSource: FrameSource, Sendable {
   public let clearColor: RGBA
   /// Смещения скроллов, которые пишет main (решение 2).
   public let scrollOffsets: ScrollOffsets
+  /// Анимации (решение 6 плана 6): пока сцена анимирует, render thread на каждом nextFrame зовёт onFrame со временем
+  /// показа следующего кадра, и UIActor пересобирает snapshot под него. Флаг — Atomic: читается каждый vsync без замка.
+  private let animating = Atomic<Bool>(false)
+  private let frameHook = Mutex<(@Sendable (Double) -> Void)?>(nil)
 
   public init(clearColor: RGBA = .black, scrollOffsets: ScrollOffsets = ScrollOffsets()) {
     self.clearColor = clearColor
@@ -44,7 +48,14 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// кадр, либо нарисует snapshot, которого в дереве не было.
   func publish(_ s: FrameSnapshot) { latest.withLock { $0 = s } }
 
+  /// Кого звать на vsync, пока setAnimating(true): Scene ставит себя в init.
+  public func onFrame(_ f: (@Sendable (Double) -> Void)?) { frameHook.withLock { $0 = f } }
+
+  /// UIActor (Scene.commit): идут ли анимации.
+  func setAnimating(_ on: Bool) { animating.store(on, ordering: .relaxed) }
+
   public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
+    if animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }) { f(context.nextFrameTime) }
     let s = latest.withLock { $0 }
     return render.withLock { r in
       let drained = context.images?.drain() ?? false

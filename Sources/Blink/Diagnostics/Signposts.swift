@@ -13,6 +13,7 @@ public enum Signposts {
     case .snapshot: "snapshot"
     case .encode: "encode"
     case .present: "present"
+    case .animate: "animate"
     }
   }
 

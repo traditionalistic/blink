@@ -1,3 +1,4 @@
+import QuartzCore
 import Synchronization
 
 /// Владелец дерева на UIActor. commit() — кадр UI-стадий: build dirty-элементов → layout грязного → snapshot →
@@ -46,6 +47,15 @@ import Synchronization
   /// main уже завёл Task с commit'ом по сдвигу скролла, и тот ещё не начался.
   private nonisolated let scrollCommitPending = Atomic<Bool>(false)
 
+  /// Часы анимаций в секундах на шкале CACurrentMediaTime — той же, что у CAMetalDisplayLink (решение 6 плана 6).
+  /// Тесты подставляют свои.
+  public var clock: @UIActor () -> Double = { CACurrentMediaTime() }
+  /// Время показа кадра, под который vsync попросил этот commit; nil — commit не от vsync, время — clock().
+  private var frameTime: Double?
+  /// Последнее время vsync (биты Double) и флаг «Task с commit'ом по vsync уже заведён» — как у scrollDidChange.
+  private nonisolated let vsyncTime = Atomic<UInt64>(0)
+  private nonisolated let frameCommitPending = Atomic<Bool>(false)
+
   /// Снимок статистики (про COW при чтении см. FrameLoop.stats).
   public nonisolated var stats: FrameStats { statsLock.withLock { $0 } }
 
@@ -56,6 +66,7 @@ import Synchronization
     tree = t
     root = r
     self.viewport = viewport   // после tree/root: didSet в init не зовётся, но порядок держим честным
+    source.onFrame { [weak self] t in self?.vsync(t) }
   }
 
   // deinit'а здесь нет намеренно. Задача планового commit'а захватывает self сильно, поэтому пока
@@ -144,6 +155,22 @@ import Synchronization
     }
   }
 
+  /// Render thread (SnapshotSource.onFrame), пока идут анимации: пересобрать snapshot под время показа следующего кадра.
+  /// Коалесцируется: пока Task не начался, новые не заводятся, а время берётся последнее.
+  /// Порядок seqCst на всех четырёх доступах: это store-buffer (запись времени → exchange флага против сброса
+  /// флага → чтения времени); с release/relaxed Task мог прочесть прошлое время, а render thread — ещё не
+  /// сброшенный флаг, и последний vsync терялся бы до следующего.
+  nonisolated func vsync(_ t: Double) {
+    guard t > 0 else { return }   // 0 — время кадра неизвестно (headless nextFrame): commit по нему откатил бы анимации
+    vsyncTime.store(t.bitPattern, ordering: .sequentiallyConsistent)
+    guard !frameCommitPending.exchange(true, ordering: .sequentiallyConsistent) else { return }
+    Task { @UIActor [self] in
+      frameCommitPending.store(false, ordering: .sequentiallyConsistent)
+      frameTime = Double(bitPattern: vsyncTime.load(ordering: .sequentiallyConsistent))
+      commit()
+    }
+  }
+
   /// ScrollOffsets → payload'ы дерева (culling, окно List). Версия не менялась — ничего; без аллокаций.
   private func syncScrolls() {
     let v = scrollOffsets.version
@@ -186,7 +213,13 @@ import Synchronization
   /// которое пересобирает snapshot без layout.
   @discardableResult
   public func commit() -> Bool {
+    defer { source.setAnimating(tree.isAnimating) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
+    let now = frameTime ?? clock()
+    frameTime = nil
     syncScrolls()
+    // Tick до пересборки и layout (решение 5 плана 6): layout должен увидеть анимированные layout-свойства, а пересборка
+    // этого прохода — перенаправлять анимации от свежего presentation.
+    if tree.isAnimating { measure(.animate) { tree.tickAnimations(at: now) } }
     // Проходы build → layout, пока окна List не сойдутся с нужными: окно считается по размеру скролла и высотам
     // строк, а их знает только layout. Маунт — 2+ прохода (окно неизвестно до первого layout); чистый скролл — 2.
     var laidOut = false, built = false
