@@ -1,0 +1,162 @@
+/// Идущие анимации (спек §9, решение 1): одна запись на (нода, свойство). Живёт в RenderTree, как textCache:
+/// освобождение ноды снимает её записи, tick — функция (дерево, время) → presentation в массивах дерева.
+public struct AnimationTable: Sendable {
+  struct Entry: Sendable {
+    var node: Int32
+    var property: AnimatableProperty
+    var from: SIMD4<Float>
+    var to: SIMD4<Float>
+    var velocity: SIMD4<Float>
+    var start: Double
+    var animation: Animation
+  }
+
+  private(set) var entries: ContiguousArray<Entry> = []
+  /// (нода, свойство) → индекс в entries. Удаление — перенос последней записи на место удалённой.
+  private var index: [UInt32: Int32] = [:]
+
+  public init() {}
+
+  public var count: Int { entries.count }
+  public var isEmpty: Bool { entries.isEmpty }
+
+  private static func key(_ node: Int32, _ p: AnimatableProperty) -> UInt32 {
+    UInt32(bitPattern: node) << 5 | UInt32(p.rawValue)
+  }
+
+  /// Цель идущей анимации свойства ноды или nil.
+  func target(_ node: Int32, _ p: AnimatableProperty) -> SIMD4<Float>? {
+    guard let i = index[Self.key(node, p)] else { return nil }
+    return entries[Int(i)].to
+  }
+
+  /// Осталась ли у ноды хоть одна анимация (16 поисков: зовётся, только когда запись снимается).
+  func hasAny(_ node: Int32) -> Bool {
+    var r: UInt8 = 0
+    while r < AnimatableProperty.count {
+      if index[Self.key(node, AnimatableProperty(rawValue: r)!)] != nil { return true }
+      r += 1
+    }
+    return false
+  }
+
+  /// Новая анимация или перенаправление идущей (решение 4): старт из current (presentation) в момент time; у
+  /// перенаправленной — со скоростью, которую прежняя имела в этот момент. false — меняется не-конечная компонента
+  /// (например, ∞ → 50 в maxSize): анимировать нечего, вызывающий пишет значение сразу.
+  mutating func start(_ node: Int32, _ p: AnimatableProperty, current: SIMD4<Float>, to: SIMD4<Float>,
+                      animation: Animation, time: Double) -> Bool {
+    let finite = ((current - current) .== .zero) .& ((to - to) .== .zero)   // x − x = 0 только у конечных
+    if any((current .!= to) .& .!finite) { return false }
+    let k = Self.key(node, p)
+    if let i = index[k] {
+      let e = entries[Int(i)]
+      let v0 = e.animation.velocity(from: e.from, to: e.to, velocity: e.velocity, at: time - e.start)
+      entries[Int(i)] = Entry(node: node, property: p, from: current, to: to, velocity: v0, start: time, animation: animation)
+    } else {
+      index[k] = Int32(entries.count)
+      entries.append(Entry(node: node, property: p, from: current, to: to, velocity: .zero, start: time, animation: animation))
+    }
+    return true
+  }
+
+  mutating func cancel(_ node: Int32, _ p: AnimatableProperty) {
+    guard let i = index[Self.key(node, p)] else { return }
+    removeEntry(at: Int(i))
+  }
+
+  mutating func removeAll(node: Int32) {
+    var r: UInt8 = 0
+    while r < AnimatableProperty.count {
+      cancel(node, AnimatableProperty(rawValue: r)!)
+      r += 1
+    }
+  }
+
+  /// Снять запись i: на её место — последняя, её индекс правится. Без аллокаций.
+  mutating func removeEntry(at i: Int) {
+    let e = entries[i]
+    index.removeValue(forKey: Self.key(e.node, e.property))
+    let last = entries.count - 1
+    if i != last {
+      entries[i] = entries[last]
+      index[Self.key(entries[i].node, entries[i].property)] = Int32(i)
+    }
+    entries.removeLast()
+  }
+}
+
+extension RenderTree {
+  public var isAnimating: Bool { !animations.isEmpty }
+
+  /// Tick (спек §9, решение 5): presentation всех идущих анимаций на момент time → в массивы дерева. Paint и смещение —
+  /// paintGeneration, layout-свойства — markNeedsLayout. Закончившиеся пишут ровно цель и уходят из таблицы.
+  /// Функция (таблица, время): другого состояния не читает. Без аллокаций.
+  public mutating func tickAnimations(at time: Double) {
+    var i = 0
+    var paintChanged = false
+    while i < animations.entries.count {
+      let e = animations.entries[i]
+      let t = time - e.start
+      let done = e.animation.isSettled(from: e.from, to: e.to, velocity: e.velocity, at: t)
+      write(e.node, e.property, done ? e.to : e.animation.value(from: e.from, to: e.to, velocity: e.velocity, at: t))
+      if e.property.isLayout { markNeedsLayout(e.node) } else { paintChanged = true }
+      if done {
+        animations.removeEntry(at: i)
+        refreshAnimatingFlag(e.node)
+      } else {
+        i += 1
+      }
+    }
+    if paintChanged { paintGeneration &+= 1 }
+  }
+
+  /// Модель paint: presentation, где у анимируемых свойств — цели (решение 1).
+  public func modelPaint(_ i: Int32) -> PaintProps {
+    var m = paint[Int(i)]
+    guard nodes[Int(i)].flags.contains(.animating) else { return m }
+    var k = 0
+    while k < AnimatableProperty.paintCases.count {
+      let prop = AnimatableProperty.paintCases[k]
+      k += 1
+      if let t = animations.target(i, prop) { prop.set(&m, t) }
+    }
+    return m
+  }
+
+  public func modelLayout(_ i: Int32) -> LayoutProps {
+    var m = layoutProps[Int(i)]
+    guard nodes[Int(i)].flags.contains(.animating) else { return m }
+    var k = 0
+    while k < AnimatableProperty.layoutCases.count {
+      let prop = AnimatableProperty.layoutCases[k]
+      k += 1
+      if let t = animations.target(i, prop) { prop.set(&m, t) }
+    }
+    return m
+  }
+
+  public func modelOffset(_ i: Int32) -> SIMD2<Float> {
+    guard nodes[Int(i)].flags.contains(.animating), let t = animations.target(i, .offset) else { return offsets[Int(i)] }
+    return SIMD2(t.x, t.y)
+  }
+
+  func present(_ i: Int32, _ p: AnimatableProperty) -> SIMD4<Float> {
+    if p == .offset {
+      let o = offsets[Int(i)]
+      return SIMD4(o.x, o.y, 0, 0)
+    }
+    return p.isLayout ? p.get(layoutProps[Int(i)]) : p.get(paint[Int(i)])
+  }
+
+  mutating func write(_ i: Int32, _ p: AnimatableProperty, _ v: SIMD4<Float>) {
+    let n = Int(i)
+    if p == .offset { offsets[n] = SIMD2(v.x, v.y) }
+    else if p.isLayout { p.set(&layoutProps[n], v) }
+    else { p.set(&paint[n], v) }
+  }
+
+  /// Флаг animating снимается, когда у ноды не осталось записей.
+  mutating func refreshAnimatingFlag(_ i: Int32) {
+    if nodes[Int(i)].flags.contains(.animating), !animations.hasAny(i) { nodes[Int(i)].flags.remove(.animating) }
+  }
+}

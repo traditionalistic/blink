@@ -20,6 +20,9 @@
   public static let needsLayout        = NodeFlags(rawValue: 1)
   public static let hasDirtyDescendant = NodeFlags(rawValue: 2)
   public static let laidOut            = NodeFlags(rawValue: 4)   // layoutCache и frames валидны
+  /// У ноды есть записи в AnimationTable: presentation в массивах ≠ модели (решение 1). Сеттеры без этого флага и без
+  /// анимации идут прежним быстрым путём.
+  public static let animating          = NodeFlags(rawValue: 8)
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 
@@ -51,6 +54,10 @@ public struct RenderTree: Sendable {
   public internal(set) var freeList: ContiguousArray<Int32> = []
   /// Растёт при каждом изменении paint-свойств: Scene по нему решает, пересобирать ли snapshot.
   public internal(set) var paintGeneration: UInt64 = 0
+  /// Смещение ноды и её поддерева (решение 3): не влияет на layout, SnapshotBuilder сдвигает frame. По ноде.
+  public internal(set) var offsets: ContiguousArray<SIMD2<Float>> = []
+  /// Идущие анимации (решение 1): цели и параметры; presentation — в самих массивах дерева.
+  public internal(set) var animations = AnimationTable()
 
   /// Side-массив text-нод (решение 6): нода .text ссылается через Node.payload. shaped пишет layout.
   public struct TextPayload: Sendable {
@@ -80,9 +87,11 @@ public struct RenderTree: Sendable {
     if let slot = freeList.popLast() {
       let i = Int(slot)
       nodes[i] = Node(kind: kind); layoutProps[i] = l; paint[i] = p; frames[i] = .zero; layoutCache[i] = .unbounded
+      offsets[i] = .zero
       return slot
     }
     nodes.append(Node(kind: kind)); layoutProps.append(l); paint.append(p); frames.append(.zero); layoutCache.append(.unbounded)
+    offsets.append(.zero)
     return Int32(nodes.count - 1)
   }
 
@@ -200,6 +209,7 @@ public struct RenderTree: Sendable {
       default: break
       }
     }
+    if nodes[n].flags.contains(.animating) { animations.removeAll(node: i) }
     nodes[n] = Node(kind: .free, flags: [])
     freeList.append(i)
   }
@@ -219,17 +229,91 @@ public struct RenderTree: Sendable {
 
   public func isDirty(_ i: Int32) -> Bool { !nodes[Int(i)].flags.isDisjoint(with: .dirty) }
 
-  /// Пишет только если изменилось: равные props не делают ноду грязной.
-  public mutating func setLayout(_ i: Int32, _ p: LayoutProps) {
-    guard layoutProps[Int(i)] != p else { return }
-    layoutProps[Int(i)] = p
+  /// Пишет только если изменилось относительно модели (презентация с целями идущих анимаций, решение 1): равные props
+  /// не делают ноду грязной, та же цель не перезапускает анимацию. animation != nil — изменённые свойства едут от
+  /// текущего presentation (анимации в tickAnimations), nil — пишутся сразу, идущие анимации изменённых свойств снимаются.
+  public mutating func setLayout(_ i: Int32, _ p: LayoutProps, animation: Animation? = nil, time: Double = 0) {
+    let n = Int(i)
+    if animation == nil && !nodes[n].flags.contains(.animating) {
+      guard layoutProps[n] != p else { return }
+      layoutProps[n] = p
+      markNeedsLayout(i)
+      return
+    }
+    let model = modelLayout(i)
+    guard model != p else { return }
+    var present = layoutProps[n]
+    var k = 0
+    while k < AnimatableProperty.layoutCases.count {
+      let prop = AnimatableProperty.layoutCases[k]
+      k += 1
+      let target = prop.get(p)
+      guard target != prop.get(model) else { continue }
+      if let animation, animations.start(i, prop, current: prop.get(present), to: target, animation: animation, time: time) {
+        nodes[n].flags.insert(.animating)
+      } else {
+        animations.cancel(i, prop)
+        prop.set(&present, target)
+      }
+    }
+    layoutProps[n] = present
+    refreshAnimatingFlag(i)
     markNeedsLayout(i)
   }
 
-  /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration.
-  public mutating func setPaint(_ i: Int32, _ p: PaintProps) {
-    guard paint[Int(i)] != p else { return }
-    paint[Int(i)] = p
+  /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение и анимация — как у
+  /// setLayout; неанимируемые поля (gradientAxis, clipsChildren, hitID, hitMask) пишутся сразу (решение 2).
+  public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation? = nil, time: Double = 0) {
+    let n = Int(i)
+    if animation == nil && !nodes[n].flags.contains(.animating) {
+      guard paint[n] != p else { return }
+      paint[n] = p
+      paintGeneration &+= 1
+      return
+    }
+    let model = modelPaint(i)
+    guard model != p else { return }
+    var present = paint[n]
+    var k = 0
+    while k < AnimatableProperty.paintCases.count {
+      let prop = AnimatableProperty.paintCases[k]
+      k += 1
+      let target = prop.get(p)
+      guard target != prop.get(model) else { continue }
+      if let animation, animations.start(i, prop, current: prop.get(present), to: target, animation: animation, time: time) {
+        nodes[n].flags.insert(.animating)
+      } else {
+        animations.cancel(i, prop)
+        prop.set(&present, target)
+      }
+    }
+    present.gradientAxis = p.gradientAxis
+    present.clipsChildren = p.clipsChildren
+    present.hitID = p.hitID
+    present.hitMask = p.hitMask
+    paint[n] = present
+    refreshAnimatingFlag(i)
+    paintGeneration &+= 1
+  }
+
+  /// Смещение ноды (решение 3): layout не трогает, snapshot пересобирается по paintGeneration.
+  public mutating func setOffset(_ i: Int32, _ o: SIMD2<Float>, animation: Animation? = nil, time: Double = 0) {
+    let n = Int(i)
+    if animation == nil && !nodes[n].flags.contains(.animating) {
+      guard offsets[n] != o else { return }
+      offsets[n] = o
+      paintGeneration &+= 1
+      return
+    }
+    guard modelOffset(i) != o else { return }
+    let target = SIMD4<Float>(o.x, o.y, 0, 0)
+    if let animation, animations.start(i, .offset, current: present(i, .offset), to: target, animation: animation, time: time) {
+      nodes[n].flags.insert(.animating)
+    } else {
+      animations.cancel(i, .offset)
+      offsets[n] = o
+    }
+    refreshAnimatingFlag(i)
     paintGeneration &+= 1
   }
 
