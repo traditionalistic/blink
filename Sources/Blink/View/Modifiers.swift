@@ -24,7 +24,8 @@ public struct _GroupModifier<Content: View>: PrimitiveView {
   }
 }
 
-/// Смещение поддерева (решение 3 плана 6): нода .zstack со смещением — layout не трогает, анимируется.
+/// Смещение поддерева (решение 3 плана 6): нода .zstack со смещением, анимируется. Что обёртка делает с layout —
+/// см. `View.offset(x:y:)`.
 public struct _OffsetModifier<Content: View>: PrimitiveView {
   let offset: SIMD2<Float>
   let content: Content
@@ -64,6 +65,7 @@ extension View {
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
   public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }
 
-  /// Сдвиг поддерева без влияния на layout (как .offset у SwiftUI); анимируется.
+  /// Сдвиг поддерева (как .offset у SwiftUI); анимируется. Смещение layout не трогает, но обёртка .zstack — как у
+  /// opacity/clipped: tight-constraints родителя ребёнку приходят ослабленными, и он встаёт в top-leading угол.
   public func offset(x: Float = 0, y: Float = 0) -> _OffsetModifier<Self> { .init(offset: SIMD2(x, y), content: self) }
 }

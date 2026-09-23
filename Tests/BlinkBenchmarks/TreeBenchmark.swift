@@ -23,7 +23,7 @@ enum GridScene {
   /// Меняет spacing каждого ряда → relayout всех рядов, snapshot всех ячеек.
   static func wobble(_ t: inout RenderTree, rows: [Int32], phase: Float) {
     for (i, row) in rows.enumerated() {
-      var p = t.layoutProps[Int(row)]
+      var p = t.modelLayout(row)   // модель, не presentation: с идущей анимацией сеттер сравнивает с ней
       p.spacing = 2 + 2 * sin(phase + Float(i) * 0.3)
       t.setLayout(row, p)
     }

@@ -177,6 +177,9 @@ public enum SnapshotBuilder {
     let list = first != RenderTree.none && tree.nodes[Int(first)].kind == .list ? first : RenderTree.none
     var anchor = SIMD2<Double>.zero
     if list != RenderTree.none { anchor[m] = tree.lists[Int(tree.nodes[Int(list)].payload)].base }
+    // ponytail: frame уже включает смещения предков, и origin вместе с ним. Анимируемое смещение вокруг ScrollView
+    // меняет геометрию скролла каждый кадр — наблюдатель скроллов (зеркало UIScrollView на main) зовётся на каждом.
+    // Апгрейд-путь: смещение предков в отдельном поле ScrollInfo вне sameGeometry, а зеркало двигать transform'ом.
     let origin: SIMD2<Double>
     if parent < 0 {
       origin = SIMD2<Double>(frame.origin)

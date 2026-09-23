@@ -129,3 +129,34 @@ private final class Times: Sendable {
   try? await Task.sleep(for: .milliseconds(50))
   #expect(scene.animationStartTime() < 50)                          // vsync-commit'а после оседания не было
 }
+
+/// Перелёт кривой не зажимается (P4): easeInOutElastic уводит размер ниже 0, радиус ниже 0 и opacity выше цели, но
+/// layout зажимает размер в диапазон родителя, и snapshot каждого кадра commit'а конечен и неотрицателен.
+@Test @UIActor func overshootingCurveKeepsEveryFrameFiniteAndNonNegative() {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  let clock = Clock()
+  scene.clock = { clock.now }
+  let n = scene.tree.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(60, 60), maxSize: SIMD2(60, 60)),
+                              paint: PaintProps(fill: .white, radii: SIMD4(repeating: 20), opacity: 0.2))
+  scene.tree.appendChild(n, to: scene.root)
+  scene.commit()
+  let a = Animation.easing(.easeInOutElastic, duration: 1)
+  scene.tree.setLayout(n, LayoutProps(minSize: SIMD2(0, 0), maxSize: SIMD2(0, 0)), animation: a, time: scene.animationStartTime())
+  scene.tree.setPaint(n, PaintProps(fill: .white, opacity: 1), animation: a, time: scene.animationStartTime())
+  var sawNegativeSize = false, sawNegativeRadius = false, sawOpacityAboveOne = false
+  var snap = FrameSnapshot()
+  for k in 1...121 {
+    clock.now = Double(k) / 120
+    scene.commit()
+    sawNegativeSize = sawNegativeSize || scene.tree.layoutProps[Int(n)].maxSize.x < 0
+    sawNegativeRadius = sawNegativeRadius || scene.tree.paint[Int(n)].radii.x < 0
+    sawOpacityAboveOne = sawOpacityAboveOne || scene.tree.paint[Int(n)].opacity > 1
+    SnapshotBuilder.build(scene.tree, root: scene.root, viewport: scene.viewport, into: &snap)
+    for op in snap.ops {
+      #expect(op.frame.origin.x.isFinite && op.frame.origin.y.isFinite, "кадр \(k)")
+      #expect(op.frame.size.x.isFinite && op.frame.size.y.isFinite && op.frame.size.x >= 0 && op.frame.size.y >= 0, "кадр \(k)")
+    }
+  }
+  #expect(sawNegativeSize && sawNegativeRadius && sawOpacityAboveOne)   // перелёт действительно был
+  #expect(!scene.tree.isAnimating && scene.tree.frames[Int(n)].size == SIMD2<Float>.zero)
+}
