@@ -95,6 +95,7 @@ public enum SnapshotBuilder {
   /// эффективная opacity 0 пропускает поддерево; text/image — по frame, без rect'а.
   /// Скролл: clip по своему frame, op'ы детей — в его op-пространстве, culling — по видимой части под offset
   /// UIActor плюс snapshotOverscan экранов (решения 3, 4). Нода с hitID даёт .hit-op перед своими op'ами.
+  /// Смещение ноды (`RenderTree.offsets`) сдвигает её frame и поддерево.
   /// `generation` не трогает — её ставит владелец.
   public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, into out: inout FrameSnapshot) {
     out.reset()
@@ -108,7 +109,8 @@ public enum SnapshotBuilder {
     let p = tree.paint[n]
     let a = opacity * p.opacity
     if a <= 0 { return }
-    let frame = tree.frames[n].offset(by: origin)
+    // Смещение ноды (решение 3 плана 6): сдвигает её frame и через origin детей — всё поддерево; layout его не видит.
+    let frame = tree.frames[n].offset(by: origin + tree.offsets[n])
     if p.hitID != 0, !p.hitMask.isEmpty, frame.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
