@@ -3,8 +3,8 @@ import CoreGraphics
 import ImageIO
 import Blink
 
-/// Строка списка: аватар (одна из 48 картинок), заголовок, описание в одну или две строки, галочка. Equatable по
-/// (index, checked, avatar): сдвиг окна не пересчитывает body оставшихся строк, тап — только тронутой.
+/// Строка списка: аватар (одна из ListDemo.avatarCount картинок), заголовок, описание в одну или две строки, галочка.
+/// Equatable по (index, checked, avatar): сдвиг окна не пересчитывает body оставшихся строк, тап — только тронутой.
 struct ListRowView: View, Equatable {
   let index: Int
   let checked: Bool
@@ -55,27 +55,37 @@ struct ListScreen: View {
     scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.08, g: 0.08, b: 0.1), root: .zstack)
   }
 
+  /// Пункт 4 фикс-волны: avatarCount PNG (не 48) — окно List их все не вмещает, и evict() реально запускается на
+  /// устройстве. avatarCount обязан быть больше TextureTable.capacity (пункт 7 той же волны поднял его до 256):
+  /// иначе весь пул аватарок за полный проход списка просто осядет в текстурах и вытеснять станет нечего —
+  /// 200 (число из брифа) с capacity 256 эту цель не достигают, отсюда запас в 44. Кодирование avatarCount PNG —
+  /// не UIActor-работа: считаем detached, потом одним прыжком возвращаемся и ставим контент.
+  nonisolated static let avatarCount = TextureTable.capacity + 44
+
   func start() {
     guard !started else { return }
     started = true
-    scene.setContent(ListScreen(avatars: ListDemo.makeAvatars()))
+    Task { @UIActor [self] in
+      let avatars = await Task.detached { ListDemo.makeAvatars() }.value
+      scene.setContent(ListScreen(avatars: avatars))
+    }
   }
 
   /// Сцена держит состояние между показами: при возврате список на том же месте (смещение — в ScrollOffsets).
   func stop() {}
 
-  /// 48 PNG 96×96 с разными оттенками во временной папке: file-URL — тот же путь декода, что у настоящих картинок,
-  /// и больше разных картинок, чем помещается на экран, — есть что вытеснять.
+  /// avatarCount PNG 96×96 с разными оттенками во временной папке: file-URL — тот же путь декода, что у настоящих
+  /// картинок, и больше разных картинок, чем помещается в TextureTable сразу, — есть что вытеснять (пункты 4, 7).
   nonisolated static func makeAvatars() -> [URL] {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("blink-avatars", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return (0..<48).map { k in
+    return (0..<avatarCount).map { k in
       let url = dir.appendingPathComponent("\(k).png")
       if FileManager.default.fileExists(atPath: url.path) { return url }
       let ctx = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8, bytesPerRow: 96 * 4,
                           space: CGColorSpaceCreateDeviceRGB(),
                           bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
-      let h = CGFloat(k) / 48
+      let h = CGFloat(k) / CGFloat(avatarCount)
       ctx.setFillColor(CGColor(red: 0.5 + 0.5 * sin(h * 6.28), green: 0.5 + 0.5 * sin(h * 6.28 + 2.1),
                                blue: 0.5 + 0.5 * sin(h * 6.28 + 4.2), alpha: 1))
       ctx.fillEllipse(in: CGRect(x: 0, y: 0, width: 96, height: 96))
