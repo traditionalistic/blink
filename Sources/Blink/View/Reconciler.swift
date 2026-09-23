@@ -75,6 +75,9 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     }
     let n = kind.map { tree.makeNode($0) } ?? RenderTree.none
     let e = store.make(typeID: id, node: n, box: box(), env: env)
+    // Слот мог достаться от удалённого элемента вместе с его транзакцией — в том числе от потомка, которого
+    // ElementStore.free освободил пачкой, минуя removeElement. Новому элементу чужая анимация не положена.
+    if !transactions.isEmpty { transactions.removeValue(forKey: e) }
     store.insertChild(e, into: parentElement, after: prevElement)
     prevElement = e
     return (e, true)
@@ -122,10 +125,9 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   }
 
   /// Удаляет элемент с поддеревом: верхние render-ноды поддерева — removeSubtree (родитель → needsLayout),
-  /// слоты элементов — во freeList. Своя транзакция (если была) снимается: иначе она достанется чужому
-  /// элементу, который позже получит переиспользованный слот.
+  /// слоты элементов — во freeList. Транзакции удалённых здесь не трогаются: слот, который переиспользуют,
+  /// чистит путь создания в match.
   mutating func removeElement(_ e: Int32) {
-    if !transactions.isEmpty { transactions.removeValue(forKey: e) }
     freeNodes(e)
     store.remove(e)
   }
@@ -143,10 +145,11 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// своя запись в transactions перекрывает animation, унаследованную из прохода; без своей записи — animation
   /// прохода как есть. Общий узел для rebuildElement (прямая пересборка по needsBuild) и composite (рекурсия
   /// изнутри body пересобираемого предка) — иначе транзакция ребёнка, до которого добрались через body
-  /// родителя, а не напрямую, терялась бы.
+  /// родителя, а не напрямую, терялась бы. Применённая запись снимается: следующая пересборка того же элемента
+  /// (setContent, затем мутация без withAnimation в том же ходе) идёт без неё.
   mutating func withTransaction(of e: Int32, _ body: (inout Reconciler) -> Void) {
     let saved = animation
-    if let a = transactions[e] { animation = a }
+    if !transactions.isEmpty, let a = transactions.removeValue(forKey: e) { animation = a }
     body(&self)
     animation = saved
   }

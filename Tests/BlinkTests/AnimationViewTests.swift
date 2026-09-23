@@ -155,3 +155,18 @@ private struct Pair: View {
   s.commit()
   #expect(s.tree.paint[Int(rectA)].fill == gray && s.tree.paint[Int(rectB)].fill == .white)
 }
+
+/// Транзакция потребляется проходом, который её применил (C1): setContent тем же корнем пересобирает свотч под его
+/// withAnimation, и следующее изменение того же элемента без анимации в том же ходе прыгает, а не подбирает её снова.
+@Test @UIActor func transactionIsConsumedByThePassThatAppliesIt() {
+  let swatch = Swatch()
+  let s = scene(swatch, Clock())
+  let frame = s.tree.children(of: s.root)[0], rect = s.tree.children(of: frame)[0]
+  withAnimation(.linear(duration: 1)) { swatch.on = true }
+  s.setContent(swatch)                                               // проход применяет транзакцию: анимации стартуют
+  #expect(s.tree.isAnimating)
+  swatch.on = false                                                  // без withAnimation, тот же ход
+  s.commit()
+  #expect(s.tree.paint[Int(rect)].fill == .black && s.tree.frames[Int(frame)].size == SIMD2(40, 20))
+  #expect(!s.tree.isAnimating)
+}

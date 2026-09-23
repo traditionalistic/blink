@@ -94,7 +94,8 @@ import Synchronization
   }
 
   /// От StateBox: его элемент пересобрать на следующем commit. Несколько мутаций за ход актора → один commit.
-  /// Запись во время body → pending, применяется после прохода (ещё один commit, не цикл внутри этого).
+  /// Запись во время body → pending, применяется после прохода (ещё один commit, не цикл внутри этого) — без
+  /// транзакции: такой элемент пересобирается без анимации, даже если body шла внутри withAnimation.
   public func invalidate(_ box: StateBox) {
     guard box.element != ElementStore.none else { return }   // бокс пережил свой элемент: метить нечего
     if committing { pending.append(box); return }
@@ -263,9 +264,10 @@ import Synchronization
       // Не сошлось за 3 прохода (высоты строк сильно расходятся с оценкой) — дособерём следующим commit'ом.
       if pass == 3 { schedule(); break }
     }
-    // Чистим здесь, а не в withReconciler: одного прохода может не хватить, чтобы дойти до всех текущих
-    // грязных элементов (сходимость окна List — несколько build→layout проходов этого же commit'а), и их
-    // транзакции должны дожить до прохода, который до них доберётся.
+    // Применённые транзакции снимает сам проход (withTransaction); здесь — страховка для недошедших. Чистим здесь,
+    // а не в withReconciler: одного прохода может не хватить, чтобы дойти до всех текущих грязных элементов
+    // (сходимость окна List — несколько build→layout проходов этого же commit'а), и их транзакции должны дожить
+    // до прохода, который до них доберётся.
     transactions.removeAll(keepingCapacity: true)
     if built { record(.build, buildTime) }
     if laidOut { record(.layout, layoutTime) }
