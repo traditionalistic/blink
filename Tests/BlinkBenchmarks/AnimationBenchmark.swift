@@ -52,7 +52,7 @@ final class AnimationBenchmark: XCTestCase {
 
   /// 200 рядов меняют ширину пружиной (minSize и maxSize — 400 записей): кадр = tick + relayout + snapshot.
   func testLayoutAnimations200() async {
-    let (median, allocs, entries) = await Task { @UIActor () -> (Double, Int, Int) in
+    let (median, allocs, entries, published) = await Task { @UIActor () -> (Double, Int, Int, Bool) in
       let clock = BenchClock()
       let scene = Scene(viewport: Self.viewport, root: .vstack)
       scene.clock = { clock.now }
@@ -76,12 +76,14 @@ final class AnimationBenchmark: XCTestCase {
         frames.append(ContinuousClock().measure { scene.commit() } / .seconds(1))
       }
       clock.now += 1.0 / 120
-      let allocs = MallocCounter.mallocs { scene.commit() }
+      var published = false
+      let allocs = MallocCounter.mallocs { published = scene.commit() }
       frames.sort()
-      return (frames[frames.count / 2], allocs, entries)
+      return (frames[frames.count / 2], allocs, entries, published)
     }.value
     print("anim 200 layout: \(entries) animations, frame median \(median * 1000) ms, allocs \(allocs) per frame")
     XCTAssertEqual(entries, 400)
+    XCTAssertTrue(published, "кадр layout-анимаций не опубликовал snapshot")
     #if !DEBUG
     XCTAssertEqual(allocs, 0, "кадр layout-анимаций аллоцирует")
     #endif
