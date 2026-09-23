@@ -313,6 +313,8 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
       // строке, зависел от порядка удаления старых, а тот — от Dictionary. Сортировка по слоту убирает
       // зависимость от этой раскладки (элементы этого прохода к этому моменту уже стоят в одном и том же
       // порядке в обоих запусках).
+      // ponytail: sorted() аллоцирует массив на каждый проход со сменой id — то есть на каждый сдвиг окна List;
+      // апгрейд — переиспользуемый scratch-буфер в ForEachBox вместо временного массива здесь.
       for old in box.index.values.sorted() { removeElement(old) }
       box.index.removeAll(keepingCapacity: true)
       cursor = ElementStore.none

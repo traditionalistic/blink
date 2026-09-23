@@ -23,7 +23,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     p.delegate = self
     return p
   }()
-  /// internal(set): тест зовёт delegate-метод напрямую с этим распознавателем (решение 8 — без цели long press
+  /// private(set): тест зовёт delegate-метод напрямую с этим распознавателем (решение 8 — без цели long press
   /// не должен мешать скроллу, а реальные касания в XCTest не синтезируются).
   private(set) lazy var longPress: UILongPressGestureRecognizer = {
     let p = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
@@ -70,6 +70,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   }
 
   /// Как attach(_:), плюс ввод сцены: скрытые UIScrollView по её скроллам и жесты с hit-test'ом.
+  /// `scene` (свойство `self.scene`) host держит weak — сцену живой держит вызывающий; у Scene один слот
+  /// наблюдателя скроллов (`observeScrolls`), так что attach той же сцены во второй host перехватывает его
+  /// у первого (первый host перестаёт узнавать о смене геометрии скроллов, хотя сам продолжает рисовать).
   public func attach(scene: Scene) throws -> FrameLoop {
     let loop = try attach(scene.source)
     self.scene = scene

@@ -188,7 +188,7 @@ import Synchronization
   public func commit() -> Bool {
     syncScrolls()
     // Проходы build → layout, пока окна List не сойдутся с нужными: окно считается по размеру скролла и высотам
-    // строк, а их знает только layout. Обычно 1 проход; сдвиг скролла или замер строк не по оценке — 2.
+    // строк, а их знает только layout. Маунт — 2+ прохода (окно неизвестно до первого layout); чистый скролл — 2.
     var laidOut = false, built = false
     var buildTime = 0.0, layoutTime = 0.0
     var pass = 0

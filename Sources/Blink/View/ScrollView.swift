@@ -1,6 +1,8 @@
 /// Прокручиваемый контейнер (спек §7, решение 1): нода .scroll, дети — стек по оси (как VStack/HStack без spacing),
 /// по main-оси не ограничены. Сам занимает предложенное; в стеке — свободное место (flexGrow 1). Прокрутку ведёт
 /// скрытый UIScrollView host view'а (BlinkHostView.attach(scene:)), смещение живёт в ScrollOffsets.
+/// Вертикальный ScrollView/List внутри вертикального ScrollView (та же ось) получает высоту 0, если не задать
+/// `.frame(height:)` явно: главная ось внешнего стека не ограничена, flexGrow там нечего забирать.
 public struct ScrollView<Content: View>: PrimitiveView {
   public var axis: Axis
   public let content: Content
