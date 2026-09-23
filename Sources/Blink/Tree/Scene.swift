@@ -46,6 +46,10 @@ import Synchronization
   /// Геометрия скроллов, о которой уже сообщили наблюдателю (решение 9).
   private var notifiedScrolls = ContiguousArray<FrameSnapshot.ScrollInfo>()
   private nonisolated let scrollObserver = Mutex<(@Sendable () -> Void)?>(nil)
+  /// Недоставленные события жестов (решение 8 плана 6): main дописывает, UIActor разбирает по одному. dragChanged той же
+  /// цели, что последнее событие в очереди, заменяет его — между ходами UIActor от пачки доходит последний, порядок
+  /// событий сохраняется. Разборщик один: задача заводится, только когда предыдущий уже закончил.
+  private nonisolated let gestureInbox = Mutex<(events: [GestureEvent], draining: Bool)>(([], false))
   /// main уже завёл Task с commit'ом по сдвигу скролла, и тот ещё не начался.
   private nonisolated let scrollCommitPending = Atomic<Bool>(false)
 
@@ -295,9 +299,29 @@ import Synchronization
   private func measure(_ stage: FrameStats.Stage, _ body: () -> Void) { record(stage, timed(stage, body)) }
 
   /// С любого потока (host view на main): доставить событие жеста на UIActor. Цель могла исчезнуть, пока событие
-  /// шло, — тогда оно теряется.
+  /// шло, — тогда оно теряется. dragChanged коалесцируются (решение 8 плана 6): если последнее в очереди — тоже
+  /// dragChanged той же цели, оно просто заменяется — пальцу важна последняя точка, а задача на каждое событие
+  /// копила бы очередь, пока UIActor занят кадром.
   public nonisolated func dispatch(_ e: GestureEvent) {
-    Task { @UIActor [self] in handle(e) }
+    let spawn = gestureInbox.withLock { s -> Bool in
+      if e.kind == .dragChanged, let last = s.events.last, last.kind == .dragChanged, last.target == e.target {
+        s.events[s.events.count - 1] = e
+      } else {
+        s.events.append(e)
+      }
+      if s.draining { return false }
+      s.draining = true
+      return true
+    }
+    if spawn { Task { @UIActor [self] in drainGestures() } }
+  }
+
+  /// UIActor: доставить очередь по порядку; события, пришедшие во время разбора, достаются этому же проходу.
+  private func drainGestures() {
+    while let e = gestureInbox.withLock({ s -> GestureEvent? in
+      if s.events.isEmpty { s.draining = false; return nil }
+      return s.events.removeFirst()
+    }) { handle(e) }
   }
 
   /// UIActor: обработчик цели e.target (internal — тесты зовут без прыжка). Обработчик пишет @State → invalidate →
