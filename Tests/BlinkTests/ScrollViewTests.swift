@@ -72,7 +72,11 @@ private final class Counter: Sendable {
 
 @Test @UIActor func scrollDidChangeCommitsOnUIActor() async {
   let scene = Scene(viewport: SIMD2(100, 100))
-  scene.setContent(Feed(count: 60)); scene.commit()
+  scene.setContent(Feed(count: 60))
+  // Дождаться запланированного commit'а setContent (не звать commit() вручную): иначе он остаётся висеть в
+  // commitTask и сам отработает на первом await ниже, подхватив offset через syncScrolls — тест прошёл бы
+  // и с пустым scrollDidChange.
+  await scene.commitTask?.value
   let s = scrollNode(scene)
   scene.scrollOffsets.set(scene.tree.scroll(s).id, SIMD2(0, 700))
   scene.scrollDidChange(); scene.scrollDidChange()                      // второй вызов коалесцируется
