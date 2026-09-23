@@ -74,6 +74,13 @@ private func v(_ x: Float) -> SIMD4<Float> { SIMD4(x, 0, 0, 0) }
   #expect(Animation.spring().isSettled(from: from, to: to, velocity: .zero, at: 5))
 }
 
+/// Без зажима t < 0 в velocity() t0 и t1 совпадали бы при t == -derivativeStep (оба 0) — деление 0/0 давало NaN.
+@Test func velocityAtNegativeTimeIsFinite() {
+  let s = Animation.spring(response: 0.5, dampingFraction: 0.8)
+  let vel = s.velocity(from: v(0), to: v(1), velocity: .zero, at: -Animation.derivativeStep)
+  #expect(vel.x.isFinite)
+}
+
 @Test func animatablePropertiesRoundTrip() {
   let comps: [AnimatableProperty: Int] = [.fill: 4, .fill2: 4, .borderColor: 4, .shadowColor: 4, .radii: 4, .shadowOffset: 2,
                                           .borderWidth: 1, .shadowBlur: 1, .opacity: 1, .minSize: 2, .maxSize: 2, .padding: 4,

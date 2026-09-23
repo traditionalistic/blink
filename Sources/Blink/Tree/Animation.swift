@@ -55,8 +55,10 @@ public struct Animation: Equatable, Sendable {
     return raw.replacing(with: to, where: from .== to)
   }
 
-  /// Скорость в момент t: центральная разность с шагом derivativeStep (в t = 0 — односторонняя).
+  /// Скорость в момент t: центральная разность с шагом derivativeStep (в t = 0 — односторонняя). t < 0 зажимается в 0:
+  /// иначе при t == -derivativeStep t0 и t1 совпадут (оба 0) и деление даст NaN.
   func velocity(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
+    let t = max(0, t)
     let t0 = max(0, t - Animation.derivativeStep), t1 = t + Animation.derivativeStep
     let d = (value(from: from, to: to, velocity: v0, at: t1) - value(from: from, to: to, velocity: v0, at: t0)) / Float(t1 - t0)
     return d.replacing(with: SIMD4<Float>.zero, where: from .== to)

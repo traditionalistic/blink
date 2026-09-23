@@ -20,6 +20,8 @@ public struct AnimationTable: Sendable {
   public var count: Int { entries.count }
   public var isEmpty: Bool { entries.isEmpty }
 
+  // ponytail: node << 5 оставляет под property 5 бит (нужно 4, count == 16); у ноды — старшие 27 бит UInt32.
+  // Индекс ноды ≥ 2^27 обрежется и столкнётся с чужим ключом. Апгрейд-путь: UInt64(bitPattern: node) << 5 | rawValue.
   private static func key(_ node: Int32, _ p: AnimatableProperty) -> UInt32 {
     UInt32(bitPattern: node) << 5 | UInt32(p.rawValue)
   }
@@ -30,7 +32,10 @@ public struct AnimationTable: Sendable {
     return entries[Int(i)].to
   }
 
-  /// Осталась ли у ноды хоть одна анимация (16 поисков: зовётся, только когда запись снимается).
+  /// Осталась ли у ноды хоть одна анимация (до 16 поисков, ранний выход на первом совпадении). Зовёт
+  /// refreshAnimatingFlag: в конце каждого медленного сеттера (setLayout/setPaint/setOffset — там, где нода уже
+  /// анимируется или анимация стартует/отменяется) и при каждой снятой на tick'е записи — решить, снимать ли
+  /// NodeFlags.animating.
   func hasAny(_ node: Int32) -> Bool {
     var r: UInt8 = 0
     while r < AnimatableProperty.count {

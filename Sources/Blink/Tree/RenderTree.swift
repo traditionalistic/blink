@@ -47,12 +47,19 @@ public struct RenderTree: Sendable {
   public static let none: Int32 = -1
 
   public internal(set) var nodes: ContiguousArray<Node> = []
+  /// Layout-свойства по ноде — presentation (решение 1): у анимирующейся ноды тут может быть смесь того, что едет,
+  /// и того, что уже приехало, а не последнее переданное в setLayout. Read-modify-write одного поля («поменять только
+  /// X») должен идти через modelLayout(_:) — иначе поля, которые тут ещё не доехали (взяты как presentation, а не
+  /// цель), уйдут в setLayout как «изменившиеся» и их идущие анимации молча снимутся.
   public internal(set) var layoutProps: ContiguousArray<LayoutProps> = []
+  /// Paint-свойства по ноде — presentation, как у layoutProps: read-modify-write одного поля идёт через modelPaint(_:)
+  /// по той же причине.
   public internal(set) var paint: ContiguousArray<PaintProps> = []
   public internal(set) var frames: ContiguousArray<Rect> = []                 // результат layout, в координатах родителя
   public internal(set) var layoutCache: ContiguousArray<BoxConstraints> = []  // constraints последнего layout, валидно при .laidOut
   public internal(set) var freeList: ContiguousArray<Int32> = []
-  /// Растёт при каждом изменении paint-свойств: Scene по нему решает, пересобирать ли snapshot.
+  /// Растёт при каждом изменении paint-свойств, смещения ноды (setOffset) и на каждом tickAnimations, где едет
+  /// paint- или offset-свойство: Scene по нему решает, пересобирать ли snapshot.
   public internal(set) var paintGeneration: UInt64 = 0
   /// Смещение ноды и её поддерева (решение 3): не влияет на layout, SnapshotBuilder сдвигает frame. По ноде.
   public internal(set) var offsets: ContiguousArray<SIMD2<Float>> = []
@@ -232,6 +239,8 @@ public struct RenderTree: Sendable {
   /// Пишет только если изменилось относительно модели (презентация с целями идущих анимаций, решение 1): равные props
   /// не делают ноду грязной, та же цель не перезапускает анимацию. animation != nil — изменённые свойства едут от
   /// текущего presentation (анимации в tickAnimations), nil — пишутся сразу, идущие анимации изменённых свойств снимаются.
+  /// `time` обязателен при animation != nil: это момент старта на часах, которыми потом зовут tickAnimations(at:) —
+  /// дефолт 0 при первом же тике на реальном времени состарит анимацию мгновенно до готовности.
   public mutating func setLayout(_ i: Int32, _ p: LayoutProps, animation: Animation? = nil, time: Double = 0) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
@@ -262,7 +271,8 @@ public struct RenderTree: Sendable {
   }
 
   /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение и анимация — как у
-  /// setLayout; неанимируемые поля (gradientAxis, clipsChildren, hitID, hitMask) пишутся сразу (решение 2).
+  /// setLayout (включая обязательность `time` при animation != nil — часы tickAnimations); неанимируемые поля
+  /// (gradientAxis, clipsChildren, hitID, hitMask) пишутся сразу (решение 2).
   public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation? = nil, time: Double = 0) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
@@ -296,7 +306,8 @@ public struct RenderTree: Sendable {
     paintGeneration &+= 1
   }
 
-  /// Смещение ноды (решение 3): layout не трогает, snapshot пересобирается по paintGeneration.
+  /// Смещение ноды (решение 3): layout не трогает, snapshot пересобирается по paintGeneration. `time` обязателен при
+  /// animation != nil — как у setLayout, это часы tickAnimations, дефолт 0 даст мгновенное завершение на первом тике.
   public mutating func setOffset(_ i: Int32, _ o: SIMD2<Float>, animation: Animation? = nil, time: Double = 0) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
