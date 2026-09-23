@@ -1,11 +1,14 @@
 import Foundation   // exp, cos, sin
 
-/// Как значение идёт к цели (спек §9, решение 4): кубическая Безье за фиксированное время или пружина по замкнутой
-/// формуле затухающего осциллятора. Значения — SIMD4<Float>: цвет, радиусы, отступы, точка укладываются в 4 компоненты.
+/// Как значение идёт к цели (спек §9, решение 4): кубическая Безье или кривая easings.net за фиксированное время,
+/// или пружина по замкнутой формуле затухающего осциллятора. Значения — SIMD4<Float>: цвет, радиусы, отступы, точка
+/// укладываются в 4 компоненты.
 public struct Animation: Equatable, Sendable {
   enum Kind: Equatable, Sendable {
     /// CSS cubic-bezier: концы (0,0) и (1,1), контрольные точки (x1, y1), (x2, y2).
     case curve(x1: Double, y1: Double, x2: Double, y2: Double, duration: Double)
+    /// Кривая easings.net за duration секунд (точная формула, не приближение Безье: Elastic и Bounce им не выражаются).
+    case easing(Easing, duration: Double)
     /// response — период незатухающих колебаний (с), dampingFraction — ζ (1 — критическое затухание).
     case spring(response: Double, dampingFraction: Double)
   }
@@ -22,6 +25,10 @@ public struct Animation: Equatable, Sendable {
   }
   public static func easeInOut(duration: Double = 0.35) -> Animation {
     Animation(kind: .curve(x1: 0.42, y1: 0, x2: 0.58, y2: 1, duration: duration))
+  }
+  /// Любая из 30 кривых easings.net: `withAnimation(.easing(.easeOutBack, duration: 0.5)) { … }`.
+  public static func easing(_ e: Easing, duration: Double = 0.35) -> Animation {
+    Animation(kind: .easing(e, duration: duration))
   }
   public static func spring(response: Double = 0.5, dampingFraction: Double = 0.825) -> Animation {
     precondition(response > 0 && dampingFraction > 0, "пружина: response и dampingFraction должны быть > 0")
@@ -47,6 +54,9 @@ public struct Animation: Equatable, Sendable {
     case .curve(let x1, let y1, let x2, let y2, let d):
       let p = Float(Animation.bezier(x1, y1, x2, y2, at: d > 0 ? min(1, max(0, t / d)) : 1))
       raw = from + (to - from) * p
+    case .easing(let e, let d):
+      let p = Float(e.progress(d > 0 ? min(1, max(0, t / d)) : 1))
+      raw = from + (to - from) * p
     case .spring(let response, let zeta):
       let x = Animation.springDisplacement(x0: SIMD4<Double>(from - to), v0: SIMD4<Double>(v0),
                                            response: response, zeta: zeta, t: max(0, t))
@@ -68,7 +78,7 @@ public struct Animation: Equatable, Sendable {
   /// maxSpringDuration).
   func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> Bool {
     switch kind {
-    case .curve(_, _, _, _, let d):
+    case .curve(_, _, _, _, let d), .easing(_, let d):
       return t >= d
     case .spring:
       if t >= Animation.maxSpringDuration { return true }
@@ -194,5 +204,83 @@ public struct Animation: Equatable, Sendable {
     case .flexGrow: l.flexGrow = v.x
     default: preconditionFailure("\(self) — не свойство LayoutProps")
     }
+  }
+}
+
+/// Кривые easings.net (10 семейств × in / out / inOut) по формулам сайта. Back и Elastic выходят за [0, 1] —
+/// перелёт, как у пружины; остальные монотонны внутри [0, 1].
+public enum Easing: UInt8, CaseIterable, Sendable {
+  case easeInSine, easeOutSine, easeInOutSine
+  case easeInQuad, easeOutQuad, easeInOutQuad
+  case easeInCubic, easeOutCubic, easeInOutCubic
+  case easeInQuart, easeOutQuart, easeInOutQuart
+  case easeInQuint, easeOutQuint, easeInOutQuint
+  case easeInExpo, easeOutExpo, easeInOutExpo
+  case easeInCirc, easeOutCirc, easeInOutCirc
+  case easeInBack, easeOutBack, easeInOutBack
+  case easeInElastic, easeOutElastic, easeInOutElastic
+  case easeInBounce, easeOutBounce, easeInOutBounce
+
+  /// Прогресс в доле длительности x ∈ [0, 1]: 0 → 0, 1 → 1.
+  public func progress(_ x: Double) -> Double {
+    let c1 = 1.70158, c2 = c1 * 1.525, c3 = c1 + 1
+    let c4 = 2 * Double.pi / 3, c5 = 2 * Double.pi / 4.5
+    switch self {
+    case .easeInSine: return 1 - cos(x * .pi / 2)
+    case .easeOutSine: return sin(x * .pi / 2)
+    case .easeInOutSine: return -(cos(.pi * x) - 1) / 2
+    case .easeInQuad: return x * x
+    case .easeOutQuad: return 1 - (1 - x) * (1 - x)
+    case .easeInOutQuad: return x < 0.5 ? 2 * x * x : 1 - pow(-2 * x + 2, 2) / 2
+    case .easeInCubic: return x * x * x
+    case .easeOutCubic: return 1 - pow(1 - x, 3)
+    case .easeInOutCubic: return x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2
+    case .easeInQuart: return pow(x, 4)
+    case .easeOutQuart: return 1 - pow(1 - x, 4)
+    case .easeInOutQuart: return x < 0.5 ? 8 * pow(x, 4) : 1 - pow(-2 * x + 2, 4) / 2
+    case .easeInQuint: return pow(x, 5)
+    case .easeOutQuint: return 1 - pow(1 - x, 5)
+    case .easeInOutQuint: return x < 0.5 ? 16 * pow(x, 5) : 1 - pow(-2 * x + 2, 5) / 2
+    case .easeInExpo: return x == 0 ? 0 : pow(2, 10 * x - 10)
+    case .easeOutExpo: return x == 1 ? 1 : 1 - pow(2, -10 * x)
+    case .easeInOutExpo:
+      if x == 0 || x == 1 { return x }
+      return x < 0.5 ? pow(2, 20 * x - 10) / 2 : (2 - pow(2, -20 * x + 10)) / 2
+    case .easeInCirc: return 1 - (1 - x * x).squareRoot()
+    case .easeOutCirc: return (1 - (x - 1) * (x - 1)).squareRoot()
+    case .easeInOutCirc:
+      return x < 0.5 ? (1 - (1 - 4 * x * x).squareRoot()) / 2 : ((1 - pow(-2 * x + 2, 2)).squareRoot() + 1) / 2
+    case .easeInBack: return c3 * x * x * x - c1 * x * x
+    case .easeOutBack: return 1 + c3 * pow(x - 1, 3) + c1 * pow(x - 1, 2)
+    case .easeInOutBack:
+      return x < 0.5
+        ? pow(2 * x, 2) * ((c2 + 1) * 2 * x - c2) / 2
+        : (pow(2 * x - 2, 2) * ((c2 + 1) * (x * 2 - 2) + c2) + 2) / 2
+    case .easeInElastic:
+      if x == 0 || x == 1 { return x }
+      return -pow(2, 10 * x - 10) * sin((x * 10 - 10.75) * c4)
+    case .easeOutElastic:
+      if x == 0 || x == 1 { return x }
+      return pow(2, -10 * x) * sin((x * 10 - 0.75) * c4) + 1
+    case .easeInOutElastic:
+      if x == 0 || x == 1 { return x }
+      return x < 0.5
+        ? -(pow(2, 20 * x - 10) * sin((20 * x - 11.125) * c5)) / 2
+        : pow(2, -20 * x + 10) * sin((20 * x - 11.125) * c5) / 2 + 1
+    case .easeInBounce: return 1 - Easing.bounceOut(1 - x)
+    case .easeOutBounce: return Easing.bounceOut(x)
+    case .easeInOutBounce:
+      return x < 0.5 ? (1 - Easing.bounceOut(1 - 2 * x)) / 2 : (1 + Easing.bounceOut(2 * x - 1)) / 2
+    }
+  }
+
+  /// easeOutBounce: четыре параболы — удар об пол и три затухающих отскока.
+  private static func bounceOut(_ x: Double) -> Double {
+    let n1 = 7.5625, d1 = 2.75
+    if x < 1 / d1 { return n1 * x * x }
+    if x < 2 / d1 { let y = x - 1.5 / d1; return n1 * y * y + 0.75 }
+    if x < 2.5 / d1 { let y = x - 2.25 / d1; return n1 * y * y + 0.9375 }
+    let y = x - 2.625 / d1
+    return n1 * y * y + 0.984375
   }
 }
