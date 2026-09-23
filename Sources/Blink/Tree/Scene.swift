@@ -37,6 +37,14 @@ import Synchronization
   private var publishedPaint: UInt64 = .max   // paintGeneration дерева на момент последнего commit
   private nonisolated let statsLock = Mutex(FrameStats())
 
+  /// Версия ScrollOffsets, уже перенесённая в дерево.
+  private var syncedScrollVersion: UInt64 = 0
+  /// Геометрия скроллов, о которой уже сообщили наблюдателю (решение 9).
+  private var notifiedScrolls = ContiguousArray<FrameSnapshot.ScrollInfo>()
+  private nonisolated let scrollObserver = Mutex<(@Sendable () -> Void)?>(nil)
+  /// main уже завёл Task с commit'ом по сдвигу скролла, и тот ещё не начался.
+  private nonisolated let scrollCommitPending = Atomic<Bool>(false)
+
   /// Снимок статистики (про COW при чтении см. FrameLoop.stats).
   public nonisolated var stats: FrameStats { statsLock.withLock { $0 } }
 
@@ -118,21 +126,74 @@ import Synchronization
     }
   }
 
+  /// Смещения скроллов (решение 2): пишет host view с main, читают render thread и commit.
+  public nonisolated var scrollOffsets: ScrollOffsets { source.scrollOffsets }
+
+  /// Кого звать, когда геометрия скроллов в опубликованном snapshot'е изменилась: появились, исчезли, переехали,
+  /// сменили размер контента (решение 9). Зовётся на UIActor из commit; прыжок на main — забота наблюдателя.
+  public nonisolated func observeScrolls(_ f: (@Sendable () -> Void)?) { scrollObserver.withLock { $0 = f } }
+
+  /// Main thread: UIScrollView сдвинулся, ScrollOffsets уже записан. Commit на UIActor пересоберёт culling и окно
+  /// List. Пока предыдущий запрос не дошёл до актора, новые Task не заводятся (main зовёт это на каждом кадре скролла).
+  public nonisolated func scrollDidChange() {
+    guard !scrollCommitPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
+    Task { @UIActor [self] in
+      scrollCommitPending.store(false, ordering: .releasing)
+      commit()
+    }
+  }
+
+  /// ScrollOffsets → payload'ы дерева (culling, окно List). Версия не менялась — ничего; без аллокаций.
+  private func syncScrolls() {
+    let v = scrollOffsets.version
+    guard v != syncedScrollVersion else { return }
+    syncedScrollVersion = v
+    var i = 0
+    while i < tree.scrolls.count {
+      let s = tree.scrolls[i]
+      i += 1
+      if s.node != RenderTree.none, let o = scrollOffsets.offset(s.id) { tree.setScrollOffset(s.node, o) }
+    }
+  }
+
+  /// Смещения удалённых скроллов больше не нужны (решение 2): id в дереве не переиспользуются.
+  private func dropFreedScrolls() {
+    guard !tree.freedScrollIDs.isEmpty else { return }
+    var i = 0
+    while i < tree.freedScrollIDs.count {
+      scrollOffsets.remove(tree.freedScrollIDs[i])
+      i += 1
+    }
+    tree.freedScrollIDs.removeAll(keepingCapacity: true)
+  }
+
+  /// После publish: геометрия скроллов изменилась — запомнить копию (не делить буфер с `back`, иначе следующий reset
+  /// аллоцирует) и позвать наблюдателя вне замка.
+  private func notifyScrollsIfChanged() {
+    guard !FrameSnapshot.ScrollInfo.sameGeometry(back.scrolls, notifiedScrolls) else { return }
+    notifiedScrolls.removeAll(keepingCapacity: true)
+    notifiedScrolls.append(contentsOf: back.scrolls)
+    scrollObserver.withLock { $0 }?()
+  }
+
   /// true, если snapshot пересобран и опубликован.
   /// Обязана остаться синхронной: точка приостановки между сборкой snapshot'а в `back` и `swap` ломает
   /// ping-pong — два commit'а «в полёте» писали бы в один и тот же буфер.
   /// Любая мутация уже, возможно, опубликованного snapshot'а идёт только через mutating-метод самого
   /// FrameSnapshot, который делает COW-проверку; сырых записей в буферы `back` быть не должно.
+  /// Сначала переносит смещения скроллов из ScrollOffsets в дерево (решение 2): сдвиг скролла — изменение,
+  /// которое пересобирает snapshot без layout.
   @discardableResult
   public func commit() -> Bool {
+    syncScrolls()
     if rootElement != ElementStore.none && elements.isDirty(rootElement) {
       measure(.build) { withReconciler { $0.rebuildDirty() } }
     }
     let dirty = tree.isDirty(root)
-    guard dirty || tree.paintGeneration != publishedPaint else { return false }
     if dirty {
       measure(.layout) { tree.layout(root: root, constraints: .tight(viewport)) }
     }
+    guard dirty || tree.paintGeneration != publishedPaint else { return false }
     measure(.snapshot) {
       SnapshotBuilder.build(tree, root: root, viewport: viewport, into: &back)
       generation &+= 1
@@ -140,6 +201,10 @@ import Synchronization
     }
     publishedPaint = tree.paintGeneration
     source.publish(back)
+    // После publish, не раньше: пока опубликованный snapshot ещё ссылается на скролл, render thread вправе
+    // упасть на его старое смещение из ScrollOffsets при смене version; после publish — уже не ссылается.
+    dropFreedScrolls()
+    notifyScrollsIfChanged()
     // ponytail: окно, в котором render thread внутри nextFrame ещё держит буфер, куда UI сейчас начнёт писать, —
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)

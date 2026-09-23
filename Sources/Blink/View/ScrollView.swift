@@ -1,0 +1,25 @@
+/// Прокручиваемый контейнер (спек §7, решение 1): нода .scroll, дети — стек по оси (как VStack/HStack без spacing),
+/// по main-оси не ограничены. Сам занимает предложенное; в стеке — свободное место (flexGrow 1). Прокрутку ведёт
+/// скрытый UIScrollView host view'а (BlinkHostView.attach(scene:)), смещение живёт в ScrollOffsets.
+public struct ScrollView<Content: View>: PrimitiveView {
+  public var axis: Axis
+  public let content: Content
+
+  public init(_ axis: Axis = .vertical, @ViewBuilder content: () -> Content) {
+    self.axis = axis
+    self.content = content()
+  }
+
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, _) = r.match(Self.self, node: .scroll) { nil }
+    let n = r.store.elements[Int(e)].node
+    r.tree.setScroll(n, axis: view.axis)
+    r.tree.setLayout(n, LayoutProps(flexGrow: 1))
+    r.place(n)
+    let saved = (r.parentNode, r.prevNode)
+    r.parentNode = n; r.prevNode = RenderTree.none
+    r.children(of: e) { $0.child(view.content) }
+    (r.parentNode, r.prevNode) = saved
+    r.finish(e)
+  }
+}
