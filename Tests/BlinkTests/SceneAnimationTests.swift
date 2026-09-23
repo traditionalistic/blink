@@ -68,3 +68,26 @@ private final class Times: Sendable {
   }
   #expect(abs(r - 0.25) < 1e-4)
 }
+
+/// Время анимаций монотонно: commit по часам, отстающим от уже показанного vsync-кадра, не откатывает presentation.
+@Test @UIActor func animationTimeNeverGoesBackwards() async {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  let clock = Clock()
+  scene.clock = { clock.now }
+  let n = bar(scene)
+  scene.commit()
+  scene.tree.setPaint(n, PaintProps(fill: .white), animation: .linear(duration: 1), time: 0)
+  scene.commit()
+  var frame = FrameBatches()
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 0.5))
+  var r: Float = 0
+  for _ in 0..<200 where r == 0 {
+    try? await Task.sleep(for: .milliseconds(5))
+    r = scene.tree.paint[Int(n)].fill.r
+  }
+  #expect(abs(r - 0.5) < 1e-4)
+  clock.now = 0.3
+  scene.commit()
+  #expect(abs(scene.tree.paint[Int(n)].fill.r - 0.5) < 1e-4)
+  #expect(scene.animationStartTime() == 0.5)
+}

@@ -52,6 +52,9 @@ import Synchronization
   public var clock: @UIActor () -> Double = { CACurrentMediaTime() }
   /// Время показа кадра, под который vsync попросил этот commit; nil — commit не от vsync, время — clock().
   private var frameTime: Double?
+  /// Время последнего tick'а. Время анимаций не идёт назад: presentation в дереве посчитан на lastTick, и tick или старт
+  /// раньше него откатил бы кадр (commit по clock() после vsync-кадра, чьё время впереди часов).
+  private var lastTick = -Double.infinity
   /// Последнее время vsync (биты Double) и флаг «Task с commit'ом по vsync уже заведён» — как у scrollDidChange.
   private nonisolated let vsyncTime = Atomic<UInt64>(0)
   private nonisolated let frameCommitPending = Atomic<Bool>(false)
@@ -171,6 +174,9 @@ import Synchronization
     }
   }
 
+  /// Время старта анимаций вне commit'а (setContent): не раньше последнего tick'а.
+  func animationStartTime() -> Double { max(clock(), lastTick) }
+
   /// ScrollOffsets → payload'ы дерева (culling, окно List). Версия не менялась — ничего; без аллокаций.
   private func syncScrolls() {
     let v = scrollOffsets.version
@@ -214,7 +220,8 @@ import Synchronization
   @discardableResult
   public func commit() -> Bool {
     defer { source.setAnimating(tree.isAnimating) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
-    let now = frameTime ?? clock()
+    let now = max(frameTime ?? clock(), lastTick)
+    lastTick = now
     frameTime = nil
     syncScrolls()
     // Tick до пересборки и layout (решение 5 плана 6): layout должен увидеть анимированные layout-свойства, а пересборка
