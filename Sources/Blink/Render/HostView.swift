@@ -2,12 +2,27 @@
 import UIKit
 import QuartzCore
 
-open class BlinkHostView: UIView {
+/// Host view (спек §3): CAMetalLayer, куда рисует FrameLoop; для сцены — ещё и ввод (решения 8, 9): скрытые
+/// UIScrollView по скроллам последнего snapshot'а и распознаватели tap / long press / pan с hit-test'ом по snapshot'у.
+/// Только main thread.
+open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   open override class var layerClass: AnyClass { CAMetalLayer.self }
   public var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
   /// weak: владеет циклом вызывающий attach. Нужен, чтобы отдавать ему contentsScale с main thread —
   /// render thread не имеет права читать это свойство слоя сам.
   private weak var loop: FrameLoop?
+  /// Сцена, чей ввод обслуживает view (attach(scene:)); nil — только рисуем (attach(_:)).
+  public private(set) weak var scene: Scene?
+  /// Зеркало скроллов (решение 9): UIScrollView по ScrollInfo.id.
+  private(set) var scrollViews: [UInt32: BlinkScrollView] = [:]
+  /// Цель текущего drag (0 — нет): берётся в точке касания, держится до конца жеста.
+  private var dragTarget: UInt32 = 0
+  private var gesturesInstalled = false
+  private lazy var pan: UIPanGestureRecognizer = {
+    let p = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+    p.delegate = self
+    return p
+  }()
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -35,8 +50,10 @@ open class BlinkHostView: UIView {
     loop?.setContentsScale(s)
   }
 
-  /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop.
+  /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop. Ввод прошлой сцены отцепляется:
+  /// её UIScrollView убираются (смещения остаются в ScrollOffsets и вернутся при следующем attach(scene:)).
   public func attach(_ source: FrameSource) throws -> FrameLoop {
+    detachScene()
     guard let device = metalLayer.device else { throw MetalError.noDevice }
     let renderer = try Renderer(context: MetalContext(device: device))
     let loop = FrameLoop(layer: metalLayer, renderer: renderer, source: source)
@@ -44,5 +61,129 @@ open class BlinkHostView: UIView {
     loop.start()
     return loop
   }
+
+  /// Как attach(_:), плюс ввод сцены: скрытые UIScrollView по её скроллам и жесты с hit-test'ом.
+  public func attach(scene: Scene) throws -> FrameLoop {
+    let loop = try attach(scene.source)
+    self.scene = scene
+    scene.observeScrolls { [weak self] in Task { @MainActor [weak self] in self?.syncScrollViews() } }
+    installGestures()
+    syncScrollViews()
+    return loop
+  }
+
+  private func detachScene() {
+    scene?.observeScrolls(nil)
+    scene = nil
+    dragTarget = 0
+    for (_, v) in scrollViews { v.removeFromSuperview() }
+    scrollViews.removeAll()
+  }
+
+  // MARK: - Скроллы (решение 9)
+
+  /// Привести UIScrollView к скроллам последнего snapshot'а: создать недостающие (со смещением из ScrollOffsets, если
+  /// скролл уже прокручивали), вложить во view родительского скролла, выставить frame, contentSize и bounce по оси,
+  /// удалить исчезнувшие. Смещения исчезнувших не трогаем: скролл мог выпасть из snapshot'а по culling'у; смещения
+  /// удалённых из дерева убирает Scene. Родитель в snapshot'е всегда раньше ребёнка (pre-order).
+  func syncScrollViews() {
+    guard let scene else { return }
+    let infos = scene.source.scrolls
+    var alive = Set<UInt32>()
+    for info in infos {
+      let v: BlinkScrollView
+      let fresh = scrollViews[info.id] == nil
+      if let old = scrollViews[info.id] {
+        v = old
+      } else {
+        v = BlinkScrollView(id: info.id)
+        v.delegate = self
+        scrollViews[info.id] = v
+      }
+      let parent: UIView = info.parent >= 0 ? (scrollViews[infos[Int(info.parent)].id] ?? self) : self
+      if v.superview !== parent { parent.insertSubview(v, at: 0) }   // ниже оверлеев host'а и индикаторов родителя
+      let f = CGRect(x: info.origin.x, y: info.origin.y, width: CGFloat(info.frame.size.x), height: CGFloat(info.frame.size.y))
+      if v.frame != f { v.frame = f }
+      let cs = CGSize(width: CGFloat(info.contentSize.x), height: CGFloat(info.contentSize.y))
+      if v.contentSize != cs { v.contentSize = cs }
+      v.alwaysBounceVertical = info.axis == .vertical
+      v.alwaysBounceHorizontal = info.axis == .horizontal
+      if fresh, let o = scene.scrollOffsets.offset(info.id) { v.contentOffset = CGPoint(x: o.x, y: o.y) }
+      alive.insert(info.id)
+    }
+    for (id, v) in scrollViews where !alive.contains(id) {
+      v.removeFromSuperview()
+      scrollViews[id] = nil
+    }
+  }
+
+  public func scrollViewDidScroll(_ v: UIScrollView) {
+    guard let v = v as? BlinkScrollView, let scene else { return }
+    scene.scrollOffsets.set(v.id, SIMD2(Double(v.contentOffset.x), Double(v.contentOffset.y)))
+    scene.scrollDidChange()
+  }
+
+  // MARK: - Жесты (решение 8)
+
+  private func installGestures() {
+    guard !gesturesInstalled else { return }
+    gesturesInstalled = true
+    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+    addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:))))
+    addGestureRecognizer(pan)
+  }
+
+  @objc private func handleTap(_ g: UITapGestureRecognizer) { deliver(.tap, at: g.location(in: self)) }
+
+  @objc private func handleLongPress(_ g: UILongPressGestureRecognizer) {
+    if g.state == .began { deliver(.longPress, at: g.location(in: self)) }
+  }
+
+  /// Hit-test по последнему snapshot'у и текущим смещениям → событие на UIActor. internal: тесты зовут напрямую.
+  func deliver(_ kind: GestureEvent.Kind, at p: CGPoint) {
+    guard let scene else { return }
+    let q = SIMD2(Float(p.x), Float(p.y))
+    guard let id = scene.source.hitTest(q, mask: kind.mask) else { return }
+    scene.dispatch(GestureEvent(kind: kind, target: id, location: q))
+  }
+
+  /// Цель drag — в точке касания (текущая точка − перемещение), до начала движения. Нет цели — pan не начинается и
+  /// не мешает скроллам. UIView зовёт этот же метод и для чужих распознавателей: их отдаём super.
+  open override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+    guard g === pan, let scene else { return super.gestureRecognizerShouldBegin(g) }
+    let p = pan.location(in: self), t = pan.translation(in: self)
+    dragTarget = scene.source.hitTest(SIMD2(Float(p.x - t.x), Float(p.y - t.y)), mask: .drag) ?? 0
+    return dragTarget != 0
+  }
+
+  @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+    guard let scene, dragTarget != 0 else { return }
+    let kind: GestureEvent.Kind
+    switch g.state {
+    case .began, .changed: kind = .dragChanged
+    case .ended, .cancelled, .failed: kind = .dragEnded
+    default: return
+    }
+    let p = g.location(in: self), t = g.translation(in: self)
+    scene.dispatch(GestureEvent(kind: kind, target: dragTarget, location: SIMD2(Float(p.x), Float(p.y)),
+                                translation: SIMD2(Float(t.x), Float(t.y))))
+    if kind == .dragEnded { dragTarget = 0 }
+  }
+}
+
+/// Скрытый UIScrollView scroll-ноды (спек §7): прозрачный, без контента — только физика, bounce, индикаторы и жесты.
+/// Смещение уходит в ScrollOffsets через делегата (BlinkHostView).
+public final class BlinkScrollView: UIScrollView {
+  public let id: UInt32
+
+  init(id: UInt32) {
+    self.id = id
+    super.init(frame: .zero)
+    backgroundColor = .clear
+    isOpaque = false
+    contentInsetAdjustmentBehavior = .never
+  }
+
+  required init?(coder: NSCoder) { fatalError("BlinkScrollView: только программно") }
 }
 #endif
