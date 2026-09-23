@@ -87,3 +87,22 @@ func quadDrawsOverOpaqueRect() throws {
   #expect(near(px[8, 8], 0, 255, 0))   // quad поверх непрозрачного rect
   #expect(near(px[1, 1], 255, 0, 0))   // вне quad — карточка
 }
+
+/// Residual round (пункт 7): quad_fragment клампил слот в MSL как `min(q.slot, 63u)` — на capacity 256
+/// это больше не no-op, а либо чужая картинка (слоты 64…255 читались бы как 63), либо чтение
+/// gpuResourceID вытесненного слота. Слот 70 (после 70 предварительно занятых слотов 0..<70) — за пределами
+/// старого клампа 63, но далеко в пределах нынешней capacity 256.
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func quadSamplesTextureInSlotAbove64() throws {
+  let ctx = try MetalContext.make()
+  let renderer = try Renderer(context: ctx)
+  let black = PixelHarness.makeTexture(ctx.device, width: 1, height: 1, bgra: [0, 0, 0, 255])
+  for _ in 0..<70 { _ = renderer.textures.register(black) }        // слоты 0..<70 заняты чёрным
+  let green = PixelHarness.makeTexture(ctx.device, width: 1, height: 1, bgra: [0, 255, 0, 255])
+  let slot = renderer.textures.register(green)                     // слот 70 — за старым клампом 63
+  #expect(slot >= 64)
+  let px = try PixelHarness.render(size: (16, 16), renderer: renderer) { l in
+    l.addQuad(QuadInstance(origin: .zero, size: SIMD2(16, 16), slot: slot))
+  }
+  #expect(near(px[8, 8], 0, 255, 0))   // под старым min(_, 63u) это был бы слот 63 — чёрный, не зелёный
+}

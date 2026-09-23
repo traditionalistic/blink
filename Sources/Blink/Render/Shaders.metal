@@ -15,7 +15,10 @@ struct QuadInstance {
   float4 tint; uint slot; float depth; float2 pad;
 };
 
-struct TextureTable { array<texture2d<float>, 256> tex; };   // ponytail: 256 слотов; поднять или сделать страницы, когда упрёмся (см. Swift TextureTable.capacity — обязаны совпадать)
+// ponytail: 256 слотов; поднять или сделать страницы, когда упрёмся. Обязана совпадать с Swift
+// TextureTable.capacity (там же — комментарий, указывающий обратно на kTextureSlots).
+constant uint kTextureSlots = 256;
+struct TextureTable { array<texture2d<float>, kTextureSlots> tex; };
 
 constant bool kOpaque [[function_constant(0)]];
 
@@ -104,6 +107,6 @@ fragment float4 quad_fragment(QuadVarying in [[stage_in]],
                               constant QuadInstance* quads [[buffer(0)]],
                               constant TextureTable& table [[buffer(2)]]) {
   QuadInstance q = quads[in.iid];
-  float4 t = table.tex[min(q.slot, 63u)].sample(quad_sampler, in.uv);   // premultiplied
+  float4 t = table.tex[min(q.slot, kTextureSlots - 1u)].sample(quad_sampler, in.uv);   // premultiplied
   return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a);
 }
