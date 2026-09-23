@@ -1168,7 +1168,7 @@ git commit -m "feat: tick анимаций в Scene.commit, кадры по vsyn
 - Test: `Tests/BlinkTests/AnimationViewTests.swift`
 
 **Interfaces:**
-- Consumes (Tasks 1–4): `Animation`, `RenderTree.setPaint/setLayout/setOffset(_:_:animation:time:)`, `RenderTree.isAnimating/offsets`, `Scene.clock`, `now` в `Scene.commit()`.
+- Consumes (Tasks 1–4): `Animation`, `RenderTree.setPaint/setLayout/setOffset(_:_:animation:time:)`, `RenderTree.isAnimating/offsets`, `Scene.clock`, `Scene.animationStartTime()`, `now` в `Scene.commit()` (монотонное: `max(frameTime ?? clock(), lastTick)`).
 - Produces:
   - `enum Transaction { static var animation: Animation? }` (UIActor; public get, internal set), `func withAnimation<Result>(_ animation: Animation? = .default, _ body: () throws -> Result) rethrows -> Result` (UIActor, `@discardableResult`)
   - `Reconciler.animation: Animation?`, `Reconciler.time: Double`, `Reconciler.transactions: [Int32: Animation]`, `Reconciler.rebuildElement(_:)`, `Reconciler.setPaint(_:_:created:)`, `Reconciler.setLayout(_:_:created:)`
@@ -1439,7 +1439,7 @@ public struct _OffsetModifier<Content: View>: PrimitiveView {
   }
 ```
 
-- `setContent`: `measure(.build) { withReconciler(time: clock(), animation: Transaction.animation) { $0.setRoot(v, under: root) } }`.
+- `setContent`: `measure(.build) { withReconciler(time: animationStartTime(), animation: Transaction.animation) { $0.setRoot(v, under: root) } }` (`animationStartTime()` — из Task 4, fix round: `max(clock(), lastTick)`, время анимаций монотонно).
 - `invalidate(_ box:)`: после `elements.markNeedsBuild(box.element)` — `if let a = Transaction.animation { transactions[box.element] = a }`; то же в `invalidate(element:)` после `elements.markNeedsBuild(element)` (с `element`).
 - В `commit()` пересборка: `buildTime += timed(.build) { withReconciler(time: now, animation: nil) { $0.rebuildDirty() } }`; сразу после цикла build→layout (перед snapshot) — `transactions.removeAll(keepingCapacity: true)`: проход пересобрал все грязные элементы и забрал их транзакции. Чистим здесь, а не в `withReconciler`: `setContent` может не дойти до грязного элемента (равное значение, поддерево пропущено), и его транзакция должна дожить до commit'а.
 
