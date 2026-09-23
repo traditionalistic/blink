@@ -164,7 +164,6 @@ import Synchronization
   /// флага → чтения времени); с release/relaxed Task мог прочесть прошлое время, а render thread — ещё не
   /// сброшенный флаг, и последний vsync терялся бы до следующего.
   nonisolated func vsync(_ t: Double) {
-    guard t > 0 else { return }   // 0 — время кадра неизвестно (headless nextFrame): commit по нему откатил бы анимации
     vsyncTime.store(t.bitPattern, ordering: .sequentiallyConsistent)
     guard !frameCommitPending.exchange(true, ordering: .sequentiallyConsistent) else { return }
     Task { @UIActor [self] in
@@ -220,13 +219,15 @@ import Synchronization
   @discardableResult
   public func commit() -> Bool {
     defer { source.setAnimating(tree.isAnimating) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
-    let now = max(frameTime ?? clock(), lastTick)
+    let previous = lastTick
+    let now = max(frameTime ?? clock(), previous)
     lastTick = now
     frameTime = nil
     syncScrolls()
     // Tick до пересборки и layout (решение 5 плана 6): layout должен увидеть анимированные layout-свойства, а пересборка
-    // этого прохода — перенаправлять анимации от свежего presentation.
-    if tree.isAnimating { measure(.animate) { tree.tickAnimations(at: now) } }
+    // этого прохода — перенаправлять анимации от свежего presentation. Время не сдвинулось — tick переписал бы те же
+    // значения и поднял paintGeneration: commit опубликовал бы тот же snapshot вместо того, чтобы остаться тихим.
+    if tree.isAnimating && now > previous { measure(.animate) { tree.tickAnimations(at: now) } }
     // Проходы build → layout, пока окна List не сойдутся с нужными: окно считается по размеру скролла и высотам
     // строк, а их знает только layout. Маунт — 2+ прохода (окно неизвестно до первого layout); чистый скролл — 2.
     var laidOut = false, built = false

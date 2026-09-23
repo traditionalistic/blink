@@ -45,6 +45,7 @@ private final class Times: Sendable {
   var frame = FrameBatches()
   _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 5))
   source.setAnimating(true)
+  _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0))   // 0 — время неизвестно (headless): не зовём
   _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 7))
   source.setAnimating(false)
   _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 9))
@@ -87,7 +88,26 @@ private final class Times: Sendable {
   }
   #expect(abs(r - 0.5) < 1e-4)
   clock.now = 0.3
-  scene.commit()
+  #expect(!scene.commit())   // время не сдвинулось: tick'а нет, snapshot тот же — commit тихий
   #expect(abs(scene.tree.paint[Int(n)].fill.r - 0.5) < 1e-4)
   #expect(scene.animationStartTime() == 0.5)
+}
+
+/// Два vsync до хода UIActor — один Task, commit под последнее время.
+@Test @UIActor func vsyncRequestsCoalesceToLatestTime() async {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  scene.clock = { 0 }
+  let n = bar(scene)
+  scene.commit()
+  scene.tree.setPaint(n, PaintProps(fill: .white), animation: .linear(duration: 1), time: 0)
+  scene.commit()
+  var frame = FrameBatches()
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 0.25))
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 0.5))
+  var r: Float = 0
+  for _ in 0..<200 where r == 0 {
+    try? await Task.sleep(for: .milliseconds(5))
+    r = scene.tree.paint[Int(n)].fill.r
+  }
+  #expect(abs(r - 0.5) < 1e-4)
 }

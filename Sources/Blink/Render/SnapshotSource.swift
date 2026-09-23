@@ -17,7 +17,8 @@ import Synchronization
 /// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
 /// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
 /// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
-/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets`, обратного нет.
+/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets`, обратного нет. `frameHook` берётся
+/// один и отпускается до `latest`, `render` и `scrollOffsets`; сам хук зовётся вне всех замков.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render {
     var list = DisplayList(); var last: UInt64 = 0
@@ -48,14 +49,18 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// кадр, либо нарисует snapshot, которого в дереве не было.
   func publish(_ s: FrameSnapshot) { latest.withLock { $0 = s } }
 
-  /// Кого звать на vsync, пока setAnimating(true): Scene ставит себя в init.
+  /// Кого звать на vsync, пока setAnimating(true): Scene ставит себя в init. Зовётся только с известным временем
+  /// (`FrameContext.nextFrameTime > 0`; 0 — headless). Пока сцена не подключена к FrameLoop, vsync'ов нет: presentation
+  /// замирает и догоняет одним шагом при re-attach или на любом commit'е по часам.
   public func onFrame(_ f: (@Sendable (Double) -> Void)?) { frameHook.withLock { $0 = f } }
 
   /// UIActor (Scene.commit): идут ли анимации.
   func setAnimating(_ on: Bool) { animating.store(on, ordering: .relaxed) }
 
   public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
-    if animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }) { f(context.nextFrameTime) }
+    if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }) {
+      f(context.nextFrameTime)
+    }
     let s = latest.withLock { $0 }
     return render.withLock { r in
       let drained = context.images?.drain() ?? false
