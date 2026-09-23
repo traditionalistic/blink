@@ -122,8 +122,10 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   }
 
   /// Удаляет элемент с поддеревом: верхние render-ноды поддерева — removeSubtree (родитель → needsLayout),
-  /// слоты элементов — во freeList.
+  /// слоты элементов — во freeList. Своя транзакция (если была) снимается: иначе она достанется чужому
+  /// элементу, который позже получит переиспользованный слот.
   mutating func removeElement(_ e: Int32) {
+    if !transactions.isEmpty { transactions.removeValue(forKey: e) }
     freeNodes(e)
     store.remove(e)
   }
@@ -137,12 +139,21 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 
   mutating func finish(_ e: Int32) { store.elements[Int(e)].flags.subtract(.dirty) }
 
-  /// Пересобрать элемент через его бокс под анимацией его транзакции, если она была; вложенные — под ней же.
-  mutating func rebuildElement(_ e: Int32) {
+  /// Применяет транзакцию элемента на время body (решение 7 плана 6, правило «ближайшая транзакция побеждает»):
+  /// своя запись в transactions перекрывает animation, унаследованную из прохода; без своей записи — animation
+  /// прохода как есть. Общий узел для rebuildElement (прямая пересборка по needsBuild) и composite (рекурсия
+  /// изнутри body пересобираемого предка) — иначе транзакция ребёнка, до которого добрались через body
+  /// родителя, а не напрямую, терялась бы.
+  mutating func withTransaction(of e: Int32, _ body: (inout Reconciler) -> Void) {
     let saved = animation
     if let a = transactions[e] { animation = a }
-    store.boxes[Int(e)]!.rebuild(&self, element: e)
+    body(&self)
     animation = saved
+  }
+
+  /// Пересобрать элемент через его бокс под анимацией его транзакции, если она была; вложенные — под ней же.
+  mutating func rebuildElement(_ e: Int32) {
+    withTransaction(of: e) { r in r.store.boxes[Int(e)]!.rebuild(&r, element: e) }
   }
 
   /// Props ноды: у только что созданной — сразу (появляется в конечном виде), у существующей — под анимацией прохода.
@@ -207,6 +218,9 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// envChanged перебивает пропуск: под изменившимся окружением @Environment-ссылки надо перепривязать,
   /// а листья — переставить с новыми props. Грубо (пересобирается вся область, не только её читатели),
   /// зато без учёта того, кто какой ключ читает.
+  /// Своя транзакция элемента (если есть) перекрывает animation прохода и здесь: сюда попадают не только
+  /// needsBuild-элементы, до которых дошла своя rebuildElement, но и дети, пересобираемые изнутри body
+  /// пересобираемого предка (не-Equatable view, envChanged) — без этого их withAnimation терялся бы.
   public mutating func composite<V: View>(_ v: V) {
     let (e, created) = match(V.self, node: nil) { ViewBox(v) }
     let box = unsafeDowncast(store.boxes[Int(e)]!, to: ViewBox<V>.self)
@@ -218,6 +232,8 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
         return
       }
       box.view = v
+      withTransaction(of: e) { r in r.rebuild(box, e) }
+      return
     }
     rebuild(box, e)
   }

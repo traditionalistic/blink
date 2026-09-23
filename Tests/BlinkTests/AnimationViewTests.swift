@@ -21,6 +21,20 @@ private struct Appear: View {
   var body: some View { VStack { if show { Rectangle(fill: .white).frame(height: 10) } } }
 }
 
+/// Хранит swatch как есть (не создаёт новый Swatch() в body): DynamicRef общий с тем, что держит тест —
+/// пересборка Parent из-за n переоценивает body и заново реконсилирует тот же swatch не-Equatable-нодой.
+private struct Parent: View {
+  @State fileprivate var n = 0
+  let swatch: Swatch
+  var body: some View { swatch }
+}
+
+private struct Pair: View {
+  var a: Swatch
+  var b: Swatch
+  var body: some View { VStack { a; b } }
+}
+
 @UIActor private func scene<V: View>(_ v: V, _ clock: Clock) -> Scene {
   let s = Scene(viewport: SIMD2(100, 100))
   s.clock = { clock.now }
@@ -88,4 +102,56 @@ private struct Appear: View {
   let vstack = s.tree.children(of: s.root)[0]
   let rect = s.tree.children(of: s.tree.children(of: vstack)[0])[0]
   #expect(s.tree.paint[Int(rect)].fill == .white)
+}
+
+/// Родитель пересобирается без анимации (n меняется вне withAnimation) и заново реконсилирует ребёнка через
+/// свой body — composite() ребёнка добирается не через rebuildElement/descendDirty напрямую, а изнутри тела
+/// пересобираемого предка. Своя транзакция ребёнка должна победить унаследованный nil родителя (правило
+/// «ближайшая транзакция побеждает»).
+@Test @UIActor func compositeRebuildAppliesElementsOwnTransaction() {
+  let clock = Clock(), swatch = Swatch()
+  let parent = Parent(swatch: swatch)
+  let s = scene(parent, clock)
+  let frame = s.tree.children(of: s.root)[0], rect = s.tree.children(of: frame)[0]
+  withAnimation(.linear(duration: 1)) { swatch.on = true }          // транзакция ребёнка
+  parent.n += 1                                                      // родитель dirty без анимации
+  s.commit()
+  #expect(s.tree.isAnimating && s.tree.paint[Int(rect)].fill == .black)
+  clock.now = 0.5
+  s.commit()
+  #expect(s.tree.paint[Int(rect)].fill == gray)
+}
+
+/// После того как анимация осела (и её транзакция потреблена/вычищена commit'ом), последующее изменение того
+/// же элемента без withAnimation прыгает сразу — старая транзакция не переживает и не подмешивается повторно.
+@Test @UIActor func transactionConsumedAfterSettling() {
+  let clock = Clock(), swatch = Swatch()
+  let s = scene(swatch, clock)
+  let rect = s.tree.children(of: s.tree.children(of: s.root)[0])[0]
+  withAnimation(.linear(duration: 1)) { swatch.on = true }
+  s.commit()
+  clock.now = 1
+  s.commit()
+  #expect(s.tree.paint[Int(rect)].fill == .white && !s.tree.isAnimating)
+  swatch.on = false                                                  // без withAnimation
+  s.commit()
+  #expect(s.tree.paint[Int(rect)].fill == .black && !s.tree.isAnimating)
+}
+
+/// Транзакции по элементам, не по проходу: один свотч под withAnimation, соседний — без; анимируется только первый.
+@Test @UIActor func siblingTransactionsAreIsolated() {
+  let clock = Clock()
+  let swatchA = Swatch(), swatchB = Swatch()
+  let s = scene(Pair(a: swatchA, b: swatchB), clock)
+  let vstack = s.tree.children(of: s.root)[0]
+  let frameA = s.tree.children(of: vstack)[0], rectA = s.tree.children(of: frameA)[0]
+  let frameB = s.tree.children(of: vstack)[1], rectB = s.tree.children(of: frameB)[0]
+  withAnimation(.linear(duration: 1)) { swatchA.on = true }
+  swatchB.on = true                                                  // без withAnimation
+  s.commit()
+  #expect(s.tree.isAnimating)
+  #expect(s.tree.paint[Int(rectA)].fill == .black && s.tree.paint[Int(rectB)].fill == .white)
+  clock.now = 0.5
+  s.commit()
+  #expect(s.tree.paint[Int(rectA)].fill == gray && s.tree.paint[Int(rectB)].fill == .white)
 }
