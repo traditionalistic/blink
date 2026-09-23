@@ -54,6 +54,10 @@ struct PropertyLayout { var offsets: [Int] }
   /// Офсеты полей-обёрток (@State/@Environment) в значении view: один Mirror на тип при первом bind,
   /// дальше Reconciler.bind читает DynamicRef по офсету. Пустой список — динамических свойств нет.
   var layouts: [ObjectIdentifier: PropertyLayout] = [:]
+  /// Цели жестов по id (PaintProps.hitID, решение 7): Scene.handle находит обработчик. id не переиспользуются
+  /// (UInt32 с переносом, 0 пропускается): событие, дошедшее до удалённой цели, просто теряется.
+  var gestures: [UInt32: GestureBox] = [:]
+  var nextGestureID: UInt32 = 0
 
   public nonisolated init() {}
 
@@ -119,9 +123,15 @@ struct PropertyLayout { var offsets: [Int] }
     while c != ElementStore.none { let next = elements[Int(c)].nextSibling; free(c); c = next }
     elements[n] = Element(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, env: 0)
     elements[n].flags = []
-    boxes[n]?.willFree()
-    // Динамический каст только здесь: удаление элемента — путь структурных изменений, не горячий.
-    if let env = boxes[n] as? EnvironmentBox { freeEnvironments.append(env.slot) }
+    if let b = boxes[n] {
+      b.willFree()
+      // Динамические касты только здесь: удаление элемента — путь структурных изменений, не горячий.
+      switch b {
+      case let env as EnvironmentBox: freeEnvironments.append(env.slot)
+      case let g as GestureBox: gestures[g.id] = nil
+      default: break
+      }
+    }
     boxes[n] = nil
     freeList.append(i)
   }
@@ -139,6 +149,14 @@ struct PropertyLayout { var offsets: [Int] }
   }
 
   public func isDirty(_ i: Int32) -> Bool { !elements[Int(i)].flags.isDisjoint(with: .dirty) }
+
+  /// Выдать боксу id цели и записать его в реестр (при создании элемента-модификатора жеста).
+  mutating func register(_ g: GestureBox) {
+    nextGestureID &+= 1
+    if nextGestureID == 0 { nextGestureID = 1 }
+    g.id = nextGestureID
+    gestures[g.id] = g
+  }
 
   public mutating func pushEnvironment(_ v: EnvironmentValues) -> Int32 {
     if let slot = freeEnvironments.popLast() {

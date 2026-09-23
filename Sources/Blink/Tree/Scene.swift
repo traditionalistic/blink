@@ -239,6 +239,16 @@ import Synchronization
 
   private func measure(_ stage: FrameStats.Stage, _ body: () -> Void) { record(stage, timed(stage, body)) }
 
+  /// С любого потока (host view на main): доставить событие жеста на UIActor. Цель могла исчезнуть, пока событие
+  /// шло, — тогда оно теряется.
+  public nonisolated func dispatch(_ e: GestureEvent) {
+    Task { @UIActor [self] in handle(e) }
+  }
+
+  /// UIActor: обработчик цели e.target (internal — тесты зовут без прыжка). Обработчик пишет @State → invalidate →
+  /// commit по обычному расписанию.
+  func handle(_ e: GestureEvent) { elements.gestures[e.target]?.handle(e) }
+
   /// После layout (решение 5): List, чьё построенное окно не совпадает с нужным под текущий offset и размер скролла,
   /// помечается на пересборку. true — пометил хотя бы один. Без аллокаций.
   private func markListsNeedingRows() -> Bool {
