@@ -111,3 +111,21 @@ private final class Times: Sendable {
   }
   #expect(abs(r - 0.5) < 1e-4)
 }
+
+/// Осевшая анимация гасит vsync-цикл: после оседания render thread больше не просит кадров, и vsync-commit'а нет.
+/// Оседание само идёт через vsync-commit — без поднятого флага animating (defer в commit) не дошло бы и оно.
+@Test @UIActor func vsyncLoopStopsAfterSettle() async {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  scene.clock = { 0 }
+  let n = bar(scene)
+  scene.commit()
+  scene.tree.setPaint(n, PaintProps(fill: .white), animation: .linear(duration: 1), time: scene.animationStartTime())
+  scene.commit()                                                    // t = 0: анимация идёт, source просит кадры
+  var frame = FrameBatches()
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 1))
+  for _ in 0..<200 where scene.tree.isAnimating { try? await Task.sleep(for: .milliseconds(5)) }
+  #expect(!scene.tree.isAnimating && scene.tree.paint[Int(n)].fill == .white && scene.animationStartTime() == 1)
+  _ = scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 50))
+  try? await Task.sleep(for: .milliseconds(50))
+  #expect(scene.animationStartTime() < 50)                          // vsync-commit'а после оседания не было
+}
