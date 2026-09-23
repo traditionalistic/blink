@@ -34,6 +34,7 @@ private let families: [(in: Easing, out: Easing, inOut: Easing)] = [
   #expect(abs(Easing.easeOutBounce.progress(1 / 2.75) - 1) < 1e-12)                  // первый удар об пол
   #expect(abs(Easing.easeInSine.progress(1.0 / 3) - (1 - cos(Double.pi / 6))) < 1e-12)
   #expect(abs(Easing.easeInOutCirc.progress(0.25) - (1 - (0.75).squareRoot()) / 2) < 1e-12)
+  #expect(abs(Easing.easeInOutBack.progress(0.25) - (-0.09968184375)) < 1e-12)   // c2 = 1.70158 × 1.525
 }
 
 /// За [0, 1] выходят только Back (≈ 10 %) и Elastic — как на графиках сайта.
