@@ -26,4 +26,9 @@
   }
   @inlinable public func intersects(_ o: Rect) -> Bool { !intersection(o).isEmpty }
   @inlinable public func offset(by d: SIMD2<Float>) -> Rect { Rect(origin: origin + d, size: size) }
+
+  /// Полуоткрытый: левая и верхняя граница внутри, правая и нижняя — нет (соседние rect не делят точку).
+  @inlinable public func contains(_ p: SIMD2<Float>) -> Bool {
+    p.x >= origin.x && p.y >= origin.y && p.x < maxX && p.y < maxY
+  }
 }

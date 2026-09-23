@@ -15,6 +15,10 @@ public struct DisplayList: Sendable {
   public private(set) var items: ContiguousArray<Item> = []
   private var clipStack: ContiguousArray<Int32> = [0]
 
+  /// Сдвиг op-пространства текущего скролла (решение 3): экран = op − translation. Стек — вложенные скроллы.
+  public private(set) var translation: SIMD2<Float> = .zero
+  private var translations: ContiguousArray<SIMD2<Float>> = []
+
   public init() {}
 
   public var currentClip: Rect { clips[Int(clipStack[clipStack.count - 1])] }
@@ -25,6 +29,7 @@ public struct DisplayList: Sendable {
     items.removeAll(keepingCapacity: true)
     clips.removeAll(keepingCapacity: true); clips.append(.infinite)
     clipStack.removeAll(keepingCapacity: true); clipStack.append(0)
+    translations.removeAll(keepingCapacity: true); translation = .zero
   }
 
   public mutating func addRect(_ r: RectInstance) {
@@ -45,5 +50,15 @@ public struct DisplayList: Sendable {
   public mutating func popClip() {
     precondition(clipStack.count > 1, "popClip without pushClip")
     clipStack.removeLast()
+  }
+
+  public mutating func pushTranslation(_ d: SIMD2<Float>) {
+    translations.append(translation)
+    translation += d
+  }
+
+  public mutating func popTranslation() {
+    precondition(!translations.isEmpty, "popTranslation without pushTranslation")
+    translation = translations.removeLast()
   }
 }

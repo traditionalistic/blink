@@ -1,10 +1,12 @@
 public enum DisplayListBuilder {
-  /// Render thread. Идемпотентна: `list` определяется snapshot (и атласом — мемоизацией растеризации).
-  /// Исключение — ветка `.image`: `images.resolve` при первом обращении запускает фоновый декод (побочный
-  /// эффект), и попадёт ли картинка в список, зависит от того, успел ли декод.
-  /// Rect-op → тень (если есть), затем заливка/бордер; text-op → квад на глиф из атласа; image — Task 6.
+  /// Render thread. Детерминирована по snapshot'у и сдвигам скроллов (и атласу — мемоизации растеризации).
+  /// Исключение — ветка `.image`: `images.resolve` при первом обращении запускает фоновый декод (побочный эффект).
+  /// `scrollDeltas[k]` — сдвиг op-пространства k-го скролла snapshot'а (ScrollOffsets.deltas); пусто — сдвиги под
+  /// offset UIActor (headless-тесты). Текст и картинки вне текущего clip не рисуются, но готовятся (решение 4):
+  /// глифы растеризуются в атлас, декод запрашивается — prefetch строк за краем скролла. Rect'ы режет scissor.
   /// opacity умножает альфу каждого примитива (спек §6, v1).
-  public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, into list: inout DisplayList) {
+  public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
+                           scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
     // Индексный цикл, а не for-in: в Debug for-in по ContiguousArray идёт через witness-корутину
     // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.
@@ -12,18 +14,24 @@ public enum DisplayListBuilder {
     while i < s.ops.count {
       let op = s.ops[i]
       i += 1
+      let frame = op.frame.offset(by: -list.translation)
       switch op.kind {
-      case .pushClip: list.pushClip(op.frame)
+      case .pushClip: list.pushClip(frame)
       case .popClip: list.popClip()
+      case .pushScroll:
+        let k = Int(op.paint)
+        list.pushTranslation(k < scrollDeltas.count ? scrollDeltas[k] : s.scrolls[k].delta(s.scrolls[k].offset))
+      case .popScroll: list.popTranslation()
+      case .hit: break
       case .rect:
         let p = s.paint[Int(op.paint)]
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
         if p.hasShadow {
-          list.addRect(RectInstance(origin: op.frame.origin + p.shadowOffset, size: op.frame.size, radii: p.radii,
+          list.addRect(RectInstance(origin: frame.origin + p.shadowOffset, size: frame.size, radii: p.radii,
                                     color0: p.shadowColor.simd * a, blur: p.shadowBlur))
         }
         if p.hasFill {
-          list.addRect(RectInstance(origin: op.frame.origin, size: op.frame.size, radii: p.radii,
+          list.addRect(RectInstance(origin: frame.origin, size: frame.size, radii: p.radii,
                                     color0: p.fill.simd * a, color1: p.gradientAxis == 0 ? nil : p.fill2.simd * a,
                                     borderColor: p.borderColor.simd * a, borderWidth: p.borderWidth,
                                     gradientAxis: Float(p.gradientAxis)))
@@ -34,8 +42,9 @@ public enum DisplayListBuilder {
         let run = s.texts[Int(op.paint)]
         let t = run.shaped
         if t.placedEpoch != glyphs.epoch { place(t, scale: scale, in: glyphs) }
-        // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5).
-        let o = SIMD2((op.frame.origin.x * scale).rounded(), (op.frame.origin.y * scale).rounded())
+        guard frame.intersects(list.currentClip) else { break }   // prefetch: глифы уже в атласе, квады не нужны
+        // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5 плана 4).
+        let o = SIMD2((frame.origin.x * scale).rounded(), (frame.origin.y * scale).rounded())
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
         let tint = run.color.simd * a
         let inv = 1 / scale
@@ -51,19 +60,16 @@ public enum DisplayListBuilder {
       case .image:
         guard let images else { break }
         let (id, fit) = ImagePayload.decode(op.paint)
-        let px = op.frame.size * scale
+        let px = frame.size * scale
         guard let img = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up))) else { break }
-        var frame = op.frame
+        guard frame.intersects(list.currentClip) else { break }   // декод запрошен или готов, квад — только на экране
+        var f = frame
         if fit {   // вписать по центру с сохранением пропорций
-          let k = min(op.frame.size.x / img.size.x, op.frame.size.y / img.size.y)
-          let s = img.size * k
-          frame = Rect(origin: op.frame.origin + (op.frame.size - s) / 2, size: s)
+          let k = min(frame.size.x / img.size.x, frame.size.y / img.size.y)
+          let sz = img.size * k
+          f = Rect(origin: frame.origin + (frame.size - sz) / 2, size: sz)
         }
-        list.addQuad(QuadInstance(origin: frame.origin, size: frame.size, tint: SIMD4(1, 1, 1, op.opacity), slot: img.slot))
-      case .pushScroll, .popScroll, .hit:
-        // Сдвиг op-пространства и hit-test — Task 3 (ScrollOffsets, HitTester); здесь только держим switch
-        // исчерпывающим, без трансляции координат.
-        break
+        list.addQuad(QuadInstance(origin: f.origin, size: f.size, tint: SIMD4(1, 1, 1, op.opacity), slot: img.slot))
       }
     }
   }
