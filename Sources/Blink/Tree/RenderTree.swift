@@ -236,12 +236,15 @@ public struct RenderTree: Sendable {
 
   public func isDirty(_ i: Int32) -> Bool { !nodes[Int(i)].flags.isDisjoint(with: .dirty) }
 
+  /// Без анимации: пишет сразу, идущие анимации изменённых свойств снимаются. Равные модели props — no-op.
+  public mutating func setLayout(_ i: Int32, _ p: LayoutProps) { setLayout(i, p, animation: nil, time: 0) }
+
   /// Пишет только если изменилось относительно модели (презентация с целями идущих анимаций, решение 1): равные props
   /// не делают ноду грязной, та же цель не перезапускает анимацию. animation != nil — изменённые свойства едут от
   /// текущего presentation (анимации в tickAnimations), nil — пишутся сразу, идущие анимации изменённых свойств снимаются.
-  /// `time` обязателен при animation != nil: это момент старта на часах, которыми потом зовут tickAnimations(at:) —
-  /// дефолт 0 при первом же тике на реальном времени состарит анимацию мгновенно до готовности.
-  public mutating func setLayout(_ i: Int32, _ p: LayoutProps, animation: Animation? = nil, time: Double = 0) {
+  /// `time` — момент старта на часах, которыми потом зовут tickAnimations(at:). У дерева сцены это
+  /// `Scene.animationStartTime()`, не `scene.clock()`: во время vsync-анимации часы отстают от последнего tick'а.
+  public mutating func setLayout(_ i: Int32, _ p: LayoutProps, animation: Animation?, time: Double) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
       guard layoutProps[n] != p else { return }
@@ -270,10 +273,13 @@ public struct RenderTree: Sendable {
     markNeedsLayout(i)
   }
 
-  /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение и анимация — как у
-  /// setLayout (включая обязательность `time` при animation != nil — часы tickAnimations); неанимируемые поля
+  /// Без анимации: как setLayout(_:_:).
+  public mutating func setPaint(_ i: Int32, _ p: PaintProps) { setPaint(i, p, animation: nil, time: 0) }
+
+  /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение, анимация и `time`
+  /// (часы tickAnimations, у сцены — `Scene.animationStartTime()`) — как у setLayout; неанимируемые поля
   /// (gradientAxis, clipsChildren, hitID, hitMask) пишутся сразу (решение 2).
-  public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation? = nil, time: Double = 0) {
+  public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation?, time: Double) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
       guard paint[n] != p else { return }
@@ -306,9 +312,12 @@ public struct RenderTree: Sendable {
     paintGeneration &+= 1
   }
 
-  /// Смещение ноды (решение 3): layout не трогает, snapshot пересобирается по paintGeneration. `time` обязателен при
-  /// animation != nil — как у setLayout, это часы tickAnimations, дефолт 0 даст мгновенное завершение на первом тике.
-  public mutating func setOffset(_ i: Int32, _ o: SIMD2<Float>, animation: Animation? = nil, time: Double = 0) {
+  /// Без анимации: как setLayout(_:_:).
+  public mutating func setOffset(_ i: Int32, _ o: SIMD2<Float>) { setOffset(i, o, animation: nil, time: 0) }
+
+  /// Смещение ноды (решение 3): layout не трогает, snapshot пересобирается по paintGeneration. `time` — как у
+  /// setLayout: часы tickAnimations, у сцены — `Scene.animationStartTime()`.
+  public mutating func setOffset(_ i: Int32, _ o: SIMD2<Float>, animation: Animation?, time: Double) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
       guard offsets[n] != o else { return }

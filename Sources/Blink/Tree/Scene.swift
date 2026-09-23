@@ -186,8 +186,11 @@ import Synchronization
     }
   }
 
-  /// Время старта анимаций вне commit'а (setContent): не раньше последнего tick'а.
-  func animationStartTime() -> Double { max(clock(), lastTick) }
+  /// Время старта анимаций вне commit'а (setContent) и то, что передают `time` в императивные сеттеры с анимацией
+  /// (`tree.setPaint(n, p, animation: a, time: scene.animationStartTime())`): не раньше последнего tick'а. `clock()`
+  /// вместо него во время vsync-анимации отстаёт от последнего tick'а на 1–2 кадра (tick идёт на время показа
+  /// следующего кадра) — анимация стартовала бы в прошлом и прыгнула на первом кадре.
+  public func animationStartTime() -> Double { max(clock(), lastTick) }
 
   /// ScrollOffsets → payload'ы дерева (culling, окно List). Версия не менялась — ничего; без аллокаций.
   private func syncScrolls() {
