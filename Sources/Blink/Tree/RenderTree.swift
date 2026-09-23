@@ -4,6 +4,8 @@
   case text, image             // листья с payload: texts[payload] / ImageID (Task 6)
   case padding, frame          // один ребёнок (firstChild)
   case zstack, hstack, vstack  // контейнеры
+  case scroll                  // стек по своей оси с прокруткой, payload → scrolls (Scroll.swift)
+  case list                    // строки List: единственный ребёнок .scroll, payload → lists
 }
 
 /// Dirty-состояние ноды. Инвариант: помечена нода ⇒ помечен каждый её предок — на нём стоит ранний выход
@@ -58,6 +60,15 @@ public struct RenderTree: Sendable {
   public internal(set) var texts: ContiguousArray<TextPayload> = []
   var freeTexts: ContiguousArray<Int32> = []
   var textCache = TextCache()
+
+  /// Side-массивы scroll- и list-нод (Scroll.swift): нода ссылается через Node.payload, слоты — со своими free list.
+  public internal(set) var scrolls: ContiguousArray<ScrollPayload> = []
+  var freeScrolls: ContiguousArray<Int32> = []
+  var nextScrollID: UInt32 = 0
+  /// id скроллов, освобождённых с прошлого commit: Scene убирает их смещения из ScrollOffsets (решение 2).
+  public internal(set) var freedScrollIDs: ContiguousArray<UInt32> = []
+  public internal(set) var lists: ContiguousArray<ListPayload> = []
+  var freeLists: ContiguousArray<Int32> = []
 
   public init() {}
 
@@ -173,9 +184,21 @@ public struct RenderTree: Sendable {
     let n = Int(i)
     var c = nodes[n].firstChild
     while c != RenderTree.none { let next = nodes[Int(c)].nextSibling; free(c); c = next }
-    if nodes[n].kind == .text, nodes[n].payload != RenderTree.none {
-      texts[Int(nodes[n].payload)] = TextPayload(props: TextProps(""), shaped: nil)   // слот во free list не держит строку
-      freeTexts.append(nodes[n].payload)
+    let payload = nodes[n].payload
+    if payload != RenderTree.none {
+      switch nodes[n].kind {
+      case .text:
+        texts[Int(payload)] = TextPayload(props: TextProps(""), shaped: nil)   // слот во free list не держит строку
+        freeTexts.append(payload)
+      case .scroll:
+        freedScrollIDs.append(scrolls[Int(payload)].id)
+        scrolls[Int(payload)].node = RenderTree.none
+        freeScrolls.append(payload)
+      case .list:
+        lists[Int(payload)] = ListPayload(node: RenderTree.none, heights: RowHeights())   // отпустить высоты
+        freeLists.append(payload)
+      default: break
+      }
     }
     nodes[n] = Node(kind: .free, flags: [])
     freeList.append(i)

@@ -26,6 +26,8 @@ extension RenderTree {
     case .zstack: size = layoutZStack(n, c)
     case .hstack: size = layoutStack(n, c, main: 0)
     case .vstack: size = layoutStack(n, c, main: 1)
+    case .scroll: size = layoutScroll(n, c)
+    case .list: size = layoutList(n, c)
     case .free: preconditionFailure("layout свободного слота \(i)")
     }
     assert(size.x.isFinite && size.y.isFinite, "layout дал не-конечный размер у ноды \(i)")   // NaN/inf ломают clip и culling
@@ -154,5 +156,44 @@ extension RenderTree {
       child = nodes[k].nextSibling
     }
     return size
+  }
+
+  /// Scroll (решение 1): сам занимает предложенное, дети — стек по его оси с неограниченной main-осью; размер
+  /// стека — contentSize в payload (его прокручивает UIScrollView).
+  private mutating func layoutScroll(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
+    let payload = nodes[n].payload
+    precondition(payload != RenderTree.none, "scroll-нода \(n) без setScroll")
+    let p = Int(payload)
+    let size = c.biggest
+    let main = Int(scrolls[p].axis.rawValue)
+    var cc = BoxConstraints(min: .zero, max: size)
+    cc.max[main] = .infinity
+    scrolls[p].contentSize = layoutStack(n, cc, main: main)
+    return size
+  }
+
+  /// Строки List (решение 5): ширина — вся предложенная, высота строки — своя (tight width, высота без предела).
+  /// Измеренные высоты уходят в RowHeights; строки ставятся подряд от base (верх окна). Размер ноды — (ширина,
+  /// сумма высот всех строк: построенные — измеренные, остальные — по оценке или прошлому замеру).
+  private mutating func layoutList(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
+    let p = Int(nodes[n].payload)
+    let w = c.hasBoundedWidth ? c.max.x : c.min.x
+    let rc = BoxConstraints(min: SIMD2(w, 0), max: SIMD2(w, .infinity))
+    let first = Int(lists[p].first)
+    var row = first
+    var y: Float = 0
+    var child = nodes[n].firstChild
+    while child != RenderTree.none {
+      let k = Int(child)
+      let s = layoutNode(child, rc)
+      lists[p].heights.set(row, s.y)
+      frames[k].origin = SIMD2(0, y)
+      y += s.y
+      row += 1
+      child = nodes[k].nextSibling
+    }
+    assert(row - first == Int(lists[p].built), "у .list \(n) \(row - first) детей, а окно — \(lists[p].built) строк")
+    lists[p].base = lists[p].heights.prefix(first)
+    return c.constrain(SIMD2(w, Float(lists[p].heights.total)))
   }
 }

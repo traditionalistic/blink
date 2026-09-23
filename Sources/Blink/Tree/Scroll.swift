@@ -1,0 +1,189 @@
+/// Ось прокрутки; rawValue — индекс main-оси в SIMD2 (как `main` в layoutStack).
+@frozen public enum Axis: UInt8, Sendable { case horizontal = 0, vertical = 1 }
+
+/// Запасы вокруг видимой части скролла, в долях его размера по main-оси (решения 4, 5).
+public enum ScrollTuning {
+  /// List держит построенными строки на столько экранов вперёд по направлению последнего сдвига — prefetch:
+  /// шейпинг, растеризация глифов, декод картинок успевают до появления строки на экране…
+  public static let ahead: Double = 1.5
+  /// …и на столько назад. В покое (сдвигов ещё не было) — по экрану в обе стороны.
+  public static let behind: Double = 0.5
+  /// Snapshot держит контент скролла в пределах стольких экранов с каждой стороны видимого: render thread
+  /// дорисует сдвиг, пока UIActor не пересобрал snapshot. Обязан быть ≥ ahead: иначе prefetch-строки не попадут
+  /// в snapshot и render thread их не подготовит.
+  public static let snapshotOverscan: Float = 2
+}
+
+/// Side-массив scroll-нод (решение 1). `id` стабилен на время жизни ноды и не переиспользуется в дереве: ключ
+/// ScrollOffsets и UIScrollView на main. `offset` — последнее смещение, которое видел UIActor (culling snapshot'а,
+/// окно List); правда о смещении — ScrollOffsets (решение 2).
+public struct ScrollPayload: Sendable {
+  public internal(set) var node: Int32                  // none — слот свободен
+  public internal(set) var id: UInt32
+  public internal(set) var axis: Axis
+  public internal(set) var contentSize: SIMD2<Float> = .zero   // пишет layout
+  public internal(set) var offset: SIMD2<Double> = .zero
+  public internal(set) var direction: Int8 = 0          // знак последнего сдвига по main-оси: куда List делает prefetch
+}
+
+/// Side-массив .list-нод (решение 5). Дети ноды — строки first..<first+built по порядку; их frames отсчитаны от
+/// base = prefix(first), а не от начала контента: у 100k строк по 44 pt y доходит до 4.4M, где шаг Float — 0.5 pt.
+public struct ListPayload: Sendable {
+  public internal(set) var node: Int32
+  public internal(set) var heights: RowHeights
+  public internal(set) var first: Int32 = 0
+  public internal(set) var built: Int32 = 0
+  /// Элемент List, который строит окно: Scene помечает его needsBuild, когда нужное окно разошлось с построенным.
+  /// -1 — дерево собрано императивно, окно ведёт вызывающий.
+  public internal(set) var owner: Int32 = -1
+  public internal(set) var base: Double = 0             // content-y верха окна, пишет layout
+}
+
+/// Высоты строк List с префиксными суммами (дерево Фенвика) в Double: 100k строк × 44 pt в Float теряют 0.5 pt.
+/// set / prefix / index(at:) — O(log n), resize — O(n). До первого layout строки её высота — оценка (решение 6).
+public struct RowHeights: Sendable {
+  public private(set) var heights: ContiguousArray<Float> = []
+  private var tree: ContiguousArray<Double> = [0]       // 1-based; tree[0] не используется
+  public private(set) var estimate: Float = 44
+
+  public init() {}
+  public init(count: Int, estimate: Float) {
+    self.estimate = estimate
+    resize(count)
+  }
+
+  public var count: Int { heights.count }
+  public var total: Double { prefix(heights.count) }
+
+  /// Новые строки получают оценку, лишние отрезаются с конца; дерево строится заново за O(n).
+  public mutating func resize(_ n: Int) {
+    if n < heights.count { heights.removeLast(heights.count - n) }
+    else { heights.append(contentsOf: repeatElement(estimate, count: n - heights.count)) }
+    tree = ContiguousArray(repeating: 0, count: n + 1)
+    var i = 1
+    while i <= n {
+      tree[i] += Double(heights[i - 1])
+      let j = i + (i & -i)
+      if j <= n { tree[j] += tree[i] }
+      i += 1
+    }
+  }
+
+  public mutating func set(_ row: Int, _ h: Float) {
+    let d = Double(h) - Double(heights[row])
+    guard d != 0 else { return }
+    heights[row] = h
+    var k = row + 1
+    while k < tree.count { tree[k] += d; k += k & -k }
+  }
+
+  /// Сумма высот строк [0, row).
+  public func prefix(_ row: Int) -> Double {
+    var s = 0.0, k = row
+    while k > 0 { s += tree[k]; k -= k & -k }
+    return s
+  }
+
+  /// Строка, которой принадлежит content-y: последняя с prefix ≤ y; y < 0 → 0, y за концом → последняя.
+  public func index(at y: Double) -> Int {
+    let n = heights.count
+    guard n > 0 else { return 0 }
+    var pos = 0, rem = y, step = 1
+    while step * 2 <= n { step *= 2 }
+    while step > 0 {
+      if pos + step <= n && tree[pos + step] <= rem { pos += step; rem -= tree[pos] }
+      step /= 2
+    }
+    return min(pos, n - 1)
+  }
+}
+
+extension RenderTree {
+  /// Scroll-нода. flexGrow 1 по умолчанию: в стеке скролл забирает свободное место, а не схлопывается до нуля
+  /// (своего размера по main-оси у него нет).
+  public mutating func makeScroll(_ axis: Axis, layout l: LayoutProps = LayoutProps(flexGrow: 1), paint p: PaintProps = PaintProps()) -> Int32 {
+    let n = makeNode(.scroll, layout: l, paint: p)
+    setScroll(n, axis: axis)
+    return n
+  }
+
+  /// Свежей scroll-ноде (payload none) выделяет payload с новым id; у существующей меняет ось (→ needsLayout).
+  public mutating func setScroll(_ i: Int32, axis: Axis) {
+    precondition(nodes[Int(i)].kind == .scroll, "setScroll на ноде \(nodes[Int(i)].kind)")
+    let p = nodes[Int(i)].payload
+    if p == RenderTree.none {
+      nextScrollID &+= 1
+      let s = ScrollPayload(node: i, id: nextScrollID, axis: axis)
+      if let slot = freeScrolls.popLast() { scrolls[Int(slot)] = s; nodes[Int(i)].payload = slot }
+      else { scrolls.append(s); nodes[Int(i)].payload = Int32(scrolls.count - 1) }
+      markNeedsLayout(i)
+    } else if scrolls[Int(p)].axis != axis {
+      scrolls[Int(p)].axis = axis
+      scrolls[Int(p)].direction = 0
+      markNeedsLayout(i)
+    }
+  }
+
+  public func scroll(_ i: Int32) -> ScrollPayload { scrolls[Int(nodes[Int(i)].payload)] }
+
+  /// Смещение, которое видит UIActor (Scene переносит его из ScrollOffsets в начале commit). Layout не трогает;
+  /// culling snapshot'а — трогает, отсюда paintGeneration.
+  public mutating func setScrollOffset(_ i: Int32, _ o: SIMD2<Double>) {
+    let p = Int(nodes[Int(i)].payload)
+    let old = scrolls[p].offset
+    guard old != o else { return }
+    let m = Int(scrolls[p].axis.rawValue)
+    if o[m] != old[m] { scrolls[p].direction = o[m] > old[m] ? 1 : -1 }
+    scrolls[p].offset = o
+    paintGeneration &+= 1
+  }
+
+  /// .list-нода — строки List (решение 5). Должна быть единственным ребёнком вертикальной .scroll.
+  public mutating func makeList(count: Int = 0, estimate: Float = 44) -> Int32 {
+    let n = makeNode(.list)
+    let l = ListPayload(node: n, heights: RowHeights(count: count, estimate: estimate))
+    if let slot = freeLists.popLast() { lists[Int(slot)] = l; nodes[Int(n)].payload = slot }
+    else { lists.append(l); nodes[Int(n)].payload = Int32(lists.count - 1) }
+    return n
+  }
+
+  public func list(_ i: Int32) -> ListPayload { lists[Int(nodes[Int(i)].payload)] }
+
+  /// Число строк: новые получают оценку, лишние отрезаются с конца (решение 6). Не изменилось — ничего.
+  public mutating func setListCount(_ i: Int32, _ count: Int) {
+    let p = Int(nodes[Int(i)].payload)
+    guard lists[p].heights.count != count else { return }
+    lists[p].heights.resize(count)
+    markNeedsLayout(i)
+  }
+
+  /// Окно построенных строк: дети ноды — строки first..<first+built по порядку. Смена окна → needsLayout (base).
+  public mutating func setListWindow(_ i: Int32, first: Int, built: Int, owner: Int32 = -1) {
+    let p = Int(nodes[Int(i)].payload)
+    lists[p].owner = owner
+    guard lists[p].first != Int32(first) || lists[p].built != Int32(built) else { return }
+    lists[p].first = Int32(first)
+    lists[p].built = Int32(built)
+    markNeedsLayout(i)
+  }
+
+  /// Строки, которые должны быть построены (решение 5): под смещением скролла-родителя [offset − before,
+  /// offset + размер + after], где по направлению последнего сдвига запас ahead экранов, против — behind, в покое —
+  /// по экрану. До первого layout размер скролла 0: окно — одна строка под offset (Scene достроит после layout).
+  public func listRange(_ i: Int32) -> Range<Int> {
+    let l = lists[Int(nodes[Int(i)].payload)]
+    let n = l.heights.count
+    guard n > 0 else { return 0..<0 }
+    let s = nodes[Int(i)].parent
+    precondition(s != RenderTree.none && nodes[Int(s)].kind == .scroll, ".list \(i) — не ребёнок .scroll")
+    let sp = scrolls[Int(nodes[Int(s)].payload)]
+    precondition(sp.axis == .vertical, "List только вертикальный")
+    let extent = Double(frames[Int(s)].size.y)
+    let o = sp.offset.y
+    let before = extent * (sp.direction < 0 ? ScrollTuning.ahead : sp.direction > 0 ? ScrollTuning.behind : 1)
+    let after = extent * (sp.direction > 0 ? ScrollTuning.ahead : sp.direction < 0 ? ScrollTuning.behind : 1)
+    let lo = l.heights.index(at: o - before)
+    let hi = min(n, l.heights.index(at: o + extent + after) + 1)
+    return lo..<hi
+  }
+}
