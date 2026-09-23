@@ -1,0 +1,44 @@
+# Профиль сцены list 100k на симуляторе (Maestro 2.6 не умеет физический iPhone).
+# Запуск (Release-сборка демо уже на симуляторе SIM):
+#   xcrun simctl launch $SIM dev.blink.BlinkDemo -BlinkScene list
+#   maestro --device $SIM test Demo/Maestro/list-profile.yaml
+# После каждой фазы — скриншот с оверлеем (avg/p99 по последним 120 замерам стадии). Пауза — ожидание
+# несуществующего элемента с optional: фиксированный сон, пока UIScrollView доезжает по инерции.
+# На симуляторе нет bindless: текст и картинки не рисуются, CPU-стадии честные, GPU — нет.
+appId: dev.blink.BlinkDemo
+---
+- repeat:
+    times: 15
+    commands:
+      - swipe: { start: "50%, 88%", end: "50%, 25%", duration: 150 }
+- extendedWaitUntil:
+    visible: "zzz-sleep"
+    timeout: 3000
+    optional: true
+- takeScreenshot: ph-a-fast-down
+- repeat:
+    times: 5
+    commands:
+      - swipe: { start: "50%, 85%", end: "50%, 35%", duration: 1500 }
+- extendedWaitUntil:
+    visible: "zzz-sleep"
+    timeout: 2000
+    optional: true
+- takeScreenshot: ph-b-slow
+- tapOn: { point: "50%, 45%" }
+- tapOn: { point: "50%, 60%" }
+- tapOn: { point: "50%, 75%" }
+- extendedWaitUntil:
+    visible: "zzz-sleep"
+    timeout: 2000
+    optional: true
+- takeScreenshot: ph-c-taps
+- repeat:
+    times: 10
+    commands:
+      - swipe: { start: "50%, 25%", end: "50%, 88%", duration: 150 }
+- extendedWaitUntil:
+    visible: "zzz-sleep"
+    timeout: 3000
+    optional: true
+- takeScreenshot: ph-d-fast-up

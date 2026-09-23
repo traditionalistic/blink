@@ -16,7 +16,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 /// Пять сцен по тапу двумя пальцами (одиночный тап принадлежит сцене): дерево 2k нод (императивно), та же сетка
 /// через View (4081 нод), 2k текстовых лейблов, список 100k строк, 20k rect в DisplayList.
 final class DemoViewController: UIViewController {
-  private enum Mode: CaseIterable { case tree, declarative, text, list, stress }
+  private enum Mode: String, CaseIterable { case tree, declarative, text, list, stress }
   private var loop: FrameLoop?
   private var overlayTimer: Timer?
   private let stress = StressScene(count: 20_000)
@@ -24,7 +24,9 @@ final class DemoViewController: UIViewController {
   private let decl = DeclarativeDemo(viewport: SIMD2(393, 852))
   private let text = TextDemo(viewport: SIMD2(393, 852))
   private let list = ListDemo(viewport: SIMD2(393, 852))
-  private var mode = Mode.tree
+  /// Стартовая сцена — аргумент запуска `-BlinkScene list` (UserDefaults читает его сам): профилирование и
+  /// UI-автоматизация (Maestro не умеет тап двумя пальцами). Без аргумента — tree.
+  private var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "BlinkScene") ?? "") ?? .tree
   private let label = UILabel()
 
   isolated deinit {
@@ -45,9 +47,13 @@ final class DemoViewController: UIViewController {
     tap.numberOfTouchesRequired = 2
     view.addGestureRecognizer(tap)
     // Таймер тикает на main run loop, замыкание @Sendable — прыгаем обратно в изоляцию.
-    overlayTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+    // Режим .common, а не .default: пока UIScrollView тянут и он доезжает по инерции, main run loop стоит в
+    // tracking-режиме, и таймер в .default замер бы — оверлей показывал бы цифры до флинга.
+    let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshOverlay() }
     }
+    RunLoop.main.add(timer, forMode: .common)
+    overlayTimer = timer
   }
 
   override func viewDidAppear(_ animated: Bool) {
