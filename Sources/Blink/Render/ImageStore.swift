@@ -7,6 +7,8 @@ import os   // Logger: интерполяция OSLogMessage требует им
 /// Память: декодированное живёт в текстурах, пока его не вытеснит LRU по кадру последнего использования — когда байт
 /// больше `budget` или слотов (свободных и возвращающихся) меньше `slotReserve`. Картинку, нужную на прошлом кадре, не
 /// вытесняем: она на экране. Вытесненная при следующем появлении декодируется заново. Владеет Renderer.
+/// ponytail: повторный `resolve` с бо́льшим `maxPixel`, пока картинка `.ready`, не передекодирует — ветка `.ready`
+/// новый `maxPixel` игнорирует (разрешение декода фиксируется первым запросом на всё время жизни текстуры).
 public final class ImageStore: @unchecked Sendable {
   enum Status: Equatable { case absent, loading, ready, failed }
   private enum State {
@@ -16,8 +18,10 @@ public final class ImageStore: @unchecked Sendable {
   }
 
   static let slotReserve = 4
-  /// Сколько байт декодированных картинок держать в текстурах. ponytail: одна цифра на процесс; реакция на memory
-  /// warning — когда понадобится.
+  /// Сколько байт декодированных картинок держать в текстурах — лимит этого инстанса ImageStore, не общий на
+  /// процесс (у каждого Renderer/ImageStore свой). Читается только в `evict()` на render thread без синхронизации:
+  /// менять можно только с render thread либо до старта FrameLoop. ponytail: одна цифра на инстанс; реакция на
+  /// memory warning — когда понадобится.
   public var budget = 64 << 20
 
   private var states: [ImageID: State] = [:]                     // только render thread
@@ -29,6 +33,7 @@ public final class ImageStore: @unchecked Sendable {
   private(set) var frame: UInt64 = 0
   private(set) var bytes = 0
   private var warnedNoSlot = false
+  private var warnedNoTexture = false
 
   init(device: MTLDevice, textures: TextureTable) {
     self.device = device
@@ -79,35 +84,56 @@ public final class ImageStore: @unchecked Sendable {
   }
 
   /// Начало кадра: готовые декоды → текстуры (replace(region:) на свежей текстуре — GPU её ещё не видел). Тихий кадр
-  /// (пустой inbox) не аллоцирует. true — из inbox что-то забрали: SnapshotSource пересоберёт кадр и без новой
-  /// generation (иначе декод, пришедший на статичной сцене, никогда не попадёт на экран).
+  /// (пустой inbox) не аллоцирует. true — что-то из инбокса реально поменяло то, что можно нарисовать (ready/failed/
+  /// dropped, включая декод, устаревший к приходу): SnapshotSource пересоберёт кадр и без новой generation (иначе
+  /// декод, пришедший на статичной сцене, никогда не попадёт на экран). Декод без свободного слота TextureTable в
+  /// счёт не идёт: иначе картинка, которой вечно не хватает слота (остальные заняты и не эвиктятся — использовались
+  /// на прошлом кадре), декодировалась бы заново каждый кадр бесконечно на статичном экране; такая картинка
+  /// запросится снова, когда кадр пересоберётся по другой причине.
   @discardableResult
   func drain() -> Bool {
     let ready = inbox.take()
+    var changed = false
     for (id, outcome) in ready {
       guard case .loading(let wanted)? = states[id] else { continue }     // уже не ждём
       switch outcome {
       case .dropped:
         states[id] = nil                                                  // устарел в очереди: запросится при появлении
+        changed = true
       case .decoded(nil):
         states[id] = .failed
+        changed = true
       case .decoded(let img?):
         // Пока декодировалось, строка уехала за край prefetch'а: текстуру не заводим.
-        if frame &- wanted >= DecodeQueue.staleFrames { states[id] = nil; continue }
-        guard let t = upload(img), let slot = textures.tryRegister(t) else {
+        if frame &- wanted >= DecodeQueue.staleFrames { states[id] = nil; changed = true; continue }
+        // Слотов нет — до upload(): не тратим GPU-память на текстуру, которую всё равно некуда регистрировать.
+        guard textures.freeSlots > 0 else {
           if !warnedNoSlot {
             warnedNoSlot = true
             Signposts.diagnostics.error("ImageStore: нет слота TextureTable — картинка запросится заново")
           }
           states[id] = nil
+          continue                                                        // не в счёт — см. доку метода
+        }
+        guard let t = upload(img) else {
+          if !warnedNoTexture {
+            warnedNoTexture = true
+            Signposts.diagnostics.error("ImageStore: не удалось создать MTLTexture — картинка запросится заново")
+          }
+          states[id] = nil
+          continue                                                        // тоже ретраится — тоже не в счёт
+        }
+        guard let slot = textures.tryRegister(t) else {
+          states[id] = nil   // слот пропал между проверками — не должно происходить (один render thread)
           continue
         }
         let b = img.width * img.height * 4
         bytes += b
         states[id] = .ready(slot: slot, size: SIMD2(Float(img.width), Float(img.height)), bytes: b, used: frame)
+        changed = true
       }
     }
-    return !ready.isEmpty
+    return changed
   }
 
   private func upload(_ img: DecodedImage) -> MTLTexture? {

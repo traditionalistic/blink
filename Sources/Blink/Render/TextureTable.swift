@@ -26,7 +26,7 @@ public final class TextureTable: @unchecked Sendable {
   }
 
   /// Как `register`, но nil вместо fatalError при исчерпании слотов — для вызывающих, которые сами решают,
-  /// что делать при переполнении (например, ImageStore помечает картинку failed).
+  /// что делать при переполнении (например, ImageStore сбрасывает состояние картинки и запросит её заново позже).
   public func tryRegister(_ texture: MTLTexture) -> UInt32? {
     guard let slot = free.popLast() else { return nil }
     textures[Int(slot)] = texture

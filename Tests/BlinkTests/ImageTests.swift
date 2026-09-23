@@ -142,7 +142,9 @@ func decodedImageReachesScreenWithoutNewGeneration() async throws {
 }
 
 /// Слоты TextureTable кончились (они общие с атласом глифов): декод выбрасывается без трапа, а картинка запросится
-/// заново при следующем появлении — слоты освобождает вытеснение (решение 10 плана 5).
+/// заново при следующем появлении — слоты освобождает вытеснение (решение 10 плана 5). Декод без слота не считается
+/// изменением (drain() возвращает false) — иначе статичный экран пересобирался бы и декодировал эту картинку
+/// заново на каждом кадре бесконечно (ревью task-8).
 @Test func imageWithoutFreeTextureSlotIsRetriedInsteadOfTrapping() async throws {
   let ctx = try MetalContext.make()
   let table = TextureTable(device: ctx.device)
@@ -151,12 +153,14 @@ func decodedImageReachesScreenWithoutNewGeneration() async throws {
   for _ in 0..<TextureTable.capacity { _ = table.register(dummy) }
   let id = ImageRegistry.shared.id(for: .data(makePNG()))
   #expect(store.resolve(id, maxPixel: 8) == nil)
-  var drained = false, attempts = 0
-  while attempts < 100, !drained {
+  var settled = false, changedOnSettle = true, attempts = 0
+  while attempts < 100, !settled {
     try await Task.sleep(for: .milliseconds(20))
-    drained = store.drain()
+    let changed = store.drain()
+    if store.status(id) != .loading { settled = true; changedOnSettle = changed }
     attempts += 1
   }
-  #expect(drained && store.status(id) == .absent)
+  #expect(settled && store.status(id) == .absent)
+  #expect(!changedOnSettle)   // нет слота — не в счёт drain(), иначе бесконечный ребилд
   #expect(store.resolve(id, maxPixel: 8) == nil && store.status(id) == .loading)   // запрошена снова
 }
