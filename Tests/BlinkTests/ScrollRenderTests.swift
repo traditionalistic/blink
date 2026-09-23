@@ -68,6 +68,22 @@ private func scrollScene(bars n: Int) -> (RenderTree, root: Int32, scroll: Int32
   #expect(!scene.source.nextFrame(into: &frame, context: ctx))
 }
 
+/// Пункт 1 фикс-волны: смена FrameContext.loop (новый FrameLoop, например после re-attach) перерисовывает кадр
+/// даже без новой generation и без сдвига скроллов — иначе статичная сцена, к которой вернулись, не рисует
+/// ничего до прихода ввода: старое "уже нарисовано" жило в прошлом FrameLoop, а SnapshotSource его не забыл.
+@Test @UIActor func sourceRedrawsWhenFrameLoopChangesEvenWithoutNewGeneration() {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  let a = scene.tree.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(10, 10), maxSize: SIMD2(10, 10)),
+                              paint: PaintProps(fill: .white))
+  scene.tree.appendChild(a, to: scene.root)
+  #expect(scene.commit())
+  var frame = FrameBatches()
+  #expect(scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, loop: 1)))
+  #expect(!scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, loop: 1)))
+  #expect(scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, loop: 2)))   // новый loop
+  #expect(!scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, loop: 2)))
+}
+
 @Test func scrollOffsetsVersionAndDeltas() {
   let o = ScrollOffsets()
   let v0 = o.version

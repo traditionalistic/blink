@@ -8,7 +8,8 @@ import Synchronization
 /// (Scene.commit публикует новую generation только когда дерево грязное), обязан попасть на экран и без
 /// изменений дерева. Пересборка от того же retained snapshot безопасна: `build` чистая функция.
 /// Кадр также пересобирается, когда сменилась версия ScrollOffsets: main сдвинул скролл, а UIActor ещё не
-/// пересобрал snapshot (решение 2).
+/// пересобрал snapshot (решение 2). И когда сменился `FrameContext.loop`: новый FrameLoop (re-attach) не разделяет
+/// "уже нарисовано" со старым — без этого статичная сцена, к которой вернулись, не рисовала бы ничего до входа (п. 1).
 /// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
 /// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
 /// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
@@ -18,6 +19,10 @@ public final class SnapshotSource: FrameSource, Sendable {
     var list = DisplayList(); var last: UInt64 = 0
     var scrollVersion: UInt64 = 0
     var deltas = ContiguousArray<SIMD2<Float>>()
+    /// Последний FrameLoop, отрисовавший этот snapshot (пункт 1 фикс-волны). Новый loop (re-attach — новый
+    /// FrameLoop с пустым состоянием на месте старого) обязан перерисовать кадр, даже без изменений generation
+    /// или версии скроллов, иначе на экране остаётся drawable чужого FrameLoop, а этот выглядит уже нарисованным.
+    var loop: UInt64 = 0
   }
 
   private let latest = Mutex(FrameSnapshot())
@@ -40,9 +45,10 @@ public final class SnapshotSource: FrameSource, Sendable {
     return render.withLock { r in
       let drained = context.images?.drain() ?? false
       let version = scrollOffsets.deltas(for: s.scrolls, into: &r.deltas)
-      guard s.generation != r.last || drained || version != r.scrollVersion else { return false }
+      guard s.generation != r.last || drained || version != r.scrollVersion || context.loop != r.loop else { return false }
       r.last = s.generation
       r.scrollVersion = version
+      r.loop = context.loop
       context.images?.beginFrame()      // номер кадра, возврат слотов, вытеснение — только когда кадр строится
       DisplayListBuilder.build(s, scale: context.scale, glyphs: context.glyphs, images: context.images,
                                scrollDeltas: r.deltas, into: &r.list)

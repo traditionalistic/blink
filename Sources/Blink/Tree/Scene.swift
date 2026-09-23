@@ -12,6 +12,7 @@ import Synchronization
       // Если попала — tree сейчас выменяно в Reconciler и пустое, markNeedsLayout(root) ушёл бы за границы.
       precondition(!committing, "viewport меняют во время реконсиляции: дерево выменяно в Reconciler")
       tree.markNeedsLayout(root)
+      schedule()   // иначе статичная сцена (List) держит старый layout после resize/rotation до прихода ввода (п. 2)
     }
   }
   public nonisolated let source: SnapshotSource

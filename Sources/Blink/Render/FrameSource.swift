@@ -5,8 +5,13 @@ public struct FrameContext {
   public var scale: Float
   public var glyphs: GlyphAtlas?
   public var images: ImageStore?
-  public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil) {
-    self.targetTime = targetTime; self.scale = scale; self.glyphs = glyphs; self.images = images
+  /// Процесс-уникальный id FrameLoop, построившего кадр (фикс-волна subproject 5, пункт 1): у каждого FrameLoop
+  /// свой счётчик (как GlyphAtlas.epochs — не ObjectIdentifier, адрес освобождённого FrameLoop переиспользуется).
+  /// SnapshotSource перерисовывает кадр, когда loop сменился, даже если generation и версия скроллов те же:
+  /// re-attach даёт новый FrameLoop с пустым "уже нарисовано", и старое состояние источника не должно его обмануть.
+  public var loop: UInt64
+  public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, loop: UInt64 = 0) {
+    self.targetTime = targetTime; self.scale = scale; self.glyphs = glyphs; self.images = images; self.loop = loop
   }
 }
 

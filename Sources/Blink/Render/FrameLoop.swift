@@ -21,6 +21,11 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private var link: CAMetalDisplayLink?
   let thread: RenderThread   // internal: тесты проверяют join после stop()
 
+  /// Процесс-уникальный счётчик FrameLoop (пункт 1 фикс-волны): не ObjectIdentifier — адрес освобождённого
+  /// FrameLoop переиспользуется, и SnapshotSource обманулся бы, приняв новый loop за старый.
+  private static let loopIDs = Atomic<UInt64>(0)
+  private let loopID = FrameLoop.loopIDs.add(1, ordering: .relaxed).newValue
+
   /// Снимок под Mutex. ponytail: копия делит буферы массивов с render thread, следующий record()
   /// делает COW (~4 аллокации на чтение; оверлей читает 4 раза в секунду). Убрать: fixed-size storage
   /// (InlineArray с iOS 26) или отдавать сводку-POD вместо всей структуры.
@@ -68,7 +73,8 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-    let context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs, images: renderer.images)
+    let context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs,
+                               images: renderer.images, loop: loopID)
     guard source.nextFrame(into: &frame, context: context) else { return }
     inflight.wait()
     let t0 = CACurrentMediaTime()
