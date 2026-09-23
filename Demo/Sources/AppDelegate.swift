@@ -13,23 +13,24 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
   }
 }
 
-/// Четыре сцены по двойному тапу: дерево 2k нод (императивно), та же сетка через View (4081 нод),
-/// 2k текстовых лейблов, 20k rect в DisplayList.
+/// Пять сцен по тапу двумя пальцами (одиночный тап принадлежит сцене): дерево 2k нод (императивно), та же сетка
+/// через View (4081 нод), 2k текстовых лейблов, список 100k строк, 20k rect в DisplayList.
 final class DemoViewController: UIViewController {
-  private enum Mode: CaseIterable { case tree, declarative, text, stress }
+  private enum Mode: CaseIterable { case tree, declarative, text, list, stress }
   private var loop: FrameLoop?
   private var overlayTimer: Timer?
   private let stress = StressScene(count: 20_000)
   private let tree = TreeDemo(viewport: SIMD2(393, 852))
   private let decl = DeclarativeDemo(viewport: SIMD2(393, 852))
   private let text = TextDemo(viewport: SIMD2(393, 852))
+  private let list = ListDemo(viewport: SIMD2(393, 852))
   private var mode = Mode.tree
   private let label = UILabel()
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
-    let tree = tree, decl = decl, text = text
-    Task { @UIActor in tree.stop(); decl.stop(); text.stop() }
+    let tree = tree, decl = decl, text = text, list = list
+    Task { @UIActor in tree.stop(); decl.stop(); text.stop(); list.stop() }
   }
 
   override func loadView() { view = BlinkHostView(frame: .zero) }
@@ -41,7 +42,7 @@ final class DemoViewController: UIViewController {
     label.backgroundColor = UIColor.black.withAlphaComponent(0.6)
     view.addSubview(label)
     let tap = UITapGestureRecognizer(target: self, action: #selector(toggleScene))
-    tap.numberOfTapsRequired = 2
+    tap.numberOfTouchesRequired = 2
     view.addGestureRecognizer(tap)
     // Таймер тикает на main run loop, замыкание @Sendable — прыгаем обратно в изоляцию.
     overlayTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -59,8 +60,8 @@ final class DemoViewController: UIViewController {
     label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + 8, width: 270, height: 92)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
-    let tree = tree, decl = decl, text = text
-    Task { @UIActor in tree.scene.viewport = vp; decl.scene.viewport = vp; text.scene.viewport = vp }
+    let tree = tree, decl = decl, text = text, list = list
+    Task { @UIActor in tree.scene.viewport = vp; decl.scene.viewport = vp; text.scene.viewport = vp; list.scene.viewport = vp }
   }
 
   @objc private func toggleScene() {
@@ -69,22 +70,25 @@ final class DemoViewController: UIViewController {
     attachScene()
   }
 
-  /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop().
+  /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop(). Список подключается с вводом
+  /// (скрытые UIScrollView, тапы), остальные сцены — только рендер.
   private func attachScene() {
     loop?.stop()
-    let tree = tree, decl = decl, text = text, mode = mode
+    let tree = tree, decl = decl, text = text, list = list, mode = mode
     Task { @UIActor in
       if mode == .tree { tree.start() } else { tree.stop() }
       if mode == .declarative { decl.start() } else { decl.stop() }
       if mode == .text { text.start() } else { text.stop() }
+      if mode == .list { list.start() }
     }
-    let source: FrameSource = switch mode {
-      case .tree: tree.scene.source
-      case .declarative: decl.scene.source
-      case .text: text.scene.source
-      case .stress: stress
+    let host = view as! BlinkHostView
+    switch mode {
+    case .tree: loop = try! host.attach(tree.scene.source)
+    case .declarative: loop = try! host.attach(decl.scene.source)
+    case .text: loop = try! host.attach(text.scene.source)
+    case .list: loop = try! host.attach(scene: list.scene)
+    case .stress: loop = try! host.attach(stress)
     }
-    loop = try! (view as! BlinkHostView).attach(source)
   }
 
   private func refreshOverlay() {
@@ -113,6 +117,11 @@ final class DemoViewController: UIViewController {
     case .text:
       let u = text.scene.stats
       label.text = String(format: " text 2k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+                          ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
+    case .list:
+      let u = list.scene.stats
+      label.text = String(format: " list 100k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .stress:

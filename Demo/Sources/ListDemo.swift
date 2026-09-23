@@ -1,0 +1,88 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import Blink
+
+/// Строка списка: аватар (одна из 48 картинок), заголовок, описание в одну или две строки, галочка. Equatable по
+/// (index, checked, avatar): сдвиг окна не пересчитывает body оставшихся строк, тап — только тронутой.
+struct ListRowView: View, Equatable {
+  let index: Int
+  let checked: Bool
+  let avatar: URL
+  var body: some View {
+    HStack(spacing: 10) {
+      Image(url: avatar).frame(width: 40, height: 40)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Row \(index)").font(Font(size: 16, weight: 600))
+        Text(ListRowView.detail(index)).lineLimit(2).font(Font(size: 13))
+      }
+      .flexGrow(1)
+      Text(checked ? "✓" : " ").font(Font(size: 18, weight: 700))
+    }
+    .padding(Insets(top: 8, leading: 12, bottom: 8, trailing: 12))
+  }
+
+  /// Каждая третья строка — короткая, остальные переносятся на вторую строку: высоты расходятся с оценкой.
+  static func detail(_ i: Int) -> String {
+    i % 3 == 0 ? "Короткое описание"
+      : "Описание подлиннее: строка \(i) переносится на вторую строку, и высота строки расходится с оценкой"
+  }
+}
+
+/// Шапка под оверлеем и список на остаток экрана; отмеченные строки — состояние экрана, а не строки: строка, ушедшая
+/// из окна List, теряет свой @State, а галочка должна пережить прокрутку.
+struct ListScreen: View {
+  let avatars: [URL]
+  @State private var checked: Set<Int> = []
+  var body: some View {
+    VStack(spacing: 0) {
+      Rectangle(fill: RGBA(r: 0.12, g: 0.12, b: 0.16)).frame(height: 170)
+      List(0..<100_000, estimatedRowHeight: 64) { i in
+        ListRowView(index: i, checked: checked.contains(i), avatar: avatars[i % avatars.count])
+          .onTapGesture { if checked.contains(i) { checked.remove(i) } else { checked.insert(i) } }
+      }
+    }
+    .foregroundColor(RGBA(r: 0.92, g: 0.92, b: 0.95))
+  }
+}
+
+/// Сцена статична: commit'ы приходят от скролла (scrollDidChange) и тапов (dispatch → @State). Тика нет.
+@UIActor final class ListDemo {
+  nonisolated let scene: Scene
+  private var started = false
+
+  nonisolated init(viewport: SIMD2<Float>) {
+    scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.08, g: 0.08, b: 0.1), root: .zstack)
+  }
+
+  func start() {
+    guard !started else { return }
+    started = true
+    scene.setContent(ListScreen(avatars: ListDemo.makeAvatars()))
+  }
+
+  /// Сцена держит состояние между показами: при возврате список на том же месте (смещение — в ScrollOffsets).
+  func stop() {}
+
+  /// 48 PNG 96×96 с разными оттенками во временной папке: file-URL — тот же путь декода, что у настоящих картинок,
+  /// и больше разных картинок, чем помещается на экран, — есть что вытеснять.
+  nonisolated static func makeAvatars() -> [URL] {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("blink-avatars", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return (0..<48).map { k in
+      let url = dir.appendingPathComponent("\(k).png")
+      if FileManager.default.fileExists(atPath: url.path) { return url }
+      let ctx = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8, bytesPerRow: 96 * 4,
+                          space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+      let h = CGFloat(k) / 48
+      ctx.setFillColor(CGColor(red: 0.5 + 0.5 * sin(h * 6.28), green: 0.5 + 0.5 * sin(h * 6.28 + 2.1),
+                               blue: 0.5 + 0.5 * sin(h * 6.28 + 4.2), alpha: 1))
+      ctx.fillEllipse(in: CGRect(x: 0, y: 0, width: 96, height: 96))
+      let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
+      CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+      CGImageDestinationFinalize(dest)
+      return url
+    }
+  }
+}
