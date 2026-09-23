@@ -1,0 +1,196 @@
+import Foundation   // exp, cos, sin
+
+/// Как значение идёт к цели (спек §9, решение 4): кубическая Безье за фиксированное время или пружина по замкнутой
+/// формуле затухающего осциллятора. Значения — SIMD4<Float>: цвет, радиусы, отступы, точка укладываются в 4 компоненты.
+public struct Animation: Equatable, Sendable {
+  enum Kind: Equatable, Sendable {
+    /// CSS cubic-bezier: концы (0,0) и (1,1), контрольные точки (x1, y1), (x2, y2).
+    case curve(x1: Double, y1: Double, x2: Double, y2: Double, duration: Double)
+    /// response — период незатухающих колебаний (с), dampingFraction — ζ (1 — критическое затухание).
+    case spring(response: Double, dampingFraction: Double)
+  }
+  let kind: Kind
+
+  public static func linear(duration: Double = 0.35) -> Animation {
+    Animation(kind: .curve(x1: 0, y1: 0, x2: 1, y2: 1, duration: duration))
+  }
+  public static func easeIn(duration: Double = 0.35) -> Animation {
+    Animation(kind: .curve(x1: 0.42, y1: 0, x2: 1, y2: 1, duration: duration))
+  }
+  public static func easeOut(duration: Double = 0.35) -> Animation {
+    Animation(kind: .curve(x1: 0, y1: 0, x2: 0.58, y2: 1, duration: duration))
+  }
+  public static func easeInOut(duration: Double = 0.35) -> Animation {
+    Animation(kind: .curve(x1: 0.42, y1: 0, x2: 0.58, y2: 1, duration: duration))
+  }
+  public static func spring(response: Double = 0.5, dampingFraction: Double = 0.825) -> Animation {
+    precondition(response > 0 && dampingFraction > 0, "пружина: response и dampingFraction должны быть > 0")
+    return Animation(kind: .spring(response: response, dampingFraction: dampingFraction))
+  }
+  /// Пружина почти без отскока — как `.default` у SwiftUI.
+  public static let `default` = Animation.spring()
+
+  /// Порог «на месте»: |отклонение от цели| (0.001 pt, 0.001 доли цвета).
+  static let settleEpsilon = 1e-3
+  /// Порог «стоит»: |скорость|, единиц в секунду.
+  static let velocityEpsilon = 1e-2
+  /// Пружина с экстремальными параметрами не должна висеть вечно.
+  static let maxSpringDuration = 10.0
+  /// Шаг численной производной (скорость для перенаправления и остановки пружины).
+  static let derivativeStep = 1e-3
+
+  /// Значение через t секунд после старта: from → to, v0 — начальная скорость (единиц/с; её учитывает только пружина).
+  /// Компоненты, равные у from и to, возвращаются как есть — две ∞ не дают NaN (решение 2).
+  func value(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
+    let raw: SIMD4<Float>
+    switch kind {
+    case .curve(let x1, let y1, let x2, let y2, let d):
+      let p = Float(Animation.bezier(x1, y1, x2, y2, at: d > 0 ? min(1, max(0, t / d)) : 1))
+      raw = from + (to - from) * p
+    case .spring(let response, let zeta):
+      let x = Animation.springDisplacement(x0: SIMD4<Double>(from - to), v0: SIMD4<Double>(v0),
+                                           response: response, zeta: zeta, t: max(0, t))
+      raw = to + SIMD4<Float>(x)
+    }
+    return raw.replacing(with: to, where: from .== to)
+  }
+
+  /// Скорость в момент t: центральная разность с шагом derivativeStep (в t = 0 — односторонняя).
+  func velocity(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
+    let t0 = max(0, t - Animation.derivativeStep), t1 = t + Animation.derivativeStep
+    let d = (value(from: from, to: to, velocity: v0, at: t1) - value(from: from, to: to, velocity: v0, at: t0)) / Float(t1 - t0)
+    return d.replacing(with: SIMD4<Float>.zero, where: from .== to)
+  }
+
+  /// Закончилась ли: кривая — по длительности; пружина — когда и отклонение, и скорость ниже порогов (но не позже
+  /// maxSpringDuration).
+  func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> Bool {
+    switch kind {
+    case .curve(_, _, _, _, let d):
+      return t >= d
+    case .spring:
+      if t >= Animation.maxSpringDuration { return true }
+      let x = (value(from: from, to: to, velocity: v0, at: t) - to).replacing(with: SIMD4<Float>.zero, where: from .== to)
+      let v = velocity(from: from, to: to, velocity: v0, at: t)
+      let e = Float(Animation.settleEpsilon), ev = Float(Animation.velocityEpsilon)
+      return (x * x).max() < e * e && (v * v).max() < ev * ev
+    }
+  }
+
+  /// Отклонение от цели x(t) осциллятора x'' + 2ζω0 x' + ω0² x = 0, x(0) = x0, x'(0) = v0, ω0 = 2π / response.
+  static func springDisplacement(x0: SIMD4<Double>, v0: SIMD4<Double>, response: Double, zeta: Double, t: Double) -> SIMD4<Double> {
+    let w0 = 2 * Double.pi / response
+    if zeta < 1 {
+      let wd = w0 * (1 - zeta * zeta).squareRoot()
+      return exp(-zeta * w0 * t) * (x0 * cos(wd * t) + (v0 + zeta * w0 * x0) / wd * sin(wd * t))
+    }
+    if zeta == 1 {
+      return exp(-w0 * t) * (x0 + (v0 + w0 * x0) * t)
+    }
+    let s = (zeta * zeta - 1).squareRoot()
+    let r1 = -w0 * (zeta - s), r2 = -w0 * (zeta + s)
+    let c2 = (v0 - r1 * x0) / (r2 - r1)
+    return (x0 - c2) * exp(r1 * t) + c2 * exp(r2 * t)
+  }
+
+  /// y(x) кубической Безье с концами (0,0) и (1,1): параметр s из x(s) = x — Ньютоном (8 шагов), если он не сошёлся
+  /// до 1e-6 — бисекцией.
+  static func bezier(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, at x: Double) -> Double {
+    if x <= 0 { return 0 }
+    if x >= 1 { return 1 }
+    func bx(_ s: Double) -> Double { 3 * (1 - s) * (1 - s) * s * x1 + 3 * (1 - s) * s * s * x2 + s * s * s }
+    func by(_ s: Double) -> Double { 3 * (1 - s) * (1 - s) * s * y1 + 3 * (1 - s) * s * s * y2 + s * s * s }
+    func dx(_ s: Double) -> Double { 3 * (1 - s) * (1 - s) * x1 + 6 * (1 - s) * s * (x2 - x1) + 3 * s * s * (1 - x2) }
+    var s = x
+    for _ in 0..<8 {
+      let d = dx(s)
+      if abs(d) < 1e-6 { break }
+      let next = s - (bx(s) - x) / d
+      if next < 0 || next > 1 { break }
+      s = next
+    }
+    if abs(bx(s) - x) > 1e-6 {
+      var lo = 0.0, hi = 1.0
+      for _ in 0..<40 {
+        s = (lo + hi) / 2
+        if bx(s) < x { lo = s } else { hi = s }
+      }
+    }
+    return by(s)
+  }
+}
+
+/// Что анимируется (спек §9, решение 2): поля PaintProps, LayoutProps и смещение ноды. Значение — SIMD4<Float>,
+/// неиспользуемые компоненты — 0.
+@frozen public enum AnimatableProperty: UInt8, CaseIterable, Hashable, Sendable {
+  case fill, fill2, borderColor, shadowColor, radii, shadowOffset, borderWidth, shadowBlur, opacity
+  case minSize, maxSize, padding, spacing, alignment, flexGrow
+  case offset
+
+  /// Число случаев — для индексных циклов: синтезированный allCases — вычисляемое свойство, аллоцирует массив.
+  public static let count: UInt8 = 16
+  public static let paintCases: [AnimatableProperty] = [.fill, .fill2, .borderColor, .shadowColor, .radii, .shadowOffset,
+                                                        .borderWidth, .shadowBlur, .opacity]
+  public static let layoutCases: [AnimatableProperty] = [.minSize, .maxSize, .padding, .spacing, .alignment, .flexGrow]
+
+  public var isLayout: Bool {
+    switch self {
+    case .minSize, .maxSize, .padding, .spacing, .alignment, .flexGrow: true
+    default: false
+    }
+  }
+
+  public func get(_ p: PaintProps) -> SIMD4<Float> {
+    switch self {
+    case .fill: p.fill.simd
+    case .fill2: p.fill2.simd
+    case .borderColor: p.borderColor.simd
+    case .shadowColor: p.shadowColor.simd
+    case .radii: p.radii
+    case .shadowOffset: SIMD4(p.shadowOffset.x, p.shadowOffset.y, 0, 0)
+    case .borderWidth: SIMD4(p.borderWidth, 0, 0, 0)
+    case .shadowBlur: SIMD4(p.shadowBlur, 0, 0, 0)
+    case .opacity: SIMD4(p.opacity, 0, 0, 0)
+    default: preconditionFailure("\(self) — не свойство PaintProps")
+    }
+  }
+
+  public func set(_ p: inout PaintProps, _ v: SIMD4<Float>) {
+    switch self {
+    case .fill: p.fill = RGBA(r: v.x, g: v.y, b: v.z, a: v.w)
+    case .fill2: p.fill2 = RGBA(r: v.x, g: v.y, b: v.z, a: v.w)
+    case .borderColor: p.borderColor = RGBA(r: v.x, g: v.y, b: v.z, a: v.w)
+    case .shadowColor: p.shadowColor = RGBA(r: v.x, g: v.y, b: v.z, a: v.w)
+    case .radii: p.radii = v
+    case .shadowOffset: p.shadowOffset = SIMD2(v.x, v.y)
+    case .borderWidth: p.borderWidth = v.x
+    case .shadowBlur: p.shadowBlur = v.x
+    case .opacity: p.opacity = v.x
+    default: preconditionFailure("\(self) — не свойство PaintProps")
+    }
+  }
+
+  public func get(_ l: LayoutProps) -> SIMD4<Float> {
+    switch self {
+    case .minSize: SIMD4(l.minSize.x, l.minSize.y, 0, 0)
+    case .maxSize: SIMD4(l.maxSize.x, l.maxSize.y, 0, 0)
+    case .padding: SIMD4(l.padding.top, l.padding.leading, l.padding.bottom, l.padding.trailing)
+    case .spacing: SIMD4(l.spacing, 0, 0, 0)
+    case .alignment: SIMD4(l.alignment.x, l.alignment.y, 0, 0)
+    case .flexGrow: SIMD4(l.flexGrow, 0, 0, 0)
+    default: preconditionFailure("\(self) — не свойство LayoutProps")
+    }
+  }
+
+  public func set(_ l: inout LayoutProps, _ v: SIMD4<Float>) {
+    switch self {
+    case .minSize: l.minSize = SIMD2(v.x, v.y)
+    case .maxSize: l.maxSize = SIMD2(v.x, v.y)
+    case .padding: l.padding = Insets(top: v.x, leading: v.y, bottom: v.z, trailing: v.w)
+    case .spacing: l.spacing = v.x
+    case .alignment: l.alignment = SIMD2(v.x, v.y)
+    case .flexGrow: l.flexGrow = v.x
+    default: preconditionFailure("\(self) — не свойство LayoutProps")
+    }
+  }
+}
