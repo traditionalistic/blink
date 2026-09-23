@@ -183,7 +183,11 @@ extension RenderTree {
     let before = extent * (sp.direction < 0 ? ScrollTuning.ahead : sp.direction > 0 ? ScrollTuning.behind : 1)
     let after = extent * (sp.direction > 0 ? ScrollTuning.ahead : sp.direction < 0 ? ScrollTuning.behind : 1)
     let lo = l.heights.index(at: o - before)
-    let hi = min(n, l.heights.index(at: o + extent + after) + 1)
+    var hi = min(n, l.heights.index(at: o + extent + after) + 1)
+    // ponytail: строки высотой < 1pt всё ещё дают широкое окно (несколько строк на пункт диапазона) — здесь
+    // только потолок «не больше одной строки на пункт», не честная минимальная высота при windowing.
+    // Апгрейд — минимальная высота строки, учитываемая в index(at:)/windowing.
+    hi = min(hi, lo + Int((extent + before + after).rounded(.up)) + 1)
     return lo..<hi
   }
 }

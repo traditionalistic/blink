@@ -40,17 +40,19 @@ private func settle(_ store: ImageStore, _ ids: [ImageID]) async {
   store.beginFrame()                                                       // кадр 1: просим все четыре
   for id in ids { #expect(store.resolve(id, maxPixel: 16) == nil) }
   await settle(store, ids)
-  #expect(ids.allSatisfy { store.status($0) == .ready } && store.bytes == 4 * 1024 && table.freeSlots == 60)
+  #expect(ids.allSatisfy { store.status($0) == .ready } && store.bytes == 4 * 1024
+          && table.freeSlots == TextureTable.capacity - 4)
   store.beginFrame()                                                       // кадр 2: все нужны были на кадре 1 — никого
   #expect(store.bytes == 4 * 1024)
   for id in ids.dropFirst() { _ = store.resolve(id, maxPixel: 16) }        // первая больше не нужна
   store.beginFrame()                                                       // кадр 3: вытесняется первая
   #expect(store.status(ids[0]) == .absent && store.bytes == 3 * 1024)
-  #expect(table.freeSlots == 60 && table.availableSlots == 61)             // слот отставлен, но ещё не свободен
+  // слот отставлен, но ещё не свободен
+  #expect(table.freeSlots == TextureTable.capacity - 4 && table.availableSlots == TextureTable.capacity - 3)
   for _ in 0..<3 { store.beginFrame() }                                    // кадры 4…6
-  #expect(table.freeSlots == 60)
+  #expect(table.freeSlots == TextureTable.capacity - 4)
   store.beginFrame()                                                       // кадр 7 = 3 + reuseDelay
-  #expect(table.freeSlots == 61)
+  #expect(table.freeSlots == TextureTable.capacity - 3)
   #expect(store.resolve(ids[0], maxPixel: 16) == nil && store.status(ids[0]) == .loading)
 }
 
@@ -65,7 +67,32 @@ private func settle(_ store: ImageStore, _ ids: [ImageID]) async {
   _ = store.resolve(id, maxPixel: 8)
   for _ in 0..<40 { store.beginFrame() }
   await settle(store, [id])
-  #expect(store.status(id) == .absent && table.freeSlots == 64 && store.bytes == 0)
+  #expect(store.status(id) == .absent && table.freeSlots == TextureTable.capacity && store.bytes == 0)
+}
+
+/// Пункт 8 фикс-волны: все слоты заняты, но один только отставлен (вернётся через reuseDelay) — декод без
+/// свободного слота всё-таки считается изменением, иначе на статичном экране пересборка ни разу не перезапросит
+/// картинку и та не дождётся освободившегося слота (drain() больше не увидит этот decode — inbox уже пуст).
+@Test func drainCountsNoSlotDropAsChangedWhenSlotIsOnlyRetired() async throws {
+  let ctx = try MetalContext.make()
+  let table = TextureTable(device: ctx.device)
+  let store = ImageStore(device: ctx.device, textures: table)
+  let dummy = PixelHarness.makeTexture(ctx.device, width: 1, height: 1, bgra: [0, 0, 0, 255])
+  var last: UInt32 = 0
+  for _ in 0..<TextureTable.capacity { last = table.register(dummy) }   // слотов больше нет
+  table.retire(last, frame: 1)                                          // один отставлен — вернётся не раньше reuseDelay
+  #expect(table.freeSlots == 0 && table.availableSlots == 1)
+
+  let id = ImageRegistry.shared.id(for: .data(png(8, 0.5)))
+  store.beginFrame()
+  #expect(store.resolve(id, maxPixel: 8) == nil)
+  var sawChanged = false
+  for _ in 0..<400 {
+    if store.drain() { sawChanged = true; break }
+    if store.status(id) != .loading { break }
+    try? await Task.sleep(for: .milliseconds(5))
+  }
+  #expect(sawChanged && store.status(id) == .absent)   // сброшен (слота под текстуру нет), но в счёт — есть на что рассчитывать
 }
 
 @Test func retiredSlotComesBackAfterReuseDelay() throws {

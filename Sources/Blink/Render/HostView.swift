@@ -83,7 +83,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scene?.observeScrolls(nil)
     scene = nil
     dragTarget = 0
-    for (_, v) in scrollViews { v.removeFromSuperview() }
+    // delegate = nil первым (пункт 5 фикс-волны): без этого декелерирующий убранный UIScrollView ещё дописывает
+    // офсет через scrollViewDidScroll в (возможно уже чужую) ScrollOffsets — id скроллов не переиспользуются
+    // в дереве, но стартуют заново с каждой сцены, так что id из старой сцены могут столкнуться с id новой.
+    for (_, v) in scrollViews { v.delegate = nil; v.removeFromSuperview() }
     scrollViews.removeAll()
   }
 
@@ -119,6 +122,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       alive.insert(info.id)
     }
     for (id, v) in scrollViews where !alive.contains(id) {
+      v.delegate = nil   // пункт 5 фикс-волны: без этого decelerating view дописывает офсет уже после ухода из зеркала
       v.removeFromSuperview()
       scrollViews[id] = nil
     }

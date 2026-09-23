@@ -116,6 +116,19 @@ import Testing
   #expect(t.listRange(l) == 980..<1000)
 }
 
+/// Пункт 6 фикс-волны: строки нулевой высоты не дают окну доехать до конца списка — потолок «не больше одной
+/// строки на пункт диапазона» (extent + before + after). 1000 строк по 0pt, экран 100pt, в покое: before = after
+/// = extent = 100 → потолок 100+100+100+1 = 301 строка, а не все 1000.
+@Test func listRangeCapsWindowForZeroHeightRows() {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack)
+  let s = t.makeScroll(.vertical)
+  let l = t.makeList(count: 1000, estimate: 0)
+  t.appendChild(s, to: root); t.appendChild(l, to: s)
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  #expect(t.listRange(l) == 0..<301)
+}
+
 @Test func removingScrollFreesItsListPayload() {
   var t = RenderTree()
   let root = t.makeNode(.zstack)

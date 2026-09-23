@@ -15,7 +15,7 @@ struct QuadInstance {
   float4 tint; uint slot; float depth; float2 pad;
 };
 
-struct TextureTable { array<texture2d<float>, 64> tex; };
+struct TextureTable { array<texture2d<float>, 256> tex; };   // ponytail: 256 слотов; поднять или сделать страницы, когда упрёмся (см. Swift TextureTable.capacity — обязаны совпадать)
 
 constant bool kOpaque [[function_constant(0)]];
 

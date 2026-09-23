@@ -83,9 +83,13 @@ private func host(_ content: @escaping @UIActor @Sendable (Scene) -> Void) async
   loop.stop()
   let loop2 = try view.attach(scene: scene)
   defer { loop2.stop() }
-  #expect(sv.superview == nil && view.scrollViews[id]?.contentOffset == CGPoint(x: 0, y: 300))
+  // Пункт 5 фикс-волны: detachScene гасит delegate убранного UIScrollView — decelerating view не должен
+  // дописывать офсет в чужую (следующую) сцену задним числом.
+  #expect(sv.superview == nil && sv.delegate == nil && view.scrollViews[id]?.contentOffset == CGPoint(x: 0, y: 300))
+  let sv2 = try #require(view.scrollViews[id])
   await Task { @UIActor in scene.setContent(Rectangle(fill: .white)); scene.commit() }.value
   view.syncScrollViews()
+  #expect(sv2.delegate == nil)   // тот же путь — на этот раз через syncScrollViews, а не detachScene
   #expect(view.scrollViews.isEmpty && scene.scrollOffsets.offset(id) == nil)
 }
 
