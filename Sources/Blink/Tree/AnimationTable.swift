@@ -15,7 +15,7 @@ public struct AnimationTable: Sendable {
   /// (нода, свойство) → индекс в entries. Удаление — перенос последней записи на место удалённой.
   private var index: [UInt32: Int32] = [:]
 
-  public init() {}
+  init() {}
 
   public var count: Int { entries.count }
   public var isEmpty: Bool { entries.isEmpty }
@@ -32,10 +32,12 @@ public struct AnimationTable: Sendable {
     return entries[Int(i)].to
   }
 
-  /// Осталась ли у ноды хоть одна анимация (до 16 поисков, ранний выход на первом совпадении). Зовёт
+  /// Осталась ли у ноды хоть одна анимация (до 16 поисков, ранний выход на первом совпадении). Её вызывающий —
   /// refreshAnimatingFlag: в конце каждого медленного сеттера (setLayout/setPaint/setOffset — там, где нода уже
   /// анимируется или анимация стартует/отменяется) и при каждой снятой на tick'е записи — решить, снимать ли
   /// NodeFlags.animating.
+  // ponytail: у ноды без записей — все 16 поисков в словаре, смещение проверяется последним. Массовое оседание
+  // 4000 записей стоит ≈ 0.8 мс. Апгрейд-путь — битовая маска свойств на ноду вместо поисков.
   func hasAny(_ node: Int32) -> Bool {
     var r: UInt8 = 0
     while r < AnimatableProperty.count {
@@ -96,14 +98,18 @@ extension RenderTree {
   /// Tick (спек §9, решение 5): presentation всех идущих анимаций на момент time → в массивы дерева. Paint и смещение —
   /// paintGeneration, layout-свойства — markNeedsLayout. Закончившиеся пишут ровно цель и уходят из таблицы.
   /// Функция (таблица, время): другого состояния не читает. Без аллокаций.
+  // ponytail: перелёт (Back, Elastic, недодемпфированная пружина) не зажимается: layout зажимает размеры в диапазон
+  // родителя, радиус < 0 рисует прямые углы, opacity ≤ 0 отсекается, цвета зажимает render target. Единственный
+  // артефакт — тень «щёлкает», когда blur переходит через 0. Зажимать здесь, если появится свойство без такой защиты.
   public mutating func tickAnimations(at time: Double) {
     var i = 0
     var paintChanged = false
     while i < animations.entries.count {
       let e = animations.entries[i]
       let t = time - e.start
-      let done = e.animation.isSettled(from: e.from, to: e.to, velocity: e.velocity, at: t)
-      write(e.node, e.property, done ? e.to : e.animation.value(from: e.from, to: e.to, velocity: e.velocity, at: t))
+      let v = e.animation.value(from: e.from, to: e.to, velocity: e.velocity, at: t)   // один раз: его же берёт проверка
+      let done = e.animation.isSettled(from: e.from, to: e.to, velocity: e.velocity, at: t, value: v)
+      write(e.node, e.property, done ? e.to : v)
       if e.property.isLayout { markNeedsLayout(e.node) } else { paintChanged = true }
       if done {
         animations.removeEntry(at: i)

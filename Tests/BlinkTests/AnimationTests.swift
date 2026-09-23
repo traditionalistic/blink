@@ -74,6 +74,17 @@ private func v(_ x: Float) -> SIMD4<Float> { SIMD4(x, 0, 0, 0) }
   #expect(Animation.spring().isSettled(from: from, to: to, velocity: .zero, at: 5))
 }
 
+/// Импульс на равных компонентах (D3): перенаправление ровно в текущий presentation даёт from == to, но скорость
+/// прежней анимации остаётся — пружина отходит от цели и возвращается, а не замирает на месте.
+@Test func springKeepsMomentumWhenFromEqualsTo() {
+  let s = Animation.spring()
+  #expect(s.value(from: v(0), to: v(0), velocity: v(5), at: 0.05).x > 0.1)
+  #expect(s.velocity(from: v(0), to: v(0), velocity: v(5), at: 0).x > 1)
+  #expect(!s.isSettled(from: v(0), to: v(0), velocity: v(5), at: 0.05))
+  #expect(s.isSettled(from: v(0), to: v(0), velocity: v(5), at: 3))
+  #expect(abs(s.value(from: v(0), to: v(0), velocity: v(5), at: 3).x) < 1e-3)
+}
+
 /// Без зажима t < 0 в velocity() t0 и t1 совпадали бы при t == -derivativeStep (оба 0) — деление 0/0 давало NaN.
 @Test func velocityAtNegativeTimeIsFinite() {
   let s = Animation.spring(response: 0.5, dampingFraction: 0.8)

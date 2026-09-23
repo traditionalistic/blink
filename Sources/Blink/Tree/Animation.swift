@@ -47,7 +47,9 @@ public struct Animation: Equatable, Sendable {
   static let derivativeStep = 1e-3
 
   /// Значение через t секунд после старта: from → to, v0 — начальная скорость (единиц/с; её учитывает только пружина).
-  /// Компоненты, равные у from и to, возвращаются как есть — две ∞ не дают NaN (решение 2).
+  /// Компоненты, равные у from и to и без начальной скорости, возвращаются как есть — две ∞ не дают NaN (решение 2).
+  /// С ненулевой v0 равная компонента едет (перенаправление ровно в текущий presentation сохраняет импульс). NaN это
+  /// не даёт: у ∞-компоненты v0 всегда 0 — start не анимирует меняющиеся не-конечные, а velocity обнуляет замершие.
   func value(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
     let raw: SIMD4<Float>
     switch kind {
@@ -62,7 +64,12 @@ public struct Animation: Equatable, Sendable {
                                            response: response, zeta: zeta, t: max(0, t))
       raw = to + SIMD4<Float>(x)
     }
-    return raw.replacing(with: to, where: from .== to)
+    return raw.replacing(with: to, where: Animation.frozen(from, to, v0))
+  }
+
+  /// Компоненты, которые стоят на месте: from == to и нет начальной скорости.
+  static func frozen(_ from: SIMD4<Float>, _ to: SIMD4<Float>, _ v0: SIMD4<Float>) -> SIMDMask<SIMD4<Int32>> {
+    (from .== to) .& (v0 .== SIMD4<Float>.zero)
   }
 
   /// Скорость в момент t: центральная разность с шагом derivativeStep (в t = 0 — односторонняя). t < 0 зажимается в 0:
@@ -71,18 +78,23 @@ public struct Animation: Equatable, Sendable {
     let t = max(0, t)
     let t0 = max(0, t - Animation.derivativeStep), t1 = t + Animation.derivativeStep
     let d = (value(from: from, to: to, velocity: v0, at: t1) - value(from: from, to: to, velocity: v0, at: t0)) / Float(t1 - t0)
-    return d.replacing(with: SIMD4<Float>.zero, where: from .== to)
+    return d.replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
   }
 
   /// Закончилась ли: кривая — по длительности; пружина — когда и отклонение, и скорость ниже порогов (но не позже
   /// maxSpringDuration).
   func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> Bool {
+    isSettled(from: from, to: to, velocity: v0, at: t, value: value(from: from, to: to, velocity: v0, at: t))
+  }
+
+  /// То же с уже посчитанным `value(from:to:velocity:at: t)`: tick считает значение записи один раз на кадр.
+  func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double, value: SIMD4<Float>) -> Bool {
     switch kind {
     case .curve(_, _, _, _, let d), .easing(_, let d):
       return t >= d
     case .spring:
       if t >= Animation.maxSpringDuration { return true }
-      let x = (value(from: from, to: to, velocity: v0, at: t) - to).replacing(with: SIMD4<Float>.zero, where: from .== to)
+      let x = (value - to).replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
       let v = velocity(from: from, to: to, velocity: v0, at: t)
       let e = Float(Animation.settleEpsilon), ev = Float(Animation.velocityEpsilon)
       return (x * x).max() < e * e && (v * v).max() < ev * ev
@@ -90,6 +102,9 @@ public struct Animation: Equatable, Sendable {
   }
 
   /// Отклонение от цели x(t) осциллятора x'' + 2ζω0 x' + ω0² x = 0, x(0) = x0, x'(0) = v0, ω0 = 2π / response.
+  // ponytail: при ζ → 1, но не ровно 1, делитель стремится к 0 (wd у недодемпфированной ветки, r2 − r1 у
+  // передемпфированной). В Double это численно безвредно: худшее ≈ 4e-4 при |x0| ≤ 1000 для ζ = 1 ± 1e-16…1e-6.
+  // Если проявится — брать критическую ветку при |ζ − 1| < ε.
   static func springDisplacement(x0: SIMD4<Double>, v0: SIMD4<Double>, response: Double, zeta: Double, t: Double) -> SIMD4<Double> {
     let w0 = 2 * Double.pi / response
     if zeta < 1 {
@@ -152,7 +167,7 @@ public struct Animation: Equatable, Sendable {
     }
   }
 
-  public func get(_ p: PaintProps) -> SIMD4<Float> {
+  func get(_ p: PaintProps) -> SIMD4<Float> {
     switch self {
     case .fill: p.fill.simd
     case .fill2: p.fill2.simd
@@ -167,7 +182,7 @@ public struct Animation: Equatable, Sendable {
     }
   }
 
-  public func set(_ p: inout PaintProps, _ v: SIMD4<Float>) {
+  func set(_ p: inout PaintProps, _ v: SIMD4<Float>) {
     switch self {
     case .fill: p.fill = RGBA(r: v.x, g: v.y, b: v.z, a: v.w)
     case .fill2: p.fill2 = RGBA(r: v.x, g: v.y, b: v.z, a: v.w)
@@ -182,7 +197,7 @@ public struct Animation: Equatable, Sendable {
     }
   }
 
-  public func get(_ l: LayoutProps) -> SIMD4<Float> {
+  func get(_ l: LayoutProps) -> SIMD4<Float> {
     switch self {
     case .minSize: SIMD4(l.minSize.x, l.minSize.y, 0, 0)
     case .maxSize: SIMD4(l.maxSize.x, l.maxSize.y, 0, 0)
@@ -194,7 +209,7 @@ public struct Animation: Equatable, Sendable {
     }
   }
 
-  public func set(_ l: inout LayoutProps, _ v: SIMD4<Float>) {
+  func set(_ l: inout LayoutProps, _ v: SIMD4<Float>) {
     switch self {
     case .minSize: l.minSize = SIMD2(v.x, v.y)
     case .maxSize: l.maxSize = SIMD2(v.x, v.y)
@@ -231,16 +246,16 @@ public enum Easing: UInt8, CaseIterable, Sendable {
     case .easeInOutSine: return -(cos(.pi * x) - 1) / 2
     case .easeInQuad: return x * x
     case .easeOutQuad: return 1 - (1 - x) * (1 - x)
-    case .easeInOutQuad: return x < 0.5 ? 2 * x * x : 1 - pow(-2 * x + 2, 2) / 2
+    case .easeInOutQuad: let y = 2 - 2 * x; return x < 0.5 ? 2 * x * x : 1 - y * y / 2
     case .easeInCubic: return x * x * x
-    case .easeOutCubic: return 1 - pow(1 - x, 3)
-    case .easeInOutCubic: return x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2
-    case .easeInQuart: return pow(x, 4)
-    case .easeOutQuart: return 1 - pow(1 - x, 4)
-    case .easeInOutQuart: return x < 0.5 ? 8 * pow(x, 4) : 1 - pow(-2 * x + 2, 4) / 2
-    case .easeInQuint: return pow(x, 5)
-    case .easeOutQuint: return 1 - pow(1 - x, 5)
-    case .easeInOutQuint: return x < 0.5 ? 16 * pow(x, 5) : 1 - pow(-2 * x + 2, 5) / 2
+    case .easeOutCubic: let y = 1 - x; return 1 - y * y * y
+    case .easeInOutCubic: let y = 2 - 2 * x; return x < 0.5 ? 4 * x * x * x : 1 - y * y * y / 2
+    case .easeInQuart: return x * x * x * x
+    case .easeOutQuart: let y = 1 - x; return 1 - y * y * y * y
+    case .easeInOutQuart: let y = 2 - 2 * x; return x < 0.5 ? 8 * x * x * x * x : 1 - y * y * y * y / 2
+    case .easeInQuint: return x * x * x * x * x
+    case .easeOutQuint: let y = 1 - x; return 1 - y * y * y * y * y
+    case .easeInOutQuint: let y = 2 - 2 * x; return x < 0.5 ? 16 * x * x * x * x * x : 1 - y * y * y * y * y / 2
     case .easeInExpo: return x == 0 ? 0 : pow(2, 10 * x - 10)
     case .easeOutExpo: return x == 1 ? 1 : 1 - pow(2, -10 * x)
     case .easeInOutExpo:
@@ -249,13 +264,15 @@ public enum Easing: UInt8, CaseIterable, Sendable {
     case .easeInCirc: return 1 - (1 - x * x).squareRoot()
     case .easeOutCirc: return (1 - (x - 1) * (x - 1)).squareRoot()
     case .easeInOutCirc:
-      return x < 0.5 ? (1 - (1 - 4 * x * x).squareRoot()) / 2 : ((1 - pow(-2 * x + 2, 2)).squareRoot() + 1) / 2
+      let y = 2 - 2 * x
+      return x < 0.5 ? (1 - (1 - 4 * x * x).squareRoot()) / 2 : ((1 - y * y).squareRoot() + 1) / 2
     case .easeInBack: return c3 * x * x * x - c1 * x * x
-    case .easeOutBack: return 1 + c3 * pow(x - 1, 3) + c1 * pow(x - 1, 2)
+    case .easeOutBack: let y = x - 1; return 1 + c3 * y * y * y + c1 * y * y
     case .easeInOutBack:
+      let y = 2 * x, z = 2 * x - 2
       return x < 0.5
-        ? pow(2 * x, 2) * ((c2 + 1) * 2 * x - c2) / 2
-        : (pow(2 * x - 2, 2) * ((c2 + 1) * (x * 2 - 2) + c2) + 2) / 2
+        ? y * y * ((c2 + 1) * y - c2) / 2
+        : (z * z * ((c2 + 1) * z + c2) + 2) / 2
     case .easeInElastic:
       if x == 0 || x == 1 { return x }
       return -pow(2, 10 * x - 10) * sin((x * 10 - 10.75) * c4)
