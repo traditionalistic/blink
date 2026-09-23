@@ -33,7 +33,7 @@
 6. **Время и кадры.** Часы — `CACurrentMediaTime` (та же шкала, что у `CAMetalDisplayLink`); `Scene.clock` подменяется в тестах. Пока анимации идут, `Scene` ставит `SnapshotSource.setAnimating(true)`, и render thread на каждом `nextFrame` зовёт хук `onFrame` со временем показа следующего кадра (`targetPresentationTimestamp` + оценка периода); `Scene.vsync` коалесцирует запросы (как `scrollDidChange`) и делает commit под это время. Кадр от commit'а UIActor показывается следующим vsync'ом — анимация считается на момент его показа.
 7. **Транзакции.** `withAnimation(_:_:)` ставит `Transaction.animation` на время body. `Scene.invalidate` запоминает анимацию за элементом; `Reconciler.rebuildDirty` пересобирает элемент под его анимацией; `setContent` внутри `withAnimation` анимирует весь проход. Анимируются только изменения нод, существовавших до прохода: новые ноды появляются сразу. ponytail: переходы вставки/удаления, неявный `.animation(_:value:)`, анимация размера шрифта (и вместе с ней вытеснение `FontTable`) — позже.
 8. **Drag-события коалесцируются** (долг подпроекта 5): последний недоставленный `dragChanged` лежит в слоте под `Mutex`; следующий заменяет его, не заводя Task; любое другое событие сперва доставляет ждущий `dragChanged`.
-9. **Демо**: шестая сцена «anim» — 192 плитки меняют цвет, радиус, размер и подъём каждые 1.2 с под easeInOut, тап переключает плитку пружиной, карточку можно тянуть, отпущенная возвращается пружиной; оверлей показывает стадию `animate`.
+9. **Демо**: шестая сцена «anim» — 192 плитки меняют цвет, радиус, размер и подъём каждые 1.2 с под очередной кривой easings.net (Task 9, добавлен по просьбе пользователя), тап переключает плитку пружиной, карточку можно тянуть, отпущенная возвращается пружиной; оверлей показывает стадию `animate`.
 
 ## Отложено (не в этом плане)
 
@@ -43,7 +43,7 @@
 
 ```
 Sources/Blink/
-  Tree/Animation.swift             Animation (кривые, пружина, value/velocity/isSettled), AnimatableProperty (get/set)
+  Tree/Animation.swift             Animation (кривые, пружина, value/velocity/isSettled), AnimatableProperty (get/set), Easing (30 кривых easings.net, Task 9)
   Tree/AnimationTable.swift        AnimationTable; RenderTree: isAnimating, tickAnimations(at:), model*, present/write
   Tree/RenderTree.swift            (modify) NodeFlags.animating, offsets, animations, анимируемые setPaint/setLayout, setOffset, free
   Tree/FrameSnapshot.swift         (modify) смещение ноды в SnapshotBuilder.visit
@@ -59,7 +59,7 @@ Sources/Blink/
   View/Gestures.swift              (modify) setPaint через Reconciler
 Tests/BlinkTests/
   AnimationTests.swift, AnimationTableTests.swift, SnapshotOffsetTests.swift, SceneAnimationTests.swift,
-  AnimationViewTests.swift, DragCoalescingTests.swift, AnimationReplayTests.swift
+  AnimationViewTests.swift, DragCoalescingTests.swift, AnimationReplayTests.swift, EasingTests.swift
 Tests/BlinkBenchmarks/
   AnimationBenchmark.swift
 Demo/Sources/
@@ -1780,7 +1780,7 @@ git commit -m "test: бенчмарк 2k анимаций (0 malloc на кад�
 - Modify: `Demo/Sources/AppDelegate.swift` (шестая сцена, строка оверлея `animate`)
 
 **Interfaces:**
-- Consumes: `withAnimation`, `Animation.easeInOut/spring`, `.offset(x:y:)`, `onTapGesture`, `onDrag`, `@State`, `FrameStats.Stage.animate`, `BlinkHostView.attach(scene:)`.
+- Consumes: `withAnimation`, `Animation.easing(_:duration:)`, `Easing` (Task 9), `Animation.spring`, `.offset(x:y:)`, `onTapGesture`, `onDrag`, `@State`, `FrameStats.Stage.animate`, `BlinkHostView.attach(scene:)`.
 - Produces: сцена `anim` (аргумент запуска `-BlinkScene anim`).
 
 - [ ] **Step 1: Write the demo scene**
@@ -1788,6 +1788,7 @@ git commit -m "test: бенчмарк 2k анимаций (0 malloc на кад�
 `Demo/Sources/AnimDemo.swift`:
 
 ```swift
+import Synchronization
 import Blink
 
 /// Плитка: цвет, радиус, размер и подъём зависят от on — всё анимируемое. Внешняя рамка ячейки фиксирована,
@@ -1801,7 +1802,7 @@ struct AnimTile: View, Equatable {
   }
 }
 
-/// Шапка меняет высоту и радиус, 192 плитки — всё по фазе (easeInOut из AnimDemo); тап переключает плитку пружиной;
+/// Шапка меняет высоту и радиус, 192 плитки — всё по фазе (кривая easings.net из AnimDemo); тап переключает плитку пружиной;
 /// карточку тянут пальцем, отпущенная возвращается пружиной. offset снаружи onDrag: цель жеста едет вместе с карточкой.
 struct AnimScreen: View {
   var phase: Bool
@@ -1835,15 +1836,20 @@ struct AnimScreen: View {
   }
 }
 
-/// Каждые 1.2 с — setContent с другой фазой под easeInOut 0.8 с. Кадры между тиками — vsync'и сцены (решение 6).
+/// Каждые 1.2 с — setContent с другой фазой под очередную из 30 кривых easings.net (0.8 с); кадры между тиками —
+/// vsync'и сцены (решение 6). Имя кривой оверлей читает с main — индекс в Atomic.
 @UIActor final class AnimDemo {
   nonisolated let scene: Scene
+  nonisolated let easingIndex = Atomic<UInt8>(0)
   private var task: Task<Void, Never>?
   private var phase = false
 
   nonisolated init(viewport: SIMD2<Float>) {
     scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.08, g: 0.08, b: 0.1))
   }
+
+  /// Кривая текущей фазы (для оверлея).
+  nonisolated var easing: Easing { Easing(rawValue: easingIndex.load(ordering: .relaxed))! }
 
   func start() {
     guard task == nil else { return }
@@ -1854,7 +1860,9 @@ struct AnimScreen: View {
         // weak: без stop() цикл иначе держал бы себя вечно (задача владеет self, self — задачей).
         guard let self, !Task.isCancelled else { return }
         phase.toggle()
-        withAnimation(.easeInOut(duration: 0.8)) { scene.setContent(AnimScreen(phase: phase)) }
+        let next = (easingIndex.load(ordering: .relaxed) + 1) % UInt8(Easing.allCases.count)
+        easingIndex.store(next, ordering: .relaxed)
+        withAnimation(.easing(easing, duration: 0.8)) { scene.setContent(AnimScreen(phase: phase)) }
       }
     }
   }
@@ -1878,7 +1886,7 @@ struct AnimScreen: View {
 ```swift
     case .anim:
       let u = anim.scene.stats
-      label.text = String(format: " anim 192  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+      label.text = String(format: " anim \(anim.easing)  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
                           ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
@@ -1895,11 +1903,230 @@ Expected: BUILD SUCCEEDED.
 
 ```bash
 git add Demo/Sources/AnimDemo.swift Demo/Sources/AppDelegate.swift
-git commit -m "feat(demo): сцена anim — фаза под easeInOut, тап-пружина, drag с возвратом, стадия animate в оверлее" -m "Co-Authored-By: <модель исполнителя> <noreply@anthropic.com>"
+git commit -m "feat(demo): сцена anim — фаза под кривыми easings.net по кругу, тап-пружина, drag с возвратом, стадия animate в оверлее" -m "Co-Authored-By: <модель исполнителя> <noreply@anthropic.com>"
+```
+
+### Task 9: Кривые easings.net (запрос пользователя во время исполнения)
+
+Исполняется сразу после Task 3 (не зависит от Tasks 4–8; Task 8 использует `Easing`).
+
+**Files:**
+- Modify: `Sources/Blink/Tree/Animation.swift` (`enum Easing`, `Animation.Kind.easing`, `Animation.easing(_:duration:)`, ветки в `value`/`isSettled`)
+- Test: `Tests/BlinkTests/EasingTests.swift`
+
+**Interfaces:**
+- Consumes (Task 1): `Animation` (`Kind`, `value`, `isSettled`).
+- Produces:
+  - `public enum Easing: UInt8, CaseIterable, Sendable` — 30 случаев с именами easings.net: `easeIn/easeOut/easeInOut` × `Sine, Quad, Cubic, Quart, Quint, Expo, Circ, Back, Elastic, Bounce` (`easeInSine … easeInOutBounce`); `public func progress(_ x: Double) -> Double` (x — доля длительности в [0, 1]; 0 → 0, 1 → 1)
+  - `Animation.easing(_ e: Easing, duration: Double = 0.35) -> Animation` — использование: `withAnimation(.easing(.easeOutBack, duration: 0.5)) { … }`
+
+- [ ] **Step 1: Write the failing tests**
+
+`Tests/BlinkTests/EasingTests.swift`:
+
+```swift
+import Testing
+import Foundation   // cos
+@testable import Blink
+
+private let families: [(in: Easing, out: Easing, inOut: Easing)] = [
+  (.easeInSine, .easeOutSine, .easeInOutSine), (.easeInQuad, .easeOutQuad, .easeInOutQuad),
+  (.easeInCubic, .easeOutCubic, .easeInOutCubic), (.easeInQuart, .easeOutQuart, .easeInOutQuart),
+  (.easeInQuint, .easeOutQuint, .easeInOutQuint), (.easeInExpo, .easeOutExpo, .easeInOutExpo),
+  (.easeInCirc, .easeOutCirc, .easeInOutCirc), (.easeInBack, .easeOutBack, .easeInOutBack),
+  (.easeInElastic, .easeOutElastic, .easeInOutElastic), (.easeInBounce, .easeOutBounce, .easeInOutBounce),
+]
+
+/// Все 30 кривых: концы 0 → 0 и 1 → 1, inOut проходит середину в 0.5, out — зеркало in: out(x) = 1 − in(1 − x).
+@Test func allThirtyEasingsFromEasingsNet() {
+  #expect(Easing.allCases.count == 30 && families.count == 10)
+  for e in Easing.allCases {
+    #expect(abs(e.progress(0)) < 1e-9 && abs(e.progress(1) - 1) < 1e-9, "\(e)")
+  }
+  for f in families {
+    #expect(abs(f.inOut.progress(0.5) - 0.5) < 1e-9, "\(f.inOut)")
+    for k in 0...20 {
+      let x = Double(k) / 20
+      #expect(abs(f.out.progress(x) - (1 - f.in.progress(1 - x))) < 1e-9, "\(f.out) at \(x)")
+    }
+  }
+}
+
+/// Контрольные значения по формулам easings.net.
+@Test func easingReferenceValues() {
+  #expect(abs(Easing.easeInQuad.progress(0.5) - 0.25) < 1e-12)
+  #expect(abs(Easing.easeOutCubic.progress(0.5) - 0.875) < 1e-12)
+  #expect(abs(Easing.easeInOutQuart.progress(0.25) - 0.03125) < 1e-12)
+  #expect(abs(Easing.easeInExpo.progress(0.5) - 0.03125) < 1e-12)                   // 2^−5
+  #expect(abs(Easing.easeOutBounce.progress(1 / 2.75) - 1) < 1e-12)                  // первый удар об пол
+  #expect(abs(Easing.easeInSine.progress(1.0 / 3) - (1 - cos(Double.pi / 6))) < 1e-12)
+  #expect(abs(Easing.easeInOutCirc.progress(0.25) - (1 - (0.75).squareRoot()) / 2) < 1e-12)
+}
+
+/// За [0, 1] выходят только Back (≈ 10 %) и Elastic — как на графиках сайта.
+@Test func overshootOnlyForBackAndElastic() {
+  func range(_ e: Easing) -> (lo: Double, hi: Double) {
+    var lo = 0.0, hi = 1.0
+    for k in 0...1000 {
+      let p = e.progress(Double(k) / 1000)
+      lo = min(lo, p); hi = max(hi, p)
+    }
+    return (lo, hi)
+  }
+  #expect(range(.easeInBack).lo < -0.09 && range(.easeOutBack).hi > 1.09)
+  #expect(range(.easeInElastic).lo < -0.3 && range(.easeOutElastic).hi > 1.3)
+  let overshooting: [Easing] = [.easeInBack, .easeOutBack, .easeInOutBack, .easeInElastic, .easeOutElastic, .easeInOutElastic]
+  for e in Easing.allCases where !overshooting.contains(e) {
+    let r = range(e)
+    #expect(r.lo >= -1e-9 && r.hi <= 1 + 1e-9, "\(e)")
+  }
+}
+
+@Test func easingAnimationRunsForItsDuration() {
+  let a = Animation.easing(.easeOutCubic, duration: 2)
+  let from = SIMD4<Float>.zero, to = SIMD4<Float>(8, 0, 0, 0)
+  #expect(abs(a.value(from: from, to: to, velocity: SIMD4<Float>.zero, at: 1).x - 7) < 1e-4)   // 8 × 0.875
+  #expect(a.value(from: from, to: to, velocity: SIMD4<Float>.zero, at: 3) == to)
+  #expect(!a.isSettled(from: from, to: to, velocity: SIMD4<Float>.zero, at: 1.99))
+  #expect(a.isSettled(from: from, to: to, velocity: SIMD4<Float>.zero, at: 2))
+  #expect(a == .easing(.easeOutCubic, duration: 2) && a != .easing(.easeOutQuad, duration: 2))
+  #expect(Animation.easing(.easeOutBack).value(from: from, to: to, velocity: SIMD4<Float>.zero, at: 0.2).x > 8)   // перелёт
+}
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `TEST`
+Expected: FAIL — ошибки компиляции (`Easing`, `Animation.easing` не определены).
+
+- [ ] **Step 3: Implement**
+
+`Sources/Blink/Tree/Animation.swift`:
+
+- В `Animation.Kind` новый случай после `curve`:
+
+```swift
+    /// Кривая easings.net за duration секунд (точная формула, не приближение Безье: Elastic и Bounce им не выражаются).
+    case easing(Easing, duration: Double)
+```
+
+- Фабрика рядом с `easeInOut(duration:)`:
+
+```swift
+  /// Любая из 30 кривых easings.net: `withAnimation(.easing(.easeOutBack, duration: 0.5)) { … }`.
+  public static func easing(_ e: Easing, duration: Double = 0.35) -> Animation {
+    Animation(kind: .easing(e, duration: duration))
+  }
+```
+
+- В `value(from:to:velocity:at:)` ветка после `.curve`:
+
+```swift
+    case .easing(let e, let d):
+      let p = Float(e.progress(d > 0 ? min(1, max(0, t / d)) : 1))
+      raw = from + (to - from) * p
+```
+
+- В `isSettled` ветку кривой расширить: `case .curve(_, _, _, _, let d), .easing(_, let d): return t >= d`.
+
+- В конец файла:
+
+```swift
+/// Кривые easings.net (10 семейств × in / out / inOut) по формулам сайта. Back и Elastic выходят за [0, 1] —
+/// перелёт, как у пружины; остальные монотонны внутри [0, 1].
+public enum Easing: UInt8, CaseIterable, Sendable {
+  case easeInSine, easeOutSine, easeInOutSine
+  case easeInQuad, easeOutQuad, easeInOutQuad
+  case easeInCubic, easeOutCubic, easeInOutCubic
+  case easeInQuart, easeOutQuart, easeInOutQuart
+  case easeInQuint, easeOutQuint, easeInOutQuint
+  case easeInExpo, easeOutExpo, easeInOutExpo
+  case easeInCirc, easeOutCirc, easeInOutCirc
+  case easeInBack, easeOutBack, easeInOutBack
+  case easeInElastic, easeOutElastic, easeInOutElastic
+  case easeInBounce, easeOutBounce, easeInOutBounce
+
+  /// Прогресс в доле длительности x ∈ [0, 1]: 0 → 0, 1 → 1.
+  public func progress(_ x: Double) -> Double {
+    let c1 = 1.70158, c2 = c1 * 1.525, c3 = c1 + 1
+    let c4 = 2 * Double.pi / 3, c5 = 2 * Double.pi / 4.5
+    switch self {
+    case .easeInSine: return 1 - cos(x * .pi / 2)
+    case .easeOutSine: return sin(x * .pi / 2)
+    case .easeInOutSine: return -(cos(.pi * x) - 1) / 2
+    case .easeInQuad: return x * x
+    case .easeOutQuad: return 1 - (1 - x) * (1 - x)
+    case .easeInOutQuad: return x < 0.5 ? 2 * x * x : 1 - pow(-2 * x + 2, 2) / 2
+    case .easeInCubic: return x * x * x
+    case .easeOutCubic: return 1 - pow(1 - x, 3)
+    case .easeInOutCubic: return x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2
+    case .easeInQuart: return pow(x, 4)
+    case .easeOutQuart: return 1 - pow(1 - x, 4)
+    case .easeInOutQuart: return x < 0.5 ? 8 * pow(x, 4) : 1 - pow(-2 * x + 2, 4) / 2
+    case .easeInQuint: return pow(x, 5)
+    case .easeOutQuint: return 1 - pow(1 - x, 5)
+    case .easeInOutQuint: return x < 0.5 ? 16 * pow(x, 5) : 1 - pow(-2 * x + 2, 5) / 2
+    case .easeInExpo: return x == 0 ? 0 : pow(2, 10 * x - 10)
+    case .easeOutExpo: return x == 1 ? 1 : 1 - pow(2, -10 * x)
+    case .easeInOutExpo:
+      if x == 0 || x == 1 { return x }
+      return x < 0.5 ? pow(2, 20 * x - 10) / 2 : (2 - pow(2, -20 * x + 10)) / 2
+    case .easeInCirc: return 1 - (1 - x * x).squareRoot()
+    case .easeOutCirc: return (1 - (x - 1) * (x - 1)).squareRoot()
+    case .easeInOutCirc:
+      return x < 0.5 ? (1 - (1 - 4 * x * x).squareRoot()) / 2 : ((1 - pow(-2 * x + 2, 2)).squareRoot() + 1) / 2
+    case .easeInBack: return c3 * x * x * x - c1 * x * x
+    case .easeOutBack: return 1 + c3 * pow(x - 1, 3) + c1 * pow(x - 1, 2)
+    case .easeInOutBack:
+      return x < 0.5
+        ? pow(2 * x, 2) * ((c2 + 1) * 2 * x - c2) / 2
+        : (pow(2 * x - 2, 2) * ((c2 + 1) * (x * 2 - 2) + c2) + 2) / 2
+    case .easeInElastic:
+      if x == 0 || x == 1 { return x }
+      return -pow(2, 10 * x - 10) * sin((x * 10 - 10.75) * c4)
+    case .easeOutElastic:
+      if x == 0 || x == 1 { return x }
+      return pow(2, -10 * x) * sin((x * 10 - 0.75) * c4) + 1
+    case .easeInOutElastic:
+      if x == 0 || x == 1 { return x }
+      return x < 0.5
+        ? -(pow(2, 20 * x - 10) * sin((20 * x - 11.125) * c5)) / 2
+        : pow(2, -20 * x + 10) * sin((20 * x - 11.125) * c5) / 2 + 1
+    case .easeInBounce: return 1 - Easing.bounceOut(1 - x)
+    case .easeOutBounce: return Easing.bounceOut(x)
+    case .easeInOutBounce:
+      return x < 0.5 ? (1 - Easing.bounceOut(1 - 2 * x)) / 2 : (1 + Easing.bounceOut(2 * x - 1)) / 2
+    }
+  }
+
+  /// easeOutBounce: четыре параболы — удар об пол и три затухающих отскока.
+  private static func bounceOut(_ x: Double) -> Double {
+    let n1 = 7.5625, d1 = 2.75
+    if x < 1 / d1 { return n1 * x * x }
+    if x < 2 / d1 { let y = x - 1.5 / d1; return n1 * y * y + 0.75 }
+    if x < 2.5 / d1 { let y = x - 2.25 / d1; return n1 * y * y + 0.9375 }
+    let y = x - 2.625 / d1
+    return n1 * y * y + 0.984375
+  }
+}
+```
+
+(doc-комментарий `Animation` дополнить: «…кубическая Безье или кривая easings.net за фиксированное время, или пружина…».)
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `TEST`
+Expected: PASS — все тесты, включая `EasingTests` и прежние `AnimationTests`.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add Sources/Blink/Tree/Animation.swift Tests/BlinkTests/EasingTests.swift
+git commit -m "feat: 30 кривых easings.net — Animation.easing(_:duration:)" -m "Co-Authored-By: <модель исполнителя> <noreply@anthropic.com>"
 ```
 
 ## Приёмка
 
 1. `TEST`, `TEST-IOS`, `BENCH` зелёные; в `BENCH` — `anim 2k paint: 4000 animations, … allocs 0 per frame` и `anim 200 layout: 400 animations, … allocs 0 per frame` (медианы на Mac заметно меньше 4 мс); прежние бенчмарки не хуже прошлой приёмки (quiet commit 0 allocs, list 100k render 0 allocs per offset-only frame, text 2k warm render 0 allocs).
-2. `DEMO` собирается; сцена `anim` на симуляторе анимируется (скриншоты Task 8).
+2. `DEMO` собирается; сцена `anim` на симуляторе анимируется, оверлей показывает имя текущей кривой easings.net (скриншоты Task 8).
 3. На устройстве (шаг пользователя): iPhone 16 Pro, Release, сцена `anim` — 120 fps во время смены фазы, UIActor (animate + build + layout + snapshot) ≤ 4 мс, render (encode) ≤ 3 мс; тап по плитке — пружина, быстрые тапы перенаправляют её без рывка; карточка идёт за пальцем без отставания в очередь событий и возвращается пружиной; между фазами кадры не рисуются (fps в оверлее падает до частоты тиков — сцена статична).
