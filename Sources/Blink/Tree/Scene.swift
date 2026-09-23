@@ -1,8 +1,9 @@
 import QuartzCore
 import Synchronization
 
-/// Владелец дерева на UIActor. commit() — кадр UI-стадий: build dirty-элементов → layout грязного → snapshot →
-/// publish в SnapshotSource. Ничего не изменилось → commit() ничего не делает, и render thread не рисует.
+/// Владелец дерева на UIActor. commit() — кадр UI-стадий: tick анимаций → build dirty-элементов → layout грязного →
+/// snapshot → publish в SnapshotSource. Ничего не изменилось → commit() ничего не делает, и render thread не рисует.
+/// Пока анимации идут, commit'ы просит и render thread — на каждом vsync'е, под время показа следующего кадра.
 @UIActor public final class Scene: Invalidating {
   public var tree: RenderTree
   public let root: Int32
@@ -75,6 +76,9 @@ import Synchronization
     tree = t
     root = r
     self.viewport = viewport   // после tree/root: didSet в init не зовётся, но порядок держим честным
+    // Слабая ссылка: хук зовёт render thread, и временная сильная ссылка из `self?.vsync` может оказаться последней —
+    // тогда сцена освобождается на blink.render (как и на main через слабые пути BlinkHostView). Deinit'а у сцены
+    // нет, так что это безопасно; `isolated deinit`, который пригнал бы освобождение на UIActor, требует iOS 18.4.
     source.onFrame { [weak self] t in self?.vsync(t) }
   }
 
@@ -164,6 +168,8 @@ import Synchronization
 
   /// Main thread: UIScrollView сдвинулся, ScrollOffsets уже записан. Commit на UIActor пересоберёт culling и окно
   /// List. Пока предыдущий запрос не дошёл до актора, новые Task не заводятся (main зовёт это на каждом кадре скролла).
+  // ponytail: пока идут анимации, на один vsync может прийтись два commit'а — этот и vsync-commit. Апгрейд-путь:
+  // не заводить здесь Task, пока сцена анимирует: vsync-commit и так начинается с syncScrolls.
   public nonisolated func scrollDidChange() {
     guard !scrollCommitPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
     Task { @UIActor [self] in
@@ -180,6 +186,8 @@ import Synchronization
   nonisolated func vsync(_ t: Double) {
     vsyncTime.store(t.bitPattern, ordering: .sequentiallyConsistent)
     guard !frameCommitPending.exchange(true, ordering: .sequentiallyConsistent) else { return }
+    // ponytail: пока идут анимации, каждый vsync аллоцирует на render thread одну Task. Апгрейд-путь — долгоживущий
+    // потребитель на UIActor, которого будят через один слот (continuation), без новой задачи на кадр.
     Task { @UIActor [self] in
       frameCommitPending.store(false, ordering: .sequentiallyConsistent)
       frameTime = Double(bitPattern: vsyncTime.load(ordering: .sequentiallyConsistent))
@@ -322,6 +330,8 @@ import Synchronization
   }
 
   /// UIActor: доставить очередь по порядку; события, пришедшие во время разбора, достаются этому же проходу.
+  /// Поэтому обработчик, который всегда шлёт новое событие (dispatch из handle), крутит этот цикл внутри одного хода
+  /// UIActor без commit'ов.
   private func drainGestures() {
     while let e = gestureInbox.withLock({ s -> GestureEvent? in
       if s.events.isEmpty { s.draining = false; return nil }

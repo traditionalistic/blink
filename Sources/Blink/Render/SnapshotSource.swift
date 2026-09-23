@@ -17,8 +17,8 @@ import Synchronization
 /// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
 /// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
 /// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
-/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets`, обратного нет. `frameHook` берётся
-/// один и отпускается до `latest`, `render` и `scrollOffsets`; сам хук зовётся вне всех замков.
+/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets`, обратного нет. `latest` и
+/// `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются сразу; сам хук зовётся вне всех замков.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render {
     var list = DisplayList(); var last: UInt64 = 0
@@ -51,17 +51,20 @@ public final class SnapshotSource: FrameSource, Sendable {
 
   /// Кого звать на vsync, пока setAnimating(true): Scene ставит себя в init. Зовётся только с известным временем
   /// (`FrameContext.nextFrameTime > 0`; 0 — headless). Пока сцена не подключена к FrameLoop, vsync'ов нет: presentation
-  /// замирает и догоняет одним шагом при re-attach или на любом commit'е по часам.
-  public func onFrame(_ f: (@Sendable (Double) -> Void)?) { frameHook.withLock { $0 = f } }
+  /// замирает и догоняет одним шагом при re-attach или на любом commit'е по часам. internal: слот один, и чужой
+  /// подписчик молча отключил бы анимации сцены.
+  func onFrame(_ f: (@Sendable (Double) -> Void)?) { frameHook.withLock { $0 = f } }
 
   /// UIActor (Scene.commit): идут ли анимации.
   func setAnimating(_ on: Bool) { animating.store(on, ordering: .relaxed) }
 
   public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
+    // Сначала snapshot, потом хук: commit, который хук заводит, считает кадр под время следующего vsync'а. Успей он
+    // опубликовать до чтения latest, этот кадр показал бы содержимое на кадр раньше срока, а следующий — то же ещё раз.
+    let s = latest.withLock { $0 }
     if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }) {
       f(context.nextFrameTime)
     }
-    let s = latest.withLock { $0 }
     return render.withLock { r in
       let drained = context.images?.drain() ?? false
       let version = scrollOffsets.deltas(for: s.scrolls, into: &r.deltas)

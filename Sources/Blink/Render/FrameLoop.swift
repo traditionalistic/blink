@@ -20,7 +20,10 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   /// Время показа прошлого кадра и оценка периода (только render thread): время показа следующего кадра уходит в
   /// FrameContext.nextFrameTime — под него UIActor считает анимации (решение 6 плана 6).
   private var lastPresentation: Double = 0
+  /// До первой измеренной разницы — 1/120 с; первая разница ставится как есть (иначе 60 Гц экран первые кадры считался
+  /// бы на 8 мс раньше, пока EMA догоняет), дальше — EMA.
   private var frameInterval: Double = 1.0 / 120
+  private var intervalMeasured = false
   private let statsLock = Mutex(FrameStats())
   private var link: CAMetalDisplayLink?
   let thread: RenderThread   // internal: тесты проверяют join после stop()
@@ -79,7 +82,10 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
     let presentation = update.targetPresentationTimestamp
     let d = presentation - lastPresentation
-    if lastPresentation > 0, d > 0.002, d < 0.1 { frameInterval += (d - frameInterval) * 0.2 }
+    if lastPresentation > 0, d > 0.002, d < 0.1 {
+      frameInterval = intervalMeasured ? frameInterval + (d - frameInterval) * 0.2 : d
+      intervalMeasured = true
+    }
     lastPresentation = presentation
     let context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs,
                                images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval)
