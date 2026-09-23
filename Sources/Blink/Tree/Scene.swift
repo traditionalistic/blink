@@ -27,6 +27,8 @@ import Synchronization
   var commitTask: Task<Void, Never>?
   /// Боксы, чей элемент надо пересобрать, но invalidate пришёл во время body (применяется после прохода).
   private var pending: ContiguousArray<StateBox> = []
+  /// Анимации транзакций по элементам (решение 7 плана 6): invalidate внутри withAnimation; забираются ближайшим проходом.
+  private var transactions: [Int32: Animation] = [:]
   /// Сколько commit'ов подряд запланировано из pending: body, пишущая своё состояние без условия, даёт
   /// бесконечную пересборку. Сбрасывается любой инвалидацией извне прохода.
   private var pendingStreak = 0
@@ -83,7 +85,7 @@ import Synchronization
   /// записываем здесь: иначе полная пересборка не попадала бы в статистику вообще, и оверлей показывал бы 0.
   public func setContent<V: View>(_ v: V) {
     pendingStreak = 0
-    measure(.build) { withReconciler { $0.setRoot(v, under: root) } }
+    measure(.build) { withReconciler(time: animationStartTime(), animation: Transaction.animation) { $0.setRoot(v, under: root) } }
     schedule()
   }
 
@@ -94,6 +96,7 @@ import Synchronization
     if committing { pending.append(box); return }
     pendingStreak = 0
     elements.markNeedsBuild(box.element)
+    if let a = Transaction.animation { transactions[box.element] = a }
     schedule()
   }
 
@@ -103,6 +106,7 @@ import Synchronization
     precondition(!committing, "invalidate(element:) во время реконсиляции: слот мог переехать")
     pendingStreak = 0
     elements.markNeedsBuild(element)
+    if let a = Transaction.animation { transactions[element] = a }
     schedule()
   }
 
@@ -115,21 +119,26 @@ import Synchronization
     }
   }
 
-  /// Забирает elements/tree в реконсилятор через swap (без COW) и возвращает.
-  private func withReconciler(_ body: (inout Reconciler) -> Void) {
+  /// Забирает elements/tree/transactions в реконсилятор через swap (без COW) и возвращает. time — старт анимаций прохода,
+  /// animation — анимация всего прохода (setContent внутри withAnimation).
+  private func withReconciler(time: Double, animation: Animation?, _ body: (inout Reconciler) -> Void) {
     // Внутри прохода self.elements/tree пустые: вложенный setContent/commit реконсилировал бы пустой store,
     // а его `committing = false` погасил бы флаг внешнего прохода.
     precondition(!committing, "реентерантная реконсиляция: setContent/commit из body")
     var r = Reconciler(owner: self)
     swap(&r.store, &elements)
     swap(&r.tree, &tree)
+    swap(&r.transactions, &transactions)
     r.rootElement = rootElement
     r.rootNode = root
+    r.time = time
+    r.animation = animation
     committing = true
     body(&r)
     committing = false
     swap(&r.store, &elements)
     swap(&r.tree, &tree)
+    swap(&r.transactions, &transactions)
     rootElement = r.rootElement
     if !pending.isEmpty {
       // Бокс мог умереть тем же проходом (его элемент удалён) — слот уже во freeList, метить его нельзя.
@@ -235,7 +244,7 @@ import Synchronization
     var pass = 0
     while true {
       if rootElement != ElementStore.none && elements.isDirty(rootElement) {
-        buildTime += timed(.build) { withReconciler { $0.rebuildDirty() } }
+        buildTime += timed(.build) { withReconciler(time: now, animation: nil) { $0.rebuildDirty() } }
         built = true
       }
       if tree.isDirty(root) {
@@ -247,6 +256,10 @@ import Synchronization
       // Не сошлось за 3 прохода (высоты строк сильно расходятся с оценкой) — дособерём следующим commit'ом.
       if pass == 3 { schedule(); break }
     }
+    // Проход пересобрал все грязные элементы и забрал их транзакции. Чистим здесь, а не в withReconciler:
+    // setContent мог не дойти до грязного элемента (равное значение, поддерево пропущено), и его транзакция
+    // должна дожить до commit'а.
+    transactions.removeAll(keepingCapacity: true)
     if built { record(.build, buildTime) }
     if laidOut { record(.layout, layoutTime) }
     guard laidOut || tree.paintGeneration != publishedPaint else { return false }

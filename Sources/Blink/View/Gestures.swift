@@ -64,7 +64,7 @@ public struct _GestureModifier<Content: View>: PrimitiveView {
     box.dragChanged = view.dragChanged
     box.dragEnded = view.dragEnded
     let n = r.store.elements[Int(e)].node
-    r.tree.setPaint(n, PaintProps(hitID: box.id, hitMask: view.mask))
+    r.setPaint(n, PaintProps(hitID: box.id, hitMask: view.mask), created: created)
     r.place(n)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none

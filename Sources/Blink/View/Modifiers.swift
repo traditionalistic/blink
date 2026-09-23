@@ -24,6 +24,23 @@ public struct _GroupModifier<Content: View>: PrimitiveView {
   }
 }
 
+/// Смещение поддерева (решение 3 плана 6): нода .zstack со смещением — layout не трогает, анимируется.
+public struct _OffsetModifier<Content: View>: PrimitiveView {
+  let offset: SIMD2<Float>
+  let content: Content
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, created) = r.match(Self.self, node: .zstack) { nil }
+    let n = r.store.elements[Int(e)].node
+    r.tree.setOffset(n, view.offset, animation: created ? nil : r.animation, time: r.time)
+    r.place(n)
+    let saved = (r.parentNode, r.prevNode)
+    r.parentNode = n; r.prevNode = RenderTree.none
+    r.children(of: e) { $0.child(view.content) }
+    (r.parentNode, r.prevNode) = saved
+    r.finish(e)
+  }
+}
+
 extension View {
   public func padding(_ insets: Insets) -> _PaddingModifier<Self> { .init(insets: insets, content: self) }
   public func padding(_ all: Float = 16) -> _PaddingModifier<Self> { padding(Insets(all: all)) }
@@ -46,4 +63,7 @@ extension View {
 
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
   public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }
+
+  /// Сдвиг поддерева без влияния на layout (как .offset у SwiftUI); анимируется.
+  public func offset(x: Float = 0, y: Float = 0) -> _OffsetModifier<Self> { .init(offset: SIMD2(x, y), content: self) }
 }

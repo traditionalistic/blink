@@ -23,6 +23,13 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   var env: Int32 = 0
   /// > 0 — внутри области, чьё окружение изменилось в этом проходе: Equatable-пропуск запрещён.
   var envChanged = 0
+  /// Анимация текущей транзакции (решение 7 плана 6): изменения анимируемых свойств существующих нод едут к новым
+  /// значениям; новые ноды появляются сразу. nil — без анимации.
+  var animation: Animation?
+  /// Время старта анимаций этого прохода (часы Scene).
+  var time: Double = 0
+  /// Анимации транзакций по элементам (Scene.invalidate внутри withAnimation): пересборка элемента — под своей.
+  var transactions: [Int32: Animation] = [:]
 
   public init(owner: (any Invalidating)? = nil) { self.owner = owner }
 
@@ -42,7 +49,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   public mutating func rebuildDirty() {
     guard rootElement != ElementStore.none, store.isDirty(rootElement) else { return }
     if store.elements[Int(rootElement)].flags.contains(.needsBuild) {
-      store.boxes[Int(rootElement)]!.rebuild(&self, element: rootElement)
+      rebuildElement(rootElement)
     } else {
       descendDirty(rootElement)
     }
@@ -130,25 +137,42 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 
   mutating func finish(_ e: Int32) { store.elements[Int(e)].flags.subtract(.dirty) }
 
+  /// Пересобрать элемент через его бокс под анимацией его транзакции, если она была; вложенные — под ней же.
+  mutating func rebuildElement(_ e: Int32) {
+    let saved = animation
+    if let a = transactions[e] { animation = a }
+    store.boxes[Int(e)]!.rebuild(&self, element: e)
+    animation = saved
+  }
+
+  /// Props ноды: у только что созданной — сразу (появляется в конечном виде), у существующей — под анимацией прохода.
+  mutating func setPaint(_ n: Int32, _ p: PaintProps, created: Bool) {
+    tree.setPaint(n, p, animation: created ? nil : animation, time: time)
+  }
+
+  mutating func setLayout(_ n: Int32, _ l: LayoutProps, created: Bool) {
+    tree.setLayout(n, l, animation: created ? nil : animation, time: time)
+  }
+
   // MARK: - Примитивы
 
   /// Лист с нодой kind: props в ноду, нода на место. nil-props не пишутся вовсе — нода из makeNode
   /// уже создана со значениями по умолчанию, и запись была бы сравнением с самой собой.
   mutating func leaf<V: View>(_: V.Type, kind: NodeKind, layout: LayoutProps? = nil, paint: PaintProps? = nil) {
-    let (e, _) = match(V.self, node: kind) { nil }
+    let (e, created) = match(V.self, node: kind) { nil }
     let n = store.elements[Int(e)].node
-    if let layout { tree.setLayout(n, layout) }
-    if let paint { tree.setPaint(n, paint) }
+    if let layout { setLayout(n, layout, created: created) }
+    if let paint { setPaint(n, paint, created: created) }
     place(n)
     finish(e)
   }
 
   /// Контейнер с нодой kind: content ложится под неё.
   mutating func container<V: View, C: View>(_: V.Type, kind: NodeKind, layout: LayoutProps? = nil, paint: PaintProps? = nil, content: C) {
-    let (e, _) = match(V.self, node: kind) { nil }
+    let (e, created) = match(V.self, node: kind) { nil }
     let n = store.elements[Int(e)].node
-    if let layout { tree.setLayout(n, layout) }
-    if let paint { tree.setPaint(n, paint) }
+    if let layout { setLayout(n, layout, created: created) }
+    if let paint { setPaint(n, paint, created: created) }
     place(n)
     let saved = (parentNode, prevNode)
     parentNode = n; prevNode = RenderTree.none
@@ -159,10 +183,10 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 
   /// Лист .text: props в side-массив (setText сравнивает и сбрасывает shaped), цвет — в paint.fill.
   mutating func text<V: View>(_: V.Type, _ props: TextProps, color: RGBA) {
-    let (e, _) = match(V.self, node: .text) { nil }
+    let (e, created) = match(V.self, node: .text) { nil }
     let n = store.elements[Int(e)].node
     tree.setText(n, props)
-    tree.setPaint(n, PaintProps(fill: color))
+    setPaint(n, PaintProps(fill: color), created: created)
     place(n)
     finish(e)
   }
@@ -254,7 +278,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     while c != ElementStore.none {
       let next = store.elements[Int(c)].nextSibling
       let f = store.elements[Int(c)].flags
-      if f.contains(.needsBuild) { store.boxes[Int(c)]!.rebuild(&self, element: c) }
+      if f.contains(.needsBuild) { rebuildElement(c) }
       else if f.contains(.hasDirtyChild) { descendDirty(c) }
       c = next
     }
