@@ -28,6 +28,40 @@ private func scrollScene(bars n: Int) -> (RenderTree, root: Int32, scroll: Int32
   #expect(list.rects.map(\.origin.y) == [0, 50, 100])
 }
 
+/// Пункт 3 фикс-волны: вложенный скролл (вертикальный снаружи, горизонтальный внутри — как в
+/// SnapshotScrollTests.nestedScrollReportsParentAndOriginInParentContent) суммирует сдвиги обоих уровней
+/// (решение 3: экран = op − Σ(offset − anchor)), а не берёт только последний. Мутация `+=` → `=` в
+/// DisplayList.pushTranslation / `t +=` → `t =` в HitTester проходит все остальные тесты сегодня.
+@Test func nestedScrollSumsTranslationInDisplayListAndHitTest() {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack)
+  let outer = t.makeScroll(.vertical)
+  let spacer = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 70), maxSize: SIMD2(100, 70)))
+  let box = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(0, 40), maxSize: SIMD2(.infinity, 40)))
+  let inner = t.makeScroll(.horizontal)
+  let wide = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(300, 40), maxSize: SIMD2(300, 40)),
+                        paint: PaintProps(fill: .white, hitID: 9, hitMask: .tap))
+  t.appendChild(outer, to: root)
+  t.appendChild(spacer, to: outer); t.appendChild(box, to: outer)
+  t.appendChild(inner, to: box); t.appendChild(wide, to: inner)
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  var snap = FrameSnapshot()
+  SnapshotBuilder.build(t, root: root, viewport: SIMD2(100, 100), into: &snap)
+
+  let deltas: ContiguousArray<SIMD2<Float>> = [SIMD2(0, 30), SIMD2(50, 0)]
+  var list = DisplayList()
+  DisplayListBuilder.build(snap, scrollDeltas: deltas, into: &list)
+  // screen = op(0, 70) − (Δouter + Δinner) = (0, 70) − (50, 30) = (−50, 40); суммирование, не последний сдвиг.
+  #expect(list.rects.map(\.origin) == [SIMD2(-50, 40)])
+
+  // Внутри прямоугольника (после суммированного сдвига) и внутри обоих clip'ов (внешний — весь экран,
+  // внутренний — (0, 40, 100, 40)).
+  #expect(HitTester.hit(snap, deltas: deltas, at: SIMD2(50, 60), mask: .tap) == 9)
+  // Там, где оказался бы прямоугольник, возьми HitTester только последний сдвиг (Δinner, потеряв Δouter):
+  // (0, 70) − (50, 0) = (−50, 70), центр (100, 90) — с суммированием туда не попадает.
+  #expect(HitTester.hit(snap, deltas: deltas, at: SIMD2(100, 90), mask: .tap) == nil)
+}
+
 /// Текст за краем скролла (но внутри запаса snapshot'а) размещается в атласе, но квадов не даёт.
 @Test func offscreenTextIsPlacedButNotDrawn() throws {
   let renderer = try Renderer(context: MetalContext.make())
