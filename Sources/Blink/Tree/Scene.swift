@@ -186,14 +186,28 @@ import Synchronization
   @discardableResult
   public func commit() -> Bool {
     syncScrolls()
-    if rootElement != ElementStore.none && elements.isDirty(rootElement) {
-      measure(.build) { withReconciler { $0.rebuildDirty() } }
+    // Проходы build → layout, пока окна List не сойдутся с нужными: окно считается по размеру скролла и высотам
+    // строк, а их знает только layout. Обычно 1 проход; сдвиг скролла или замер строк не по оценке — 2.
+    var laidOut = false, built = false
+    var buildTime = 0.0, layoutTime = 0.0
+    var pass = 0
+    while true {
+      if rootElement != ElementStore.none && elements.isDirty(rootElement) {
+        buildTime += timed(.build) { withReconciler { $0.rebuildDirty() } }
+        built = true
+      }
+      if tree.isDirty(root) {
+        layoutTime += timed(.layout) { tree.layout(root: root, constraints: .tight(viewport)) }
+        laidOut = true
+      }
+      pass += 1
+      guard markListsNeedingRows() else { break }
+      // Не сошлось за 3 прохода (высоты строк сильно расходятся с оценкой) — дособерём следующим commit'ом.
+      if pass == 3 { schedule(); break }
     }
-    let dirty = tree.isDirty(root)
-    if dirty {
-      measure(.layout) { tree.layout(root: root, constraints: .tight(viewport)) }
-    }
-    guard dirty || tree.paintGeneration != publishedPaint else { return false }
+    if built { record(.build, buildTime) }
+    if laidOut { record(.layout, layoutTime) }
+    guard laidOut || tree.paintGeneration != publishedPaint else { return false }
     measure(.snapshot) {
       SnapshotBuilder.build(tree, root: root, viewport: viewport, into: &back)
       generation &+= 1
@@ -211,10 +225,35 @@ import Synchronization
     return true
   }
 
-  private func measure(_ stage: FrameStats.Stage, _ body: () -> Void) {
+  /// Время body в секундах, под signpost'ом стадии. Запись в статистику — отдельно: commit копит время проходов.
+  private func timed(_ stage: FrameStats.Stage, _ body: () -> Void) -> Double {
     let t0 = ContinuousClock.now
     Signposts.interval(stage, body)
     let d = (ContinuousClock.now - t0).components
-    statsLock.withLock { $0.record(stage, seconds: Double(d.seconds) + Double(d.attoseconds) / 1e18) }
+    return Double(d.seconds) + Double(d.attoseconds) / 1e18
+  }
+
+  private func record(_ stage: FrameStats.Stage, _ seconds: Double) {
+    statsLock.withLock { $0.record(stage, seconds: seconds) }
+  }
+
+  private func measure(_ stage: FrameStats.Stage, _ body: () -> Void) { record(stage, timed(stage, body)) }
+
+  /// После layout (решение 5): List, чьё построенное окно не совпадает с нужным под текущий offset и размер скролла,
+  /// помечается на пересборку. true — пометил хотя бы один. Без аллокаций.
+  private func markListsNeedingRows() -> Bool {
+    var marked = false
+    var i = 0
+    while i < tree.lists.count {
+      let l = tree.lists[i]
+      i += 1
+      guard l.node != RenderTree.none, l.owner != ElementStore.none else { continue }
+      let want = tree.listRange(l.node)
+      if want.lowerBound != Int(l.first) || want.count != Int(l.built) {
+        elements.markNeedsBuild(l.owner)
+        marked = true
+      }
+    }
+    return marked
   }
 }
