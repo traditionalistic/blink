@@ -23,6 +23,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     p.delegate = self
     return p
   }()
+  /// internal(set): тест зовёт delegate-метод напрямую с этим распознавателем (решение 8 — без цели long press
+  /// не должен мешать скроллу, а реальные касания в XCTest не синтезируются).
+  private(set) lazy var longPress: UILongPressGestureRecognizer = {
+    let p = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+    p.delegate = self
+    return p
+  }()
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -129,7 +136,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     guard !gesturesInstalled else { return }
     gesturesInstalled = true
     addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
-    addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:))))
+    addGestureRecognizer(longPress)
     addGestureRecognizer(pan)
   }
 
@@ -147,13 +154,24 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scene.dispatch(GestureEvent(kind: kind, target: id, location: q))
   }
 
-  /// Цель drag — в точке касания (текущая точка − перемещение), до начала движения. Нет цели — pan не начинается и
-  /// не мешает скроллам. UIView зовёт этот же метод и для чужих распознавателей: их отдаём super.
+  /// Гасит и pan, и long press, когда под пальцем нет цели (решение 8) — иначе распознаватель без цели всё равно
+  /// начинается и не даёт UIScrollView получить тот же палец (long press признаётся через 0.5 с неподвижности,
+  /// после чего UIKit проваливает scroll pan для этого касания). Pan: цель — в точке касания (текущая точка минус
+  /// перемещение), до начала движения. Long press: цель — под пальцем сейчас. Нет сцены — pan идёт в super (может
+  /// быть чужой распознаватель), long press — false (без сцены целей нет). UIView зовёт этот же метод и для чужих
+  /// распознавателей: их отдаём super.
   open override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-    guard g === pan, let scene else { return super.gestureRecognizerShouldBegin(g) }
-    let p = pan.location(in: self), t = pan.translation(in: self)
-    dragTarget = scene.source.hitTest(SIMD2(Float(p.x - t.x), Float(p.y - t.y)), mask: .drag) ?? 0
-    return dragTarget != 0
+    guard let scene else { return g === longPress ? false : super.gestureRecognizerShouldBegin(g) }
+    if g === pan {
+      let p = pan.location(in: self), t = pan.translation(in: self)
+      dragTarget = scene.source.hitTest(SIMD2(Float(p.x - t.x), Float(p.y - t.y)), mask: .drag) ?? 0
+      return dragTarget != 0
+    }
+    if g === longPress {
+      let p = longPress.location(in: self)
+      return scene.source.hitTest(SIMD2(Float(p.x), Float(p.y)), mask: .longPress) != nil
+    }
+    return super.gestureRecognizerShouldBegin(g)
   }
 
   @objc private func handlePan(_ g: UIPanGestureRecognizer) {

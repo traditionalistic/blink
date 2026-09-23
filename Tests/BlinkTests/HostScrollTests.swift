@@ -24,6 +24,10 @@ private struct Button: View {
   }
 }
 
+private struct Presser: View {
+  var body: some View { Rectangle(fill: .black).frame(width: 40, height: 40).onLongPressGesture {} }
+}
+
 /// Ждёт (≤ 1 с), пока условие на UIActor не станет истинным: commit'ы из scrollDidChange и события из dispatch
 /// приходят Task'ами.
 private func eventually(_ cond: @escaping @UIActor () -> Bool) async -> Bool {
@@ -92,6 +96,27 @@ private func host(_ content: @escaping @UIActor @Sendable (Scene) -> Void) async
   view.deliver(.tap, at: CGPoint(x: 90, y: 90))                          // мимо кнопки
   view.deliver(.tap, at: CGPoint(x: 10, y: 10))
   #expect(await eventually { (scene.elements.boxes[Int(scene.rootElement)] as! ViewBox<Button>).view.taps == 1 })
+}
+
+/// Решение 8: жест без цели не мешает скроллам — long press гасится delegate'ом так же, как pan. Реальные касания в
+/// XCTest не синтезируются, поэтому проверяем delegate-путь напрямую: у распознавателя без касаний location(in:) —
+/// (0, 0) (документировано UIKit), и это как раз левый верхний угол обоих контентов ниже.
+/// `scene` из host() держим по имени (не `_`): `BlinkHostView.scene` слабый, а больше его никто не держит — без
+/// сильной ссылки Scene уйдёт сразу после возврата из host(), и gestureRecognizerShouldBegin молча свернёт на
+/// ветку «нет сцены», выдавая ожидаемое false для длинного нажатия вообще без реального hit-test'а.
+@MainActor
+@Test func longPressGateChecksHitTestAtCurrentLocation() async throws {
+  let (view1, scene1, loop1) = try await host { $0.setContent(Button()) }   // только tap — под (0,0) нет long-press цели
+  defer { loop1.stop() }
+  withExtendedLifetime(scene1) {
+    #expect(view1.gestureRecognizerShouldBegin(view1.longPress) == false)
+  }
+
+  let (view2, scene2, loop2) = try await host { $0.setContent(Presser()) }  // onLongPressGesture под (0,0)
+  defer { loop2.stop() }
+  withExtendedLifetime(scene2) {
+    #expect(view2.gestureRecognizerShouldBegin(view2.longPress) == true)
+  }
 }
 
 @MainActor
