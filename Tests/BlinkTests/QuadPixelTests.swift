@@ -66,7 +66,8 @@ func mixedRectAndQuadInOneEncode() throws {
   let t = PixelHarness.makeTexture(ctx.device, width: 1, height: 1, bgra: [0, 0, 0, 255])
   let a = table.register(t), b = table.register(t)
   #expect(a == 0 && b == 1)
-  table.unregister(a)
+  table.retire(a, frame: 1)
+  table.recycle(frame: 1 + TextureTable.reuseDelay)   // слот возвращается только через reuseDelay кадров
   #expect(table.register(t) == 0)
 }
 

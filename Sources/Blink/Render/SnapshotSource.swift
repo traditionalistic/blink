@@ -43,6 +43,7 @@ public final class SnapshotSource: FrameSource, Sendable {
       guard s.generation != r.last || drained || version != r.scrollVersion else { return false }
       r.last = s.generation
       r.scrollVersion = version
+      context.images?.beginFrame()      // номер кадра, возврат слотов, вытеснение — только когда кадр строится
       DisplayListBuilder.build(s, scale: context.scale, glyphs: context.glyphs, images: context.images,
                                scrollDeltas: r.deltas, into: &r.list)
       BatchBuilder.build(r.list, into: &frame)

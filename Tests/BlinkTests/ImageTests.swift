@@ -141,8 +141,9 @@ func decodedImageReachesScreenWithoutNewGeneration() async throws {
   #expect(store.drain() == false)   // новых декодов в inbox нет
 }
 
-/// Слоты TextureTable кончились (они общие с атласом глифов): картинка помечается failed, а не роняет кадр.
-@Test func imageWithoutFreeTextureSlotFailsInsteadOfTrapping() async throws {
+/// Слоты TextureTable кончились (они общие с атласом глифов): декод выбрасывается без трапа, а картинка запросится
+/// заново при следующем появлении — слоты освобождает вытеснение (решение 10 плана 5).
+@Test func imageWithoutFreeTextureSlotIsRetriedInsteadOfTrapping() async throws {
   let ctx = try MetalContext.make()
   let table = TextureTable(device: ctx.device)
   let store = ImageStore(device: ctx.device, textures: table)
@@ -156,5 +157,6 @@ func decodedImageReachesScreenWithoutNewGeneration() async throws {
     drained = store.drain()
     attempts += 1
   }
-  #expect(drained && store.resolve(id, maxPixel: 8) == nil)   // .failed: без слота, но и без трапа
+  #expect(drained && store.status(id) == .absent)
+  #expect(store.resolve(id, maxPixel: 8) == nil && store.status(id) == .loading)   // запрошена снова
 }

@@ -1,61 +1,225 @@
 import Metal
 import Synchronization
+import os   // Logger: интерполяция OSLogMessage требует импорта в файле вызова
 
-/// Картинки на render thread (решение 8): по первому запросу — декод в фоне, результат через inbox, в начале
-/// следующего кадра — текстура и слот TextureTable. Пока не готово — квад не рисуется. Владеет Renderer.
-/// ponytail: без лимита памяти и вытеснения; повторный запрос с бо́льшим maxPixel не передекодирует. Слоты
-/// TextureTable (64, общие с атласом глифов) никогда не освобождаются — при исчерпании картинка просто
-/// остаётся failed; апгрейд — освобождать слот при вытеснении картинки.
+/// Картинки на render thread (решение 8 плана 4, решение 10 плана 5): по первому запросу — декод в фоне (DecodeQueue),
+/// результат через inbox, в начале кадра — текстура и слот TextureTable. Пока не готово — квад не рисуется.
+/// Память: декодированное живёт в текстурах, пока его не вытеснит LRU по кадру последнего использования — когда байт
+/// больше `budget` или слотов (свободных и возвращающихся) меньше `slotReserve`. Картинку, нужную на прошлом кадре, не
+/// вытесняем: она на экране. Вытесненная при следующем появлении декодируется заново. Владеет Renderer.
 public final class ImageStore: @unchecked Sendable {
-  private enum State { case loading, ready(slot: UInt32, size: SIMD2<Float>), failed }
-  private var states: [ImageID: State] = [:]                          // только render thread
-  private let inbox = Mutex<[(ImageID, DecodedImage?)]>([])          // фоновый декод → render thread
+  enum Status: Equatable { case absent, loading, ready, failed }
+  private enum State {
+    case loading(wanted: UInt64)                                   // кадр, на котором картинку последний раз просили
+    case ready(slot: UInt32, size: SIMD2<Float>, bytes: Int, used: UInt64)
+    case failed
+  }
+
+  static let slotReserve = 4
+  /// Сколько байт декодированных картинок держать в текстурах. ponytail: одна цифра на процесс; реакция на memory
+  /// warning — когда понадобится.
+  public var budget = 64 << 20
+
+  private var states: [ImageID: State] = [:]                     // только render thread
+  private let inbox: DecodeInbox
+  private let queue: DecodeQueue
   private let device: MTLDevice
   private let textures: TextureTable
+  /// Номер строящегося кадра (beginFrame): LRU, свежесть запросов, возврат слотов.
+  private(set) var frame: UInt64 = 0
+  private(set) var bytes = 0
+  private var warnedNoSlot = false
 
-  init(device: MTLDevice, textures: TextureTable) { self.device = device; self.textures = textures }
+  init(device: MTLDevice, textures: TextureTable) {
+    self.device = device
+    self.textures = textures
+    let inbox = DecodeInbox()
+    self.inbox = inbox
+    queue = DecodeQueue { id, outcome in inbox.post(id, outcome) }
+  }
 
-  /// Слот и размер в px, либо nil (грузится / не декодировалась). Первое обращение запускает декод.
+  deinit { queue.cancelAll() }
+
+  func status(_ id: ImageID) -> Status {
+    switch states[id] {
+    case nil: .absent
+    case .loading: .loading
+    case .ready: .ready
+    case .failed: .failed
+    }
+  }
+
+  /// Слот и размер в px, либо nil (грузится / не декодировалась). Первое обращение ставит декод в очередь; каждое
+  /// следующее — подтверждает, что картинка ещё нужна.
   func resolve(_ id: ImageID, maxPixel: Int) -> (slot: UInt32, size: SIMD2<Float>)? {
     switch states[id] {
-    case .ready(let slot, let size): return (slot, size)
-    case .loading, .failed: return nil
+    case .ready(let slot, let size, let bytes, _):
+      states[id] = .ready(slot: slot, size: size, bytes: bytes, used: frame)
+      return (slot, size)
+    case .loading:
+      states[id] = .loading(wanted: frame)
+      queue.touch(id, frame: frame)
+      return nil
+    case .failed:
+      return nil
     case nil:
-      states[id] = .loading
-      let source = ImageRegistry.shared.source(id)
-      // ponytail: один Task.detached на картинку, без ограничения на N одновременных декодов; при росте N —
-      // семафор или очередь декода.
-      Task.detached(priority: .userInitiated) {
-        let decoded = ImageDecoder.decode(source, maxPixel: maxPixel)
-        self.inbox.withLock { $0.append((id, decoded)) }
-      }
+      states[id] = .loading(wanted: frame)
+      queue.request(id, source: ImageRegistry.shared.source(id), maxPixel: maxPixel, frame: frame)
       return nil
     }
   }
 
-  /// Начало кадра: готовые декоды → текстуры. replace(region:) на свежей текстуре — GPU её ещё не видел.
-  /// Тихий кадр (пустой inbox) не аллоцирует. Возвращает true, если из inbox что-то забрали (готовое или
-  /// неудачное) — по этому флагу SnapshotSource пересобирает кадр даже без изменения generation (иначе
-  /// декод, пришедший на статичной сцене, никогда не попадёт на экран).
+  /// Начало сборки кадра (SnapshotSource, перед DisplayListBuilder): номер кадра, возврат отставленных слотов,
+  /// вытеснение сверх бюджета и резерва слотов.
+  func beginFrame() {
+    frame &+= 1
+    queue.advance(to: frame)
+    textures.recycle(frame: frame)
+    evict()
+  }
+
+  /// Начало кадра: готовые декоды → текстуры (replace(region:) на свежей текстуре — GPU её ещё не видел). Тихий кадр
+  /// (пустой inbox) не аллоцирует. true — из inbox что-то забрали: SnapshotSource пересоберёт кадр и без новой
+  /// generation (иначе декод, пришедший на статичной сцене, никогда не попадёт на экран).
   @discardableResult
   func drain() -> Bool {
-    let ready = inbox.withLock { list -> [(ImageID, DecodedImage?)] in
-      if list.isEmpty { return [] }
-      let r = list
-      list.removeAll()
-      return r
-    }
-    for (id, img) in ready {
-      guard let img else { states[id] = .failed; continue }
-      let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: img.width, height: img.height, mipmapped: false)
-      desc.usage = .shaderRead
-      guard let t = device.makeTexture(descriptor: desc) else { states[id] = .failed; continue }
-      img.bytes.withUnsafeBytes {
-        t.replace(region: MTLRegionMake2D(0, 0, img.width, img.height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: img.width * 4)
+    let ready = inbox.take()
+    for (id, outcome) in ready {
+      guard case .loading(let wanted)? = states[id] else { continue }     // уже не ждём
+      switch outcome {
+      case .dropped:
+        states[id] = nil                                                  // устарел в очереди: запросится при появлении
+      case .decoded(nil):
+        states[id] = .failed
+      case .decoded(let img?):
+        // Пока декодировалось, строка уехала за край prefetch'а: текстуру не заводим.
+        if frame &- wanted >= DecodeQueue.staleFrames { states[id] = nil; continue }
+        guard let t = upload(img), let slot = textures.tryRegister(t) else {
+          if !warnedNoSlot {
+            warnedNoSlot = true
+            Signposts.diagnostics.error("ImageStore: нет слота TextureTable — картинка запросится заново")
+          }
+          states[id] = nil
+          continue
+        }
+        let b = img.width * img.height * 4
+        bytes += b
+        states[id] = .ready(slot: slot, size: SIMD2(Float(img.width), Float(img.height)), bytes: b, used: frame)
       }
-      guard let slot = textures.tryRegister(t) else { states[id] = .failed; continue }
-      states[id] = .ready(slot: slot, size: SIMD2(Float(img.width), Float(img.height)))
     }
     return !ready.isEmpty
+  }
+
+  private func upload(_ img: DecodedImage) -> MTLTexture? {
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: img.width, height: img.height, mipmapped: false)
+    desc.usage = .shaderRead
+    guard let t = device.makeTexture(descriptor: desc) else { return nil }
+    img.bytes.withUnsafeBytes {
+      t.replace(region: MTLRegionMake2D(0, 0, img.width, img.height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: img.width * 4)
+    }
+    return t
+  }
+
+  /// LRU (решение 10 плана 5): пока байт больше бюджета или слотов (свободных и возвращающихся) меньше резерва —
+  /// вытеснить готовую картинку с самым давним `used`, не трогая нужные на прошлом кадре. ponytail: линейный поиск —
+  /// готовых картинок не больше слотов TextureTable (64).
+  private func evict() {
+    while bytes > budget || textures.availableSlots < ImageStore.slotReserve {
+      var victim: ImageID?
+      var oldest = UInt64.max
+      for (id, s) in states {
+        if case .ready(_, _, _, let used) = s, used &+ 1 < frame, used < oldest { victim = id; oldest = used }
+      }
+      guard let v = victim, case .ready(let slot, _, let b, _)? = states[v] else { return }
+      textures.retire(slot, frame: frame)
+      bytes -= b
+      states[v] = nil
+    }
+  }
+}
+
+/// Результаты фонового декода → render thread.
+final class DecodeInbox: Sendable {
+  private let items = Mutex<[(ImageID, DecodeQueue.Outcome)]>([])
+
+  func post(_ id: ImageID, _ o: DecodeQueue.Outcome) { items.withLock { $0.append((id, o)) } }
+
+  /// Забрать всё; пустой inbox не аллоцирует.
+  func take() -> [(ImageID, DecodeQueue.Outcome)] {
+    items.withLock { l in
+      if l.isEmpty { return [] }
+      let r = l
+      l.removeAll()
+      return r
+    }
+  }
+}
+
+/// Очередь фонового декода (решение 10 плана 5): LIFO — свежий запрос (то, что сейчас въезжает на экран) первым; не
+/// больше `workers` декодов одновременно; запрос, который render thread не подтверждал `staleFrames` кадров (строка
+/// уехала за край prefetch'а), выбрасывается без декода.
+final class DecodeQueue: Sendable {
+  enum Outcome: Sendable { case decoded(DecodedImage?), dropped }
+  static let workers = 2
+  static let staleFrames: UInt64 = 30
+
+  private struct Request {
+    var id: ImageID
+    var source: ImageSource
+    var maxPixel: Int
+  }
+  private struct State {
+    var stack: [Request] = []
+    var running = 0
+    var wanted: [ImageID: UInt64] = [:]
+    var frame: UInt64 = 0
+  }
+  private let state = Mutex(State())
+  private let deliver: @Sendable (ImageID, Outcome) -> Void
+
+  init(deliver: @escaping @Sendable (ImageID, Outcome) -> Void) { self.deliver = deliver }
+
+  /// Render thread: новый запрос; воркер заводится, если их меньше `workers`.
+  func request(_ id: ImageID, source: ImageSource, maxPixel: Int, frame: UInt64) {
+    let spawn = state.withLock { s -> Bool in
+      s.stack.append(Request(id: id, source: source, maxPixel: maxPixel))
+      s.wanted[id] = frame
+      guard s.running < DecodeQueue.workers else { return false }
+      s.running += 1
+      return true
+    }
+    if spawn { Task.detached(priority: .userInitiated) { self.work() } }
+  }
+
+  /// Render thread: картинка всё ещё нужна (resolve по загружающейся).
+  func touch(_ id: ImageID, frame: UInt64) {
+    state.withLock { s in if s.wanted[id] != nil { s.wanted[id] = frame } }
+  }
+
+  /// Render thread: номер строящегося кадра — от него считается свежесть запросов.
+  func advance(to frame: UInt64) { state.withLock { $0.frame = frame } }
+
+  /// Store уходит: недекодированное выбросить; воркеры доделают текущий декод и выйдут.
+  func cancelAll() {
+    state.withLock { s in
+      s.stack.removeAll()
+      s.wanted.removeAll()
+    }
+  }
+
+  private func work() {
+    while true {
+      let next = state.withLock { s -> (Request, Bool)? in
+        guard let r = s.stack.popLast() else {
+          s.running -= 1
+          return nil
+        }
+        let wanted = s.wanted.removeValue(forKey: r.id) ?? 0
+        return (r, s.frame &- wanted < DecodeQueue.staleFrames)
+      }
+      guard let next else { return }
+      let (r, fresh) = next
+      deliver(r.id, fresh ? .decoded(ImageDecoder.decode(r.source, maxPixel: r.maxPixel)) : .dropped)
+    }
   }
 }

@@ -5,13 +5,15 @@ public final class TextureTable: @unchecked Sendable {
   public static let capacity = 64   // ponytail: 64 слота; поднять или сделать страницы, когда упрёмся
   private var textures: [MTLTexture?] = Array(repeating: nil, count: TextureTable.capacity)
   private var free: [UInt32] = (0..<UInt32(TextureTable.capacity)).reversed()
-  // ponytail: один shared буфер без версий. unregister + register того же слота при кадре в полёте (≤3)
-  // может подсунуть старому кадру новую текстуру. Пока слоты не переиспользуются на лету; отложить
-  // освобождение слота на `slots` кадров или сделать кольцо буферов.
-  // Подпроект «Текст» добавил вторую запись в буфер на лету: `ImageStore.drain()` зовёт `tryRegister` в начале
-  // кадра, до `inflight.wait()`, то есть при кадрах в полёте. Безопасно ровно потому, что слот новый: старые
-  // кадры читают свои слоты, а в новый ещё никто не смотрел.
+  /// Один shared буфер без версий: запись в слот на лету безопасна, потому что слот либо новый, либо отставлен
+  /// на reuseDelay кадров (`retire`), и кадры в полёте его не читают.
   let buffer: MTLBuffer
+
+  /// Кадров в полёте ≤ 3, и FrameLoop строит кадр до ожидания семафора: слот, отставленный при сборке кадра N,
+  /// снова свободен при сборке кадра N + reuseDelay — кадры, которые могли его читать, к этому времени завершены.
+  public static let reuseDelay: UInt64 = 4
+  /// Отставленные слоты с их текстурами: запись argument buffer'а и сама текстура нужны кадрам в полёте.
+  private var retired: ContiguousArray<(slot: UInt32, frame: UInt64, texture: MTLTexture)> = []
 
   init(device: MTLDevice) {
     buffer = device.makeBuffer(length: TextureTable.capacity * MemoryLayout<MTLResourceID>.stride, options: .storageModeShared)!
@@ -32,10 +34,30 @@ public final class TextureTable: @unchecked Sendable {
     return slot
   }
 
-  public func unregister(_ slot: UInt32) {
+  /// Освободить слот не сразу (решение 10 плана 5). bind больше не делает useResource для него: строящийся кадр эту
+  /// текстуру не рисует; текстура живёт в `retired`, пока слот не вернётся.
+  public func retire(_ slot: UInt32, frame: UInt64) {
+    guard let t = textures[Int(slot)] else { return }
     textures[Int(slot)] = nil
-    free.append(slot)
+    retired.append((slot, frame, t))
   }
+
+  /// Начало сборки кадра `frame`: слоты, отставленные reuseDelay и больше кадров назад, снова свободны.
+  public func recycle(frame: UInt64) {
+    var i = 0
+    while i < retired.count {
+      if frame &- retired[i].frame >= TextureTable.reuseDelay {
+        free.append(retired[i].slot)
+        retired.remove(at: i)
+      } else {
+        i += 1
+      }
+    }
+  }
+
+  public var freeSlots: Int { free.count }
+  /// Свободные и возвращающиеся: столько слотов будет через reuseDelay кадров, если ничего не регистрировать.
+  public var availableSlots: Int { free.count + retired.count }
 
   func bind(_ enc: MTLRenderCommandEncoder) {
     enc.setFragmentBuffer(buffer, offset: 0, index: 2)

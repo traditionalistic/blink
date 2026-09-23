@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum HorizontalAlignment: Float, Sendable { case leading = 0, center = 0.5, trailing = 1 }
 public enum VerticalAlignment: Float, Sendable { case top = 0, center = 0.5, bottom = 1 }
@@ -96,9 +97,15 @@ public struct Image: PrimitiveView, Equatable {
   public var fit = false
   public nonisolated init(url: URL) { source = .file(url) }
   public nonisolated init(data: Data) { source = .data(data) }
-  /// Ресурс бандла по имени с расширением ("logo.png").
+  /// Ресурс бандла по имени с расширением ("logo.png"). Нет такого — лог и пустой источник: картинка не рисуется
+  /// (раньше молча уходили в путь относительно текущей папки процесса).
   public nonisolated init(named name: String, bundle: Bundle = .main) {
-    source = .file(bundle.url(forResource: name, withExtension: nil) ?? URL(fileURLWithPath: name))
+    if let url = bundle.url(forResource: name, withExtension: nil) {
+      source = .file(url)
+    } else {
+      Signposts.diagnostics.error("Image(named:): ресурса \(name, privacy: .public) нет в \(bundle.bundlePath, privacy: .public)")
+      source = .data(Data())
+    }
   }
   public nonisolated func scaledToFit() -> Image { var i = self; i.fit = true; return i }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
