@@ -306,7 +306,14 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
         child(v.content(d))
         if wasNew { cursor = store.elements[Int(prevElement)].nextSibling }   // восстановить позиционный курсор после вставки
       }
-      for (_, old) in box.index { removeElement(old) }
+      // Сортировка перед удалением, а не `for (_, old) in box.index`: порядок обхода Dictionary зависит от
+      // раскладки по бакетам, а она — не только от набора ключей, но и от истории capacity конкретного
+      // экземпляра (removeAll(keepingCapacity:) её не сбрасывает). Тем же данными, тем же скриптом два разных
+      // Scene с нуля (спек §2, replay-тест) на этой строке расходились: свободный слот, который достаётся новой
+      // строке, зависел от порядка удаления старых, а тот — от Dictionary. Сортировка по слоту убирает
+      // зависимость от этой раскладки (элементы этого прохода к этому моменту уже стоят в одном и том же
+      // порядке в обоих запусках).
+      for old in box.index.values.sorted() { removeElement(old) }
       box.index.removeAll(keepingCapacity: true)
       cursor = ElementStore.none
     }
