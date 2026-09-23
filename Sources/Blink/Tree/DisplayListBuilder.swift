@@ -60,6 +60,10 @@ public enum DisplayListBuilder {
           frame = Rect(origin: op.frame.origin + (op.frame.size - s) / 2, size: s)
         }
         list.addQuad(QuadInstance(origin: frame.origin, size: frame.size, tint: SIMD4(1, 1, 1, op.opacity), slot: img.slot))
+      case .pushScroll, .popScroll, .hit:
+        // Сдвиг op-пространства и hit-test — Task 3 (ScrollOffsets, HitTester); здесь только держим switch
+        // исчерпывающим, без трансляции координат.
+        break
       }
     }
   }

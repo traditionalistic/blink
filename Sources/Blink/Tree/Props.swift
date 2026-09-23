@@ -44,6 +44,15 @@
   }
 }
 
+/// Какие жесты принимает цель hit-test'а (PaintProps.hitMask, решение 7).
+@frozen public struct GestureMask: OptionSet, Sendable {
+  public var rawValue: UInt8
+  public init(rawValue: UInt8) { self.rawValue = rawValue }
+  public static let tap       = GestureMask(rawValue: 1)
+  public static let longPress = GestureMask(rawValue: 2)
+  public static let drag      = GestureMask(rawValue: 4)
+}
+
 /// Paint-свойства ноды. Любая нода (и контейнер) рисует свой rect, если isVisible.
 @frozen public struct PaintProps: Equatable, Sendable {
   public var radii: SIMD4<Float>        // tl, tr, br, bl
@@ -57,13 +66,18 @@
   public var opacity: Float             // умножается на альфу примитивов поддерева (спек §6, v1)
   public var gradientAxis: UInt8        // 0 нет, 1 горизонтально, 2 вертикально
   public var clipsChildren: Bool        // scissor по собственному frame для поддерева
+  /// Цель жестов (решение 7): ≠ 0 — snapshot кладёт hit-op с этим id и маской; 0 — нода прозрачна для ввода.
+  /// id выдаёт декларативный слой (ElementStore.register), императивное дерево — кто угодно, кроме 0.
+  public var hitID: UInt32
+  public var hitMask: GestureMask
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,
               borderColor: RGBA = .clear, borderWidth: Float = 0,
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
-              opacity: Float = 1, clipsChildren: Bool = false) {
+              opacity: Float = 1, clipsChildren: Bool = false, hitID: UInt32 = 0, hitMask: GestureMask = []) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
+    self.hitID = hitID; self.hitMask = hitMask
   }
   @inlinable public var hasFill: Bool {
     fill.a > 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)
