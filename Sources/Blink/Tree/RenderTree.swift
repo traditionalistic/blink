@@ -74,6 +74,19 @@ public struct RenderTree: Sendable {
   /// Идущие анимации (решение 1): цели и параметры; presentation — в самих массивах дерева.
   public internal(set) var animations = AnimationTable()
   var settledGhosts: ContiguousArray<Int32> = []   // tick: осевшие призраки, освобождаются после цикла
+  /// Запись анимации раскладки (решение 5 плана 9): origin ребёнка до layout и анимация, с которой ему ехать.
+  struct LayoutFlip: Sendable {
+    var node: Int32
+    var parent: Int32
+    var origin: SIMD2<Float>
+    var animation: Animation
+    var time: Double
+  }
+  /// Записи FLIP текущего прохода и их родители (раз на родителя). Живут от реконсиляции до applyLayoutAnimations.
+  var flips: ContiguousArray<LayoutFlip> = []
+  var flipParents: ContiguousArray<Int32> = []
+
+  public var hasLayoutAnimations: Bool { !flips.isEmpty }
 
   /// Side-массив text-нод (решение 6): нода .text ссылается через Node.payload. shaped пишет layout.
   public struct TextPayload: Sendable {
@@ -260,6 +273,46 @@ public struct RenderTree: Sendable {
     if nodes[n].parent != RenderTree.none { markNeedsLayout(nodes[n].parent) }
   }
 
+  /// Список детей parent меняется под анимацией (решение 5 плана 9): запомнить origin'ы его разложенных живых детей —
+  /// раз за проход. Строки List не участвуют: их frames отсчитаны от base окна, который сам едет при прокрутке.
+  public mutating func recordLayoutAnimation(_ parent: Int32, animation: Animation, time: Double) {
+    guard nodes[Int(parent)].kind != .list, !flipParents.contains(parent) else { return }
+    flipParents.append(parent)
+    var c = nodes[Int(parent)].firstChild
+    while c != RenderTree.none {
+      let k = Int(c)
+      if nodes[k].flags.contains(.laidOut), !nodes[k].flags.contains(.ghost) {
+        flips.append(LayoutFlip(node: c, parent: parent, origin: frames[k].origin, animation: animation, time: time))
+      }
+      c = nodes[k].nextSibling
+    }
+  }
+
+  /// После layout (решение 5 плана 9): ребёнок, чей origin сдвинулся, получает смещение на разницу — presentation
+  /// остаётся на старом месте — и едет к модели смещения. Без аллокаций при сохранённых ёмкостях.
+  public mutating func applyLayoutAnimations() {
+    var i = 0
+    while i < flips.count {
+      let f = flips[i]
+      i += 1
+      let n = Int(f.node)
+      guard nodes[n].kind != .free, nodes[n].parent == f.parent, !nodes[n].flags.contains(.ghost) else { continue }
+      let delta = f.origin - frames[n].origin
+      guard delta != .zero else { continue }
+      let model = modelOffset(f.node)   // до сдвига: у неанимирующейся ноды модель — сами offsets
+      offsets[n] += delta
+      if animations.start(f.node, .offset, current: present(f.node, .offset), to: SIMD4(model.x, model.y, 0, 0),
+                          animation: f.animation, time: f.time) {
+        nodes[n].flags.insert(.animating)
+      } else {
+        offsets[n] = model
+      }
+      paintGeneration &+= 1
+    }
+    flips.removeAll(keepingCapacity: true)
+    flipParents.removeAll(keepingCapacity: true)
+  }
+
   private mutating func free(_ i: Int32) {
     let n = Int(i)
     var c = nodes[n].firstChild
@@ -284,6 +337,7 @@ public struct RenderTree: Sendable {
       }
     }
     if nodes[n].flags.contains(.animating) { animations.removeAll(node: i) }
+    if !flips.isEmpty { flips.removeAll { $0.node == i } }   // слот уйдёт новой ноде — её чужой origin не касается
     nodes[n] = Node(kind: .free, flags: [])
     freeList.append(i)
   }

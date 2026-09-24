@@ -93,6 +93,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
       expected = tree.nodes[Int(expected)].nextSibling
     }
     if expected != n {
+      if let animation { tree.recordLayoutAnimation(parentNode, animation: animation, time: time) }   // решение 5 плана 9
       if tree.nodes[Int(n)].parent != RenderTree.none { tree.detachChild(n) }
       tree.insertChild(n, into: parentNode, after: prevNode)
     }
@@ -141,6 +142,9 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   private mutating func freeNodes(_ e: Int32) {
     let n = store.elements[Int(e)].node
     if n != RenderTree.none {
+      if let animation, tree.nodes[Int(n)].parent != RenderTree.none {
+        tree.recordLayoutAnimation(tree.nodes[Int(n)].parent, animation: animation, time: time)   // соседи съедут (FLIP)
+      }
       // Уход с переходом (решение 3 плана 9): под анимацией прохода нода обёртки едет в removal и остаётся призраком.
       // Приведение типа — только под анимацией: окно List при прокрутке удаляет строки без неё.
       if let animation, let box = store.boxes[Int(e)] as? TransitionBox, !box.transition.removal.isIdentity {
