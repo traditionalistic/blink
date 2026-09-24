@@ -6,7 +6,7 @@ import Blink
 struct AnimTile: View, Equatable {
   let on: Bool
   var body: some View {
-    Rectangle(fill: on ? RGBA(r: 0.95, g: 0.45, b: 0.3) : RGBA(r: 0.25, g: 0.5, b: 0.9), radius: on ? 14 : 3)
+    Rectangle(fill: on ? RGBA(r: 0.95, g: 0.45, b: 0.3) : RGBA(r: 0.25, g: 0.5, b: 0.9), radius: on ? 6 : 3)
       .frame(width: on ? 28 : 18, height: on ? 28 : 18)
       .rotationEffect(.degrees(on ? 45 : 0))
       .offset(y: on ? -4 : 0)
