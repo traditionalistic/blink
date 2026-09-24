@@ -75,6 +75,44 @@ final class ListBenchmark: XCTestCase {
     sem.wait()
   }
 
+  /// Подпроект 7: тот же скролл с включённой accessibility — snapshot собирает записи строк окна. resolve — то, что main
+  /// делает при пересборке элементов (не чаще раза в AccessibilityTuning.rebuildInterval): бюджет main ≤ 1 мс.
+  func testList100kScrollAccessibility() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      let scene = Scene(viewport: SIMD2(393, 852))
+      scene.enableAccessibility()
+      scene.setContent(BenchList())
+      scene.commit()
+      let id = scene.tree.scroll(scene.tree.children(of: scene.root)[0]).id
+      var y = 0.0
+      for _ in 0..<60 { y += 30; scene.scrollOffsets.set(id, SIMD2(0, y)); scene.commit() }   // прогрев
+      var frames: [Double] = [], resolves: [Double] = []
+      for _ in 0..<240 {
+        y += 30
+        scene.scrollOffsets.set(id, SIMD2(0, y))
+        frames.append(seconds { scene.commit() })
+        let items = scene.source.snapshot.accessibility
+        resolves.append(seconds { _ = FrameSnapshot.AccessibilityItem.resolve(items) })
+      }
+      scene.commit()
+      let quiet = MallocCounter.mallocs { _ = scene.commit() }
+      XCTAssertEqual(quiet, 0, "тихий commit с accessibility аллоцирует")
+      frames.sort(); resolves.sort()
+      let items = scene.source.snapshot.accessibility
+      let elements = FrameSnapshot.AccessibilityItem.resolve(items).count
+      let median = frames[frames.count / 2], resolve = resolves[resolves.count / 2]
+      print("list 100k a11y: frame median \(median * 1000) ms, resolve median \(resolve * 1000) ms, \(items.count) items, \(elements) elements, quiet commit allocs \(quiet)")
+      XCTAssertGreaterThan(elements, 20)
+      #if os(iOS) && !targetEnvironment(simulator)
+      XCTAssertLessThan(median, 0.004, "list 100k a11y: UIActor > 4 ms на кадр прокрутки")
+      XCTAssertLessThan(resolve, 0.001, "list 100k a11y: resolve > 1 ms (бюджет main)")
+      #endif
+      sem.signal()
+    }
+    sem.wait()
+  }
+
   /// Render thread: кадр после commit'а (новый snapshot) и кадр «только offset» (UIActor не успел: тот же snapshot,
   /// новый сдвиг). Последний — 0 malloc в Release: сдвиги в переиспользуемом буфере, глифы строк за краем уже
   /// размещены prefetch'ем.
