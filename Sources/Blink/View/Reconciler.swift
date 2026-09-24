@@ -132,7 +132,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 
   /// Удаляет элемент с поддеревом: верхние render-ноды поддерева — removeSubtree (родитель → needsLayout),
   /// слоты элементов — во freeList. Транзакции удалённых здесь не трогаются: слот, который переиспользуют,
-  /// чистит путь создания в match.
+  /// чистит путь создания в match. Под анимацией прохода обёртка перехода уходит призраком (решение 3 плана 9).
   mutating func removeElement(_ e: Int32) {
     freeNodes(e)
     store.remove(e)
@@ -140,7 +140,17 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 
   private mutating func freeNodes(_ e: Int32) {
     let n = store.elements[Int(e)].node
-    if n != RenderTree.none { tree.removeSubtree(n); return }
+    if n != RenderTree.none {
+      // Уход с переходом (решение 3 плана 9): под анимацией прохода нода обёртки едет в removal и остаётся призраком.
+      // Приведение типа — только под анимацией: окно List при прокрутке удаляет строки без неё.
+      if let animation, let box = store.boxes[Int(e)] as? TransitionBox, !box.transition.removal.isIdentity {
+        applyTransition(n, box.transition.removal, animation: animation)
+        tree.beginRemoval(n)
+      } else {
+        tree.removeSubtree(n)
+      }
+      return
+    }
     var c = store.elements[Int(e)].firstChild
     while c != ElementStore.none { freeNodes(c); c = store.elements[Int(c)].nextSibling }
   }
@@ -172,6 +182,16 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 
   mutating func setLayout(_ n: Int32, _ l: LayoutProps, created: Bool) {
     tree.setLayout(n, l, animation: created ? nil : animation, time: time)
+  }
+
+  /// Состояние перехода на ноду обёртки (решение 3 плана 9): opacity — в paint, offset — смещение ноды, масштаб, якорь и
+  /// сдвиг — её трансформ. animation nil — сразу.
+  mutating func applyTransition(_ n: Int32, _ s: TransitionState, animation: Animation?) {
+    var p = tree.modelPaint(n)
+    p.opacity = s.opacity
+    tree.setPaint(n, p, animation: animation, time: time)
+    tree.setOffset(n, s.offset, animation: animation, time: time)
+    tree.setTransform(n, Transform2D(scale: s.scale, anchor: s.anchor, translation: s.shift), animation: animation, time: time)
   }
 
   // MARK: - Примитивы
