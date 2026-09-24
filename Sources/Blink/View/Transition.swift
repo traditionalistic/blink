@@ -66,6 +66,8 @@ final class TransitionBox: ElementBox {
 /// Переход поддерева (решение 3 плана 9): обёртка .zstack. Новая под анимацией прохода — встаёт в insertion и едет к
 /// тождеству (с якорем insertion); уходящая под анимацией — едет в removal призраком (Reconciler.freeNodes). Обёртка —
 /// как у opacity/offset: tight-constraints родителя ребёнку приходят ослабленными.
+/// Приход — только если родительская нода уже разложена (как у SwiftUI анимируется переход самой вставленной view):
+/// переходы внутри поддерева, вставленного целиком, первый маунт и свежие строки List появляются сразу.
 public struct _TransitionModifier<Content: View>: PrimitiveView {
   let transition: AnyTransition
   let content: Content
@@ -75,7 +77,8 @@ public struct _TransitionModifier<Content: View>: PrimitiveView {
     box.transition = view.transition
     let n = r.store.elements[Int(e)].node
     let insertion = view.transition.insertion
-    if created, let animation = r.animation, !insertion.isIdentity {
+    if created, let animation = r.animation, !insertion.isIdentity,
+       r.tree.nodes[Int(r.parentNode)].flags.contains(.laidOut) {
       r.applyTransition(n, insertion, animation: nil)
       r.applyTransition(n, TransitionState(anchor: insertion.anchor), animation: animation)
     }

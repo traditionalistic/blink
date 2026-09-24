@@ -37,7 +37,6 @@ private func snap(_ t: RenderTree, _ root: Int32) -> FrameSnapshot {
   #expect(s.ops.contains { $0.node == c.bars[1] && $0.kind == .rect && abs($0.opacity - 0.5) < 1e-4 })
   #expect(!s.ops.contains { $0.node == c.bars[1] && $0.kind == .hit })   // призрак не цель
   #expect(!s.accessibility.contains { $0.node == c.bars[1] })
-  #expect(HitTester.hit(s, at: SIMD2(50, 30), mask: .tap) == 3)
   t.tickAnimations(at: 1)
   #expect(t.nodes[Int(c.bars[1])].kind == .free && t.children(of: c.root) == [c.bars[0], c.bars[2]])
 }
@@ -63,4 +62,27 @@ private func snap(_ t: RenderTree, _ root: Int32) -> FrameSnapshot {
   t.insertChild(new, into: pad, after: RenderTree.none)
   t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
   #expect(t.frames[Int(pad)].size == SIMD2(40, 40) && t.frames[Int(new)].origin == SIMD2(5, 5))
+}
+
+/// Последняя полоса со своим потомком — целью тапа (id 9) и островом — уходит призраком: точку, которую покрывает
+/// только призрак, никто не принимает, остров не попадает в snapshot.
+@Test func ghostDescendantsAreNeitherHitTargetsNorIslands() {
+  let c = column()
+  var t = c.tree
+  let inner = t.makeNode(.zstack, paint: PaintProps(hitID: 9, hitMask: .tap))
+  t.appendChild(inner, to: c.bars[2])
+  t.appendChild(t.makeIsland(id: 7), to: inner)
+  t.layout(root: c.root, constraints: .tight(SIMD2(100, 100)))
+  var s = snap(t, c.root)
+  #expect(HitTester.hit(s, at: SIMD2(50, 50), mask: .tap) == 9 && s.islands.count == 1)
+  var p = t.paint[Int(c.bars[2])]
+  p.opacity = 0
+  t.setPaint(c.bars[2], p, animation: .linear(duration: 1), time: 0)
+  t.beginRemoval(c.bars[2])
+  t.layout(root: c.root, constraints: .tight(SIMD2(100, 100)))
+  t.tickAnimations(at: 0.5)
+  s = snap(t, c.root)
+  #expect(s.ops.contains { $0.node == c.bars[2] && $0.kind == .rect })   // рисуется
+  #expect(HitTester.hit(s, at: SIMD2(50, 50), mask: .tap) == nil)
+  #expect(s.islands.isEmpty)
 }

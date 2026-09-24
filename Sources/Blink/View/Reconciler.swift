@@ -189,13 +189,15 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   }
 
   /// Состояние перехода на ноду обёртки (решение 3 плана 9): opacity — в paint, offset — смещение ноды, масштаб, якорь и
-  /// сдвиг — её трансформ. animation nil — сразу.
+  /// сдвиг — её трансформ. animation nil — сразу. Состояние без масштаба якорь не трогает: уход `.opacity` посреди прихода
+  /// `.scale(anchor: .topLeading)` иначе перенёс бы якорь доезжающего масштаба в центр — рамка прыгнула бы.
   mutating func applyTransition(_ n: Int32, _ s: TransitionState, animation: Animation?) {
     var p = tree.modelPaint(n)
     p.opacity = s.opacity
     tree.setPaint(n, p, animation: animation, time: time)
     tree.setOffset(n, s.offset, animation: animation, time: time)
-    tree.setTransform(n, Transform2D(scale: s.scale, anchor: s.anchor, translation: s.shift), animation: animation, time: time)
+    let anchor = s.scale == SIMD2(1, 1) ? tree.modelTransform(n).anchor : s.anchor
+    tree.setTransform(n, Transform2D(scale: s.scale, anchor: anchor, translation: s.shift), animation: animation, time: time)
   }
 
   // MARK: - Примитивы
