@@ -59,6 +59,35 @@ private func snapshot(_ paint: PaintProps, opacity: Float = 1,
   #expect(list.rects.capacity == cap && list.rects.count == 1)
 }
 
+/// Экранные преобразования кадра (решение 4 плана 8): инстанс строки внутри прокрученного скролла под трансформом строки
+/// попадает на экран туда же, куда его кладёт hit-test. Скролл 100×100, строки по 50 pt, строка 3 (op 150…200) ×0.5
+/// вокруг центра (50, 175); сдвиг скролла 150 → образ на экране 25…75 × 12.5…37.5.
+@Test func builderLoadsScreenTransformsWithScrollShift() throws {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack)
+  let s = t.makeScroll(.vertical)
+  t.appendChild(s, to: root)
+  var rows: [Int32] = []
+  for _ in 0..<10 {
+    let r = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 50), maxSize: SIMD2(100, 50)), paint: PaintProps(fill: .white))
+    t.appendChild(r, to: s); rows.append(r)
+  }
+  t.setTransform(rows[3], Transform2D(scale: SIMD2(0.5, 0.5)))
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  t.setScrollOffset(s, SIMD2(0, 150))
+  var snap = FrameSnapshot()
+  SnapshotBuilder.build(t, root: root, viewport: SIMD2(100, 100), into: &snap)
+  var list = DisplayList()
+  DisplayListBuilder.build(snap, into: &list)
+  let op = try #require(snap.ops.first { $0.node == rows[3] && $0.kind == .rect })
+  let inst = try #require(list.rects.first { $0.transform != 0 })
+  #expect(inst.transform == UInt32(op.transform) && list.transforms.count == snap.transforms.count)
+  let g = list.transforms[Int(inst.transform)]
+  #expect(g.bounds(Rect(origin: inst.origin, size: inst.size)) == Rect(x: 25, y: 12.5, width: 50, height: 25))
+  var manual = DisplayList()
+  #expect(manual.addTransform(g) == 1 && manual.transforms == [.identity, g])
+}
+
 @Test func snapshotSourceSkipsUnchangedGeneration() {
   let src = SnapshotSource(clearColor: .white)
   var frame = FrameBatches()

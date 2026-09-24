@@ -82,6 +82,18 @@ private func rect(_ a: Float = 1, radius: Float = 0) -> RectInstance {
   #expect(out.rects[one].depth < out.rects[one + 1].depth)   // внутри clip: front-to-back
 }
 
+/// Непрозрачный проход рисует без AA: повёрнутый rect там дал бы рваные края (решение 4 плана 8).
+@Test func transformedRectSkipsTheOpaquePass() {
+  var l = DisplayList()
+  let k = l.addTransform(Transform2D(rotation: 0.3).affine(in: Rect(x: 0, y: 0, width: 10, height: 10)))
+  l.addRect(RectInstance(origin: .zero, size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1), transform: k))
+  l.addRect(RectInstance(origin: SIMD2(20, 0), size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1)))
+  var f = FrameBatches()
+  BatchBuilder.build(l, into: &f)
+  #expect(f.opaque.count == 1 && f.transparent.count == 1 && f.transforms.count == 2)
+  #expect(f.rects[Int(f.transparent[0].start)].transform == 1)
+}
+
 @Test func buildEmptyListProducesEmptyBatches() {
   var out = FrameBatches()
   BatchBuilder.build(DisplayList(), into: &out)

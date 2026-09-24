@@ -15,6 +15,7 @@ public final class Renderer: @unchecked Sendable {
   private let rects: RingBuffer
   private let quads: RingBuffer
   private let uniforms: RingBuffer
+  private let affines: RingBuffer
   public let textures: TextureTable
   /// Внутри — несинхронизированные словари (кэш глифов, состояния картинок), которые мутирует `nextFrame`
   /// поставщика кадров: ресурсы одного Renderer'а ведёт не больше одного FrameSource одновременно.
@@ -64,6 +65,7 @@ public final class Renderer: @unchecked Sendable {
     rects = RingBuffer(device: d, label: "rects", initialLength: 4096 * MemoryLayout<RectInstance>.stride)
     quads = RingBuffer(device: d, label: "quads", initialLength: 4096 * MemoryLayout<QuadInstance>.stride)
     uniforms = RingBuffer(device: d, label: "uniforms", initialLength: 256)
+    affines = RingBuffer(device: d, label: "transforms", initialLength: 256 * MemoryLayout<Affine2D>.stride)
     textures = TextureTable(device: d)
     glyphs = GlyphAtlas(device: d, textures: textures)
     images = ImageStore(device: d, textures: textures)
@@ -100,8 +102,10 @@ public final class Renderer: @unchecked Sendable {
     let rectBuf = rects.write(frame.rects)
     let quadBuf = quads.write(frame.quads)
     let uniBuf = uniforms.write(u)
+    let xfBuf = affines.write(frame.transforms)
     enc.setVertexBuffer(uniBuf, offset: 0, index: 1)
     enc.setFragmentBuffer(uniBuf, offset: 0, index: 1)
+    enc.setVertexBuffer(xfBuf, offset: 0, index: 3)
     bindTextures(enc)
 
     let scale = u.scale

@@ -8,12 +8,18 @@ struct RectInstance {
   float4 radii;          // tl, tr, br, bl
   float4 color0; float4 color1; float4 borderColor;
   float borderWidth; float blur; float gradientAxis; float depth;
+  uint transform; float pad0; float pad1; float pad2;
 };
 
 struct QuadInstance {
   float2 origin; float2 size; float2 uv0; float2 uv1;
-  float4 tint; uint slot; float depth; float2 pad;
+  float4 tint; uint slot; float depth; uint transform; float pad;
 };
+
+// Преобразование инстанса (решение 4 плана 8): p ↦ c0·p.x + c1·p.y + t. Зеркало Swift Affine2D, 24 байта.
+struct Affine { float2 c0; float2 c1; float2 t; };
+
+static inline float2 apply(constant Affine& a, float2 p) { return a.c0 * p.x + a.c1 * p.y + a.t; }
 
 // ponytail: 256 слотов; поднять или сделать страницы, когда упрёмся. Обязана совпадать с Swift
 // TextureTable.capacity (там же — комментарий, указывающий обратно на kTextureSlots).
@@ -30,17 +36,22 @@ static inline float4 to_clip(float2 p, constant Uniforms& u, float depth) {
   return float4(ndc.x, -ndc.y, depth, 1.0);
 }
 
-struct RectVarying { float4 position [[position]]; float2 local; uint iid [[flat]]; };
+struct RectVarying { float4 position [[position]]; float2 local; float px [[flat]]; uint iid [[flat]]; };
 
 vertex RectVarying rect_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                constant RectInstance* rects [[buffer(0)]],
-                               constant Uniforms& u [[buffer(1)]]) {
+                               constant Uniforms& u [[buffer(1)]],
+                               constant Affine* transforms [[buffer(3)]]) {
   RectInstance r = rects[iid];
-  float pad = kOpaque ? 0.0 : max(r.blur * 3.0, 1.0 / u.scale); // тень выходит за bounds; AA-ramp нужен запас в 1px
+  constant Affine& a = transforms[r.transform];
+  // Пиксель экрана в точках rect'а: масштаб преобразования — корень из |det|. AA и запас вершин — в этих точках.
+  float px = 1.0 / (u.scale * max(sqrt(abs(a.c0.x * a.c1.y - a.c1.x * a.c0.y)), 1e-4));
+  float pad = kOpaque ? 0.0 : max(r.blur * 3.0, px); // тень выходит за bounds; AA-ramp нужен запас в 1px
   float2 local = unit_corner(vid) * (r.size + 2.0 * pad) - pad;
   RectVarying o;
-  o.position = to_clip(r.origin + local, u, r.depth);
+  o.position = to_clip(apply(a, r.origin + local), u, r.depth);
   o.local = local;
+  o.px = px;
   o.iid = iid;
   return o;
 }
@@ -55,12 +66,11 @@ static inline float sd_rounded_box(float2 p, float2 halfSize, float4 radii) {
 }
 
 fragment float4 rect_fragment(RectVarying in [[stage_in]],
-                              constant RectInstance* rects [[buffer(0)]],
-                              constant Uniforms& u [[buffer(1)]]) {
+                              constant RectInstance* rects [[buffer(0)]]) {
   RectInstance r = rects[in.iid];
   float2 halfSize = r.size * 0.5;
   float d = sd_rounded_box(in.local - halfSize, halfSize, r.radii);
-  float px = 1.0 / u.scale;
+  float px = in.px;
 
   float4 fill = r.color0;
   if (r.gradientAxis > 0.5) {
@@ -91,11 +101,12 @@ struct QuadVarying { float4 position [[position]]; float2 uv; uint iid [[flat]];
 
 vertex QuadVarying quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                constant QuadInstance* quads [[buffer(0)]],
-                               constant Uniforms& u [[buffer(1)]]) {
+                               constant Uniforms& u [[buffer(1)]],
+                               constant Affine* transforms [[buffer(3)]]) {
   QuadInstance q = quads[iid];
   float2 c = unit_corner(vid);
   QuadVarying o;
-  o.position = to_clip(q.origin + c * q.size, u, q.depth);
+  o.position = to_clip(apply(transforms[q.transform], q.origin + c * q.size), u, q.depth);
   o.uv = mix(q.uv0, q.uv1, c);
   o.iid = iid;
   return o;

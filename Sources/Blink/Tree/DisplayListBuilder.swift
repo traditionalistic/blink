@@ -5,9 +5,12 @@ public enum DisplayListBuilder {
   /// offset UIActor (headless-тесты). Текст и картинки вне текущего clip не рисуются, но готовятся (решение 4):
   /// глифы растеризуются в атлас, декод запрашивается — prefetch строк за краем скролла. Rect'ы режет scissor.
   /// opacity умножает альфу каждого примитива (спек §6, v1).
+  /// Преобразования (решение 4 плана 8): в начале кадра `list.transforms` — экранные преобразования snapshot'а под
+  /// сдвиги скроллов, индекс у инстанса — индекс op'а; текст и картинки культятся по образу.
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
                            scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
+    list.loadTransforms(s, deltas: scrollDeltas)
     // Индексный цикл, а не for-in: в Debug for-in по ContiguousArray идёт через witness-корутину
     // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.
     var i = 0
@@ -16,7 +19,8 @@ public enum DisplayListBuilder {
       i += 1
       let frame = op.frame.offset(by: -list.translation)
       switch op.kind {
-      case .pushClip: list.pushClip(frame)
+      case .pushClip:
+        list.pushClip(op.transform == 0 ? frame : list.transforms[Int(op.transform)].bounds(frame))
       case .popClip: list.popClip()
       case .pushScroll:
         let k = Int(op.paint)
@@ -24,17 +28,18 @@ public enum DisplayListBuilder {
       case .popScroll: list.popTranslation()
       case .hit: break
       case .rect:
+        let xf = UInt32(op.transform)
         let p = s.paint[Int(op.paint)]
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
         if p.hasShadow {
           list.addRect(RectInstance(origin: frame.origin + p.shadowOffset, size: frame.size, radii: p.radii,
-                                    color0: p.shadowColor.simd * a, blur: p.shadowBlur))
+                                    color0: p.shadowColor.simd * a, blur: p.shadowBlur, transform: xf))
         }
         if p.hasFill {
           list.addRect(RectInstance(origin: frame.origin, size: frame.size, radii: p.radii,
                                     color0: p.fill.simd * a, color1: p.gradientAxis == 0 ? nil : p.fill2.simd * a,
                                     borderColor: p.borderColor.simd * a, borderWidth: p.borderWidth,
-                                    gradientAxis: Float(p.gradientAxis)))
+                                    gradientAxis: Float(p.gradientAxis), transform: xf))
         }
       case .text:
         guard let glyphs else { break }
@@ -42,7 +47,8 @@ public enum DisplayListBuilder {
         let run = s.texts[Int(op.paint)]
         let t = run.shaped
         if t.placedEpoch != glyphs.epoch { place(t, scale: scale, in: glyphs) }
-        guard frame.intersects(list.currentClip) else { break }   // prefetch: глифы уже в атласе, квады не нужны
+        let xf = UInt32(op.transform)
+        guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }   // prefetch: глифы уже в атласе, квады не нужны
         // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5 плана 4).
         let o = SIMD2((frame.origin.x * scale).rounded(), (frame.origin.y * scale).rounded())
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
@@ -55,21 +61,22 @@ public enum DisplayListBuilder {
           let p = placed[g]
           g += 1
           list.addQuad(QuadInstance(origin: (o + p.origin) * inv, size: p.size * inv, uv0: p.uv0, uv1: p.uv1,
-                                    tint: p.isColor ? a : tint, slot: glyphs.slot))
+                                    tint: p.isColor ? a : tint, slot: glyphs.slot, transform: xf))
         }
       case .image:
         guard let images else { break }
         let (id, fit) = ImagePayload.decode(op.paint)
         let px = frame.size * scale
         guard let img = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up))) else { break }
-        guard frame.intersects(list.currentClip) else { break }   // декод запрошен или готов, квад — только на экране
+        let xf = UInt32(op.transform)
+        guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }   // декод запрошен или готов, квад — только на экране
         var f = frame
         if fit {   // вписать по центру с сохранением пропорций
           let k = min(frame.size.x / img.size.x, frame.size.y / img.size.y)
           let sz = img.size * k
           f = Rect(origin: frame.origin + (frame.size - sz) / 2, size: sz)
         }
-        list.addQuad(QuadInstance(origin: f.origin, size: f.size, tint: SIMD4(1, 1, 1, op.opacity), slot: img.slot))
+        list.addQuad(QuadInstance(origin: f.origin, size: f.size, tint: SIMD4(1, 1, 1, op.opacity), slot: img.slot, transform: xf))
       }
     }
   }

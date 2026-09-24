@@ -17,6 +17,7 @@ public struct FrameBatches: Sendable {
   public internal(set) var clips: ContiguousArray<Rect> = []
   public internal(set) var opaque: ContiguousArray<Batch> = []
   public internal(set) var transparent: ContiguousArray<Batch> = []
+  public internal(set) var transforms: ContiguousArray<Affine2D> = []
   var opaqueKeys: ContiguousArray<OpaqueKey> = []     // scratch
   var opaqueSorted: ContiguousArray<OpaqueKey> = []   // scratch
   var clipStarts: ContiguousArray<Int32> = []         // scratch
@@ -29,15 +30,17 @@ public struct FrameBatches: Sendable {
     rects.removeAll(keepingCapacity: true); quads.removeAll(keepingCapacity: true)
     clips.removeAll(keepingCapacity: true)
     opaque.removeAll(keepingCapacity: true); transparent.removeAll(keepingCapacity: true)
+    transforms.removeAll(keepingCapacity: true)
     opaqueKeys.removeAll(keepingCapacity: true); opaqueSorted.removeAll(keepingCapacity: true)
     clipStarts.removeAll(keepingCapacity: true)
   }
 }
 
 public enum BatchBuilder {
+  /// Трансформированный rect — в прозрачный проход: в непрозрачном нет AA (решение 4 плана 8).
   static func isOpaque(_ r: RectInstance) -> Bool {
     r.color0.w >= 1 && (r.gradientAxis == 0 || r.color1.w >= 1)
-      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero
+      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero && r.transform == 0
   }
 
   /// Чистая функция: `out` полностью определяется `list`.
@@ -46,6 +49,7 @@ public enum BatchBuilder {
   public static func build(_ list: DisplayList, into out: inout FrameBatches) {
     out.reset()
     out.clips.append(contentsOf: list.clips)
+    out.transforms.append(contentsOf: list.transforms)
     let n = list.items.count
     let scale = 1 / Float(n + 1)
 

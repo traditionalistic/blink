@@ -19,6 +19,11 @@ public struct DisplayList: Sendable {
   public private(set) var translation: SIMD2<Float> = .zero
   private var translations: ContiguousArray<SIMD2<Float>> = []
 
+  /// Экранные преобразования инстансов кадра (решение 4 плана 8): индекс — тот же, что у op'а в snapshot'е; 0 — тождество.
+  public private(set) var transforms: ContiguousArray<Affine2D> = [.identity]
+  /// Скретч суммарных сдвигов скроллов для loadTransforms.
+  private var shifts: ContiguousArray<SIMD2<Float>> = []
+
   public init() {}
 
   public var currentClip: Rect { clips[Int(clipStack[clipStack.count - 1])] }
@@ -30,6 +35,7 @@ public struct DisplayList: Sendable {
     clips.removeAll(keepingCapacity: true); clips.append(.infinite)
     clipStack.removeAll(keepingCapacity: true); clipStack.append(0)
     translations.removeAll(keepingCapacity: true); translation = .zero
+    transforms.removeAll(keepingCapacity: true); transforms.append(.identity)
   }
 
   public mutating func addRect(_ r: RectInstance) {
@@ -60,5 +66,16 @@ public struct DisplayList: Sendable {
   public mutating func popTranslation() {
     precondition(!translations.isEmpty, "popTranslation without pushTranslation")
     translation = translations.removeLast()
+  }
+
+  /// Экранные преобразования кадра из snapshot'а под сдвиги скроллов (решение 4 плана 8): см. FrameSnapshot.screenTransforms.
+  public mutating func loadTransforms(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>>) {
+    s.screenTransforms(deltas: deltas, into: &transforms, shifts: &shifts)
+  }
+
+  /// Преобразование для ручной сборки списка (тесты): индекс для `RectInstance/QuadInstance.transform`.
+  public mutating func addTransform(_ a: Affine2D) -> UInt32 {
+    transforms.append(a)
+    return UInt32(transforms.count - 1)
   }
 }

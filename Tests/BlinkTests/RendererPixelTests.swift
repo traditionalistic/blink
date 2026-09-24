@@ -127,6 +127,27 @@ private let blue = SIMD4<Float>(0, 0, 1, 1)
   #expect(near(px[4, 4], 0, 128, 0, a: 255))
 }
 
+/// Квадрат 20×20 с центром (32, 32), повёрнутый на 45°: ромб с полудиагональю 14.1.
+@Test func rotatedRectIsADiamond() throws {
+  let px = try PixelHarness.render(size: (64, 64)) { l in
+    let k = l.addTransform(Transform2D(rotation: .pi / 4).affine(in: Rect(x: 22, y: 22, width: 20, height: 20)))
+    l.addRect(RectInstance(origin: SIMD2(22, 22), size: SIMD2(20, 20), color0: red, transform: k))
+  }
+  #expect(near(px[32, 32], 255, 0, 0))
+  #expect(near(px[32, 19], 255, 0, 0))                                    // у верхней вершины: |dx| + |dy| = 13 < 14.1
+  #expect(near(px[23, 23], 0, 0, 0))                                      // угол исходного квадрата — вне ромба
+}
+
+/// Квадрат 10×10 с центром (32, 32), ×2: образ 22…42, края — AA в локальных точках (не шире пикселя экрана).
+@Test func scaledRectGrowsAroundItsAnchor() throws {
+  let px = try PixelHarness.render(size: (64, 64)) { l in
+    let k = l.addTransform(Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 27, y: 27, width: 10, height: 10)))
+    l.addRect(RectInstance(origin: SIMD2(27, 27), size: SIMD2(10, 10), color0: red, transform: k))
+  }
+  #expect(near(px[22, 32], 255, 0, 0) && near(px[41, 32], 255, 0, 0))
+  #expect(near(px[21, 32], 0, 0, 0) && near(px[42, 32], 0, 0, 0))
+}
+
 @Test func scissorWithScale() throws {
   let px = try PixelHarness.render(size: (64, 64), scale: 2) { l in
     l.pushClip(Rect(x: 0, y: 0, width: 16, height: 16))   // points → 32x32 пикселей

@@ -60,6 +60,21 @@ func mixedRectAndQuadInOneEncode() throws {
   #expect(near(px[14, 2], 0, 255, 0))
 }
 
+/// Квад 8×8 с центром (8, 8), ×2: шахматка растягивается на весь таргет 16×16.
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func scaledQuadCoversItsImage() throws {
+  let ctx = try MetalContext.make()
+  let renderer = try Renderer(context: ctx)
+  let slot = renderer.textures.register(PixelHarness.makeTexture(ctx.device, width: 2, height: 2, bgra: checker))
+  let px = try PixelHarness.render(size: (16, 16), renderer: renderer) { l in
+    let k = l.addTransform(Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 4, y: 4, width: 8, height: 8)))
+    l.addQuad(QuadInstance(origin: SIMD2(4, 4), size: SIMD2(8, 8), slot: slot, transform: k))
+  }
+  #expect(near(px[1, 1], 255, 0, 0))
+  #expect(near(px[14, 1], 0, 255, 0))
+  #expect(near(px[14, 14], 255, 255, 255))
+}
+
 @Test func textureTableReusesFreedSlots() throws {
   let ctx = try MetalContext.make()
   let table = TextureTable(device: ctx.device)
