@@ -21,6 +21,7 @@ extension RenderTree {
     case .spacer: size = c.min                       // в стеке растёт через flexGrow, см. layoutStack
     case .text: size = layoutText(n, c)
     case .image: size = c.biggest                   // без intrinsic size (решение 8): как rect
+    case .island: size = c.biggest                  // остров: размер задаёт .frame() (решение 7 плана 7)
     case .padding: size = layoutPadding(n, c)
     case .frame: size = layoutFrame(n, c)
     case .zstack: size = layoutZStack(n, c)

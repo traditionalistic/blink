@@ -69,6 +69,16 @@ public struct FrameSnapshot: Sendable {
     public var mask: GestureMask
   }
 
+  /// Остров кадра (решение 7 плана 7): видимый лист .island. Main кладёт его UIView в контейнер (сцена или контент
+  /// UIScrollView скролла `container`) по origin/size с прозрачностью opacity.
+  public struct IslandItem: Equatable, Sendable {
+    public var id: UInt32
+    public var container: Int32
+    public var origin: SIMD2<Double>
+    public var size: SIMD2<Float>
+    public var opacity: Float
+  }
+
   public var generation: UInt64 = 0
   public var viewport: SIMD2<Float> = .zero
   public internal(set) var ops: ContiguousArray<Op> = []
@@ -78,6 +88,8 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var hits: ContiguousArray<HitTarget> = []
   /// Accessibility кадра (решения 2–4 плана 7): пусто, пока сцене не включили accessibility.
   public internal(set) var accessibility: ContiguousArray<AccessibilityItem> = []
+  /// Острова кадра (решение 7 плана 7): видимые листья .island. Metal их не рисует — main кладёт их UIView сам.
+  public internal(set) var islands: ContiguousArray<IslandItem> = []
 
   public init() {}
 
@@ -88,6 +100,7 @@ public struct FrameSnapshot: Sendable {
     scrolls.removeAll(keepingCapacity: true)
     hits.removeAll(keepingCapacity: true)
     accessibility.removeAll(keepingCapacity: true)
+    islands.removeAll(keepingCapacity: true)
   }
 }
 
@@ -100,6 +113,7 @@ public enum SnapshotBuilder {
   /// UIActor плюс snapshotOverscan экранов (решения 3, 4). Нода с hitID даёт .hit-op перед своими op'ами.
   /// Смещение ноды (`RenderTree.offsets`) сдвигает её frame и поддерево.
   /// `accessibility` — собрать записи accessibility (решение 3 плана 7); выключено — ни записей, ни поиска.
+  /// Лист .island — запись в `islands`, не op.
   /// `generation` не трогает — её ставит владелец.
   public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, accessibility: Bool = false,
                            into out: inout FrameSnapshot) {
@@ -141,6 +155,19 @@ public enum SnapshotBuilder {
       // Квад на весь frame; слот/декод — render thread (решение 8 плана 4). Свой rect не рисует.
       if tree.nodes[n].payload != RenderTree.none, frame.intersects(clip) {
         out.ops.append(Op(kind: .image, node: i, paint: tree.nodes[n].payload, opacity: a, frame: frame))
+      }
+      return
+    case .island:
+      // Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по frame.
+      if tree.nodes[n].payload != RenderTree.none, frame.intersects(clip) {
+        let origin = containerOrigin(frame, scroll < 0 ? nil : out.scrolls[Int(scroll)])
+        out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: tree.nodes[n].payload), container: scroll,
+                                                    origin: origin, size: frame.size, opacity: a))
+        if access == -1 {
+          out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .island, node: i, owner: -1, container: scroll,
+                                                                    origin: origin, size: frame.size,
+                                                                    index: tree.nodes[n].payload, props: AccessibilityProps()))
+        }
       }
       return
     default: break
@@ -194,7 +221,7 @@ public enum SnapshotBuilder {
     case .zstack where node.payload != RenderTree.none:
       props = tree.accessibility[Int(node.payload)]
       if props.hidden { return noAccess }
-    case .scroll, .list:
+    case .scroll, .list, .island:
       return access
     default:
       let p = tree.paint[n]

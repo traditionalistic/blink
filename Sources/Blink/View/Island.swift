@@ -1,0 +1,85 @@
+import Synchronization
+
+/// Остров (спек §11, решение 7 плана 7) — аналог UIViewRepresentable без UIKit в ядре: значение, которое UIActor отдаёт
+/// main, а main строит и обновляет по нему свой view. На iOS реализуется через UIViewRepresentable; тесты на Mac — своими
+/// типами. Лист .island заполняет constraints (размер — .frame()), Metal его не рисует: view лежит поверх.
+public protocol _Island: PrimitiveView, Sendable {
+  @MainActor func _makeView() -> AnyObject
+  @MainActor func _updateView(_ view: AnyObject)
+}
+
+extension _Island {
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) { r.island(view) }
+}
+
+/// Острова сцены (решение 7 плана 7): UIActor пишет содержимое при реконсиляции, main читает при синхронизации зеркала.
+/// `version` растёт на каждое изменение — Scene по нему решает, звать ли наблюдателя зеркала.
+public final class IslandRegistry: Sendable {
+  public struct Entry: Sendable {
+    public let content: any _Island
+    /// Версия реестра на момент записи: main зовёт _updateView, когда его view видел меньшую.
+    public let version: UInt64
+  }
+
+  private struct State {
+    var entries: [UInt32: Entry] = [:]
+    var nextID: UInt32 = 0
+    var version: UInt64 = 0
+  }
+
+  private let state = Mutex(State())
+
+  public init() {}
+
+  /// Что main должен знать об острове id; nil — остров удалён.
+  public func entry(_ id: UInt32) -> Entry? { state.withLock { $0.entries[id] } }
+
+  public var version: UInt64 { state.withLock { $0.version } }
+
+  /// Новый остров → его id. 0 и UInt32.max пропускаются: 0 — «нет», а max в payload ноды совпал бы с RenderTree.none.
+  func add(_ content: any _Island) -> UInt32 {
+    state.withLock { s in
+      repeat { s.nextID &+= 1 } while s.nextID == 0 || s.nextID == .max
+      s.version &+= 1
+      s.entries[s.nextID] = Entry(content: content, version: s.version)
+      return s.nextID
+    }
+  }
+
+  func update(_ id: UInt32, _ content: any _Island) {
+    state.withLock { s in
+      s.version &+= 1
+      s.entries[id] = Entry(content: content, version: s.version)
+    }
+  }
+
+  func remove(_ id: UInt32) {
+    state.withLock { s in
+      guard s.entries.removeValue(forKey: id) != nil else { return }
+      s.version &+= 1
+    }
+  }
+}
+
+/// Бокс элемента-острова: id в реестре; освобождение элемента убирает остров (main снимет view).
+final class IslandBox: ElementBox {
+  let registry: IslandRegistry
+  var id: UInt32 = 0
+  init(_ registry: IslandRegistry) { self.registry = registry }
+  override func willFree() { registry.remove(id) }
+}
+
+extension Reconciler {
+  /// Лист .island (решение 7 плана 7): создание элемента выдаёт id, каждая реконсиляция кладёт новое содержимое — main
+  /// позовёт _updateView.
+  mutating func island<V: _Island>(_ view: V) {
+    guard let islands else { preconditionFailure("\(V.self): остров вне Scene — у Reconciler нет IslandRegistry") }
+    let (e, created) = match(V.self, node: .island) { IslandBox(islands) }
+    let box = unsafeDowncast(store.boxes[Int(e)]!, to: IslandBox.self)
+    if created { box.id = islands.add(view) } else { islands.update(box.id, view) }
+    let n = store.elements[Int(e)].node
+    tree.setIsland(n, id: box.id)
+    place(n)
+    finish(e)
+  }
+}

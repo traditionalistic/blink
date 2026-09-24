@@ -47,6 +47,11 @@ import Synchronization
   /// Геометрия скроллов, о которой уже сообщили наблюдателю зеркала (решение 9 плана 5, решение 6 плана 7).
   private var notifiedScrolls = ContiguousArray<FrameSnapshot.ScrollInfo>()
   private nonisolated let mirrorObserver = Mutex<(@Sendable () -> Void)?>(nil)
+  /// Острова сцены (решение 7 плана 7): реконсиляция пишет, host на main читает.
+  public nonisolated let islands = IslandRegistry()
+  /// Острова кадра и версия реестра, о которых уже сообщили наблюдателю зеркала.
+  private var notifiedIslands = ContiguousArray<FrameSnapshot.IslandItem>()
+  private var notifiedIslandsVersion: UInt64 = 0
   /// Accessibility нужна (решение 3 плана 7): host включает на первом запросе дерева accessibility. Выключена — snapshot
   /// её не собирает, и сцена без ассистивных технологий не платит ничего. ponytail: не выключается.
   private nonisolated let accessibilityWanted = Atomic<Bool>(false)
@@ -147,6 +152,7 @@ import Synchronization
     r.rootNode = root
     r.time = time
     r.animation = animation
+    r.islands = islands
     committing = true
     body(&r)
     committing = false
@@ -240,14 +246,25 @@ import Synchronization
     tree.freedScrollIDs.removeAll(keepingCapacity: true)
   }
 
-  /// После publish: зеркало на main устарело (решение 6 плана 7) — позвать наблюдателя вне замка. Копия скроллов — не
-  /// делить буфер с `back`, иначе следующий reset аллоцирует.
-  private func notifyMirror() {
-    var changed = publishedAccessibility
-    if !FrameSnapshot.ScrollInfo.sameGeometry(back.scrolls, notifiedScrolls) {
-      notifiedScrolls.removeAll(keepingCapacity: true)
-      notifiedScrolls.append(contentsOf: back.scrolls)
-      changed = true
+  /// Зеркало на main устарело (решение 6 плана 7) — позвать наблюдателя вне замка: сменилось содержимое островов
+  /// (реестр; это бывает и без нового snapshot'а), а если snapshot опубликован — ещё геометрия скроллов, острова кадра
+  /// или accessibility включена. Копии — не делить буфер с `back`, иначе следующий reset аллоцирует.
+  private func notifyMirror(published: Bool) {
+    let version = islands.version
+    var changed = version != notifiedIslandsVersion
+    notifiedIslandsVersion = version
+    if published {
+      if publishedAccessibility { changed = true }
+      if !FrameSnapshot.ScrollInfo.sameGeometry(back.scrolls, notifiedScrolls) {
+        notifiedScrolls.removeAll(keepingCapacity: true)
+        notifiedScrolls.append(contentsOf: back.scrolls)
+        changed = true
+      }
+      if back.islands != notifiedIslands {
+        notifiedIslands.removeAll(keepingCapacity: true)
+        notifiedIslands.append(contentsOf: back.islands)
+        changed = true
+      }
     }
     if changed { mirrorObserver.withLock { $0 }?() }
   }
@@ -298,7 +315,10 @@ import Synchronization
     transactions.removeAll(keepingCapacity: true)
     if built { record(.build, buildTime) }
     if laidOut { record(.layout, layoutTime) }
-    guard laidOut || tree.paintGeneration != publishedPaint || accessibility != publishedAccessibility else { return false }
+    guard laidOut || tree.paintGeneration != publishedPaint || accessibility != publishedAccessibility else {
+      notifyMirror(published: false)
+      return false
+    }
     measure(.snapshot) {
       SnapshotBuilder.build(tree, root: root, viewport: viewport, accessibility: accessibility, into: &back)
       generation &+= 1
@@ -310,7 +330,7 @@ import Synchronization
     // После publish, не раньше: пока опубликованный snapshot ещё ссылается на скролл, render thread вправе
     // упасть на его старое смещение из ScrollOffsets при смене version; после publish — уже не ссылается.
     dropFreedScrolls()
-    notifyMirror()
+    notifyMirror(published: true)
     // ponytail: окно, в котором render thread внутри nextFrame ещё держит буфер, куда UI сейчас начнёт писать, —
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)

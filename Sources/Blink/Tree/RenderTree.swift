@@ -6,6 +6,7 @@
   case zstack, hstack, vstack  // контейнеры
   case scroll                  // стек по своей оси с прокруткой, payload → scrolls (Scroll.swift)
   case list                    // строки List: единственный ребёнок .scroll, payload → lists
+  case island                  // лист: UIView поверх Metal (решение 7 плана 7), payload → id острова
 }
 
 /// Dirty-состояние ноды. Инвариант: помечена нода ⇒ помечен каждый её предок — на нём стоит ранний выход
@@ -36,7 +37,8 @@
   public var prevSibling: Int32 = RenderTree.none
   public var nextSibling: Int32 = RenderTree.none
   /// Данные ноды вне SoA-массивов: .text → индекс в tree.texts, .image → ImageID с флагом fit (Task 4/6), .scroll/.list →
-  /// scrolls/lists, .zstack → accessibility модификатора (решение 1 плана 7); иначе none.
+  /// scrolls/lists, .zstack → accessibility модификатора (решение 1 плана 7), .island → id острова
+  /// (`Int32(bitPattern:)`); иначе none.
   public var payload: Int32 = RenderTree.none
   public init(kind: NodeKind, flags: NodeFlags = .needsLayout) { self.kind = kind; self.flags = flags }
 }
@@ -175,6 +177,22 @@ public struct RenderTree: Sendable {
       freeAccessibility.append(slot)
       nodes[n].payload = RenderTree.none
     }
+    paintGeneration &+= 1
+  }
+
+  /// Лист-остров (решение 7 плана 7): payload — id в IslandRegistry сцены. Заполняет constraints, как .image.
+  public mutating func makeIsland(id: UInt32) -> Int32 {
+    let n = makeNode(.island)
+    setIsland(n, id: id)
+    return n
+  }
+
+  /// Смена id — только snapshot (paintGeneration).
+  public mutating func setIsland(_ i: Int32, id: UInt32) {
+    precondition(nodes[Int(i)].kind == .island, "setIsland на ноде \(nodes[Int(i)].kind)")
+    let p = Int32(bitPattern: id)
+    guard nodes[Int(i)].payload != p else { return }
+    nodes[Int(i)].payload = p
     paintGeneration &+= 1
   }
 
