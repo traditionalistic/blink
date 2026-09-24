@@ -54,10 +54,7 @@ extension BlinkHostView {
     var cache: [AccessibilityKey: BlinkAccessibilityElement] = [:]
     var order: [ObjectIdentifier] = []
     for item in FrameSnapshot.AccessibilityItem.resolve(s.accessibility) {
-      let container: UIView
-      if item.container < 0 { container = self }
-      else if let v = scrollViews[s.scrolls[Int(item.container)].id] { container = v }
-      else { continue }
+      guard let container = mirrorContainer(item.container, in: s) else { continue }
       let entry: AnyObject
       switch item.kind {
       case .element:
@@ -70,8 +67,11 @@ extension BlinkHostView {
       case .scroll:
         guard let v = scrollViews[s.scrolls[Int(item.index)].id] else { continue }
         entry = v
-      case .island, .part:
-        continue                                             // острова — Task 5; частей после resolve нет
+      case .island:
+        guard let v = islandViews[UInt32(bitPattern: item.index)]?.view else { continue }
+        entry = v
+      case .part:
+        continue                                             // частей после resolve нет
       }
       lists[item.container, default: []].append(entry)
       order.append(ObjectIdentifier(entry))

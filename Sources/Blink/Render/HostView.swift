@@ -16,6 +16,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   public private(set) weak var scene: Scene?
   /// Зеркало скроллов (решение 9): UIScrollView по ScrollInfo.id.
   private(set) var scrollViews: [UInt32: BlinkScrollView] = [:]
+  /// Острова (решение 7 плана 7): UIView по id острова и версия содержимого, с которой звали _updateView.
+  private(set) var islandViews: [UInt32: (view: UIView, version: UInt64)] = [:]
   /// Цель текущего drag (0 — нет): берётся в точке касания, держится до конца жеста.
   private var dragTarget: UInt32 = 0
   private var gesturesInstalled = false
@@ -114,17 +116,20 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     hostElements = []
     accessibilityCache = [:]
     accessibilityOrder = []
+    for (_, slot) in islandViews { slot.view.removeFromSuperview() }
+    islandViews.removeAll()
   }
 
   // MARK: - Зеркало (решения 5, 6 плана 7)
 
-  /// Main: привести UIKit-зеркало к последнему snapshot'у — скроллы и (не чаще AccessibilityTuning.rebuildInterval,
-  /// отложенная пересборка догоняет) accessibility. Snapshot читается один раз: индексы скроллов в записях
-  /// accessibility — из него же. internal: тесты зовут напрямую.
+  /// Main: привести UIKit-зеркало к последнему snapshot'у — скроллы, острова и (не чаще
+  /// AccessibilityTuning.rebuildInterval, отложенная пересборка догоняет) accessibility. Snapshot читается один раз:
+  /// индексы скроллов в записях accessibility и островов — из него же. internal: тесты зовут напрямую.
   func syncMirror() {
     guard let scene else { return }
     let s = scene.source.snapshot
     syncScrollViews(s.scrolls)
+    syncIslands(s)
     guard scene.isAccessibilityEnabled else { return }
     let wait = accessibilityBuilt + AccessibilityTuning.rebuildInterval - CACurrentMediaTime()
     if wait > 0 {
@@ -197,12 +202,59 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scene.scrollDidChange()
   }
 
+  /// Контейнер записи зеркала (решения 3, 7 плана 7): host для −1, иначе UIScrollView скролла `s.scrolls[index]`;
+  /// nil — этого скролла в зеркале нет (запись в координатах чужого контейнера, пропустить).
+  func mirrorContainer(_ index: Int32, in s: FrameSnapshot) -> UIView? {
+    index < 0 ? self : scrollViews[s.scrolls[Int(index)].id]
+  }
+
+  // MARK: - Острова (решение 7 плана 7)
+
+  /// Острова snapshot'а s: view создаётся, когда остров впервые попал в кадр; _updateView — когда в реестре версия новее;
+  /// view лежит в своём контейнере (host или UIScrollView скролла — прокрутка двигает его сама) по frame и прозрачности
+  /// кадра. Ушедший из кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего
+  /// уровня — над UIScrollView зеркала, под остальными subview host'а (оверлеи). ponytail: порядок между островами
+  /// верхнего уровня — порядок их первого появления.
+  func syncIslands(_ s: FrameSnapshot) {
+    guard let scene else { return }
+    var seen = Set<UInt32>()
+    for item in s.islands {
+      guard let entry = scene.islands.entry(item.id) else { continue }
+      guard let container = mirrorContainer(item.container, in: s) else { continue }
+      var slot = islandViews[item.id] ?? (entry.content._makeView() as! UIView, 0)
+      if slot.version != entry.version {
+        entry.content._updateView(slot.view)
+        slot.version = entry.version
+      }
+      if slot.view.superview !== container {
+        if container === self { insertSubview(slot.view, at: subviews.prefix { $0 is BlinkScrollView }.count) }
+        else { container.addSubview(slot.view) }
+      }
+      let f = CGRect(x: item.origin.x, y: item.origin.y, width: CGFloat(item.size.x), height: CGFloat(item.size.y))
+      if slot.view.frame != f { slot.view.frame = f }
+      slot.view.alpha = CGFloat(item.opacity)
+      slot.view.isHidden = false
+      islandViews[item.id] = slot
+      seen.insert(item.id)
+    }
+    for (id, slot) in islandViews where !seen.contains(id) {
+      if scene.islands.entry(id) == nil {
+        slot.view.removeFromSuperview()
+        islandViews[id] = nil
+      } else {
+        slot.view.isHidden = true
+      }
+    }
+  }
+
   // MARK: - Жесты (решение 8)
 
   private func installGestures() {
     guard !gesturesInstalled else { return }
     gesturesInstalled = true
-    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+    let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+    tap.delegate = self
+    addGestureRecognizer(tap)
     addGestureRecognizer(longPress)
     addGestureRecognizer(pan)
   }
@@ -243,6 +295,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
     return super.gestureRecognizerShouldBegin(g)
   }
+
+  /// Касание внутри острова — его, а не сцены (решение 7 плана 7): иначе тап по UISwitch в строке с onTapGesture
+  /// переключил бы и строку. Распознаватели host'а берут касания только самого host'а и UIScrollView зеркала.
+  public func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool { ownsTouch(on: touch.view) }
+
+  /// internal: тесты зовут без UITouch.
+  func ownsTouch(on v: UIView?) -> Bool { v == nil || v === self || v is BlinkScrollView }
 
   @objc private func handlePan(_ g: UIPanGestureRecognizer) {
     guard let scene, dragTarget != 0 else { return }
