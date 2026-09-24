@@ -23,7 +23,8 @@ public struct FrameSnapshot: Sendable {
     public var opacity: Float     // произведение opacity по пути от корня
     public var frame: Rect        // абсолютный frame; для clip — область scissor
     /// Индекс записи в `transforms` (решение 2 плана 8): преобразование, приложенное к frame; 0 — тождество.
-    /// Экранное преобразование — `screenTransforms`/`HitTester`, со сдвигами скроллов на момент кадра.
+    /// У .pushClip/.popClip — внешняя часть цепочки (`Transform.outer`): frame уже учитывает трансформы того же
+    /// скролла. Экранное преобразование — `screenTransforms`/`HitTester`, со сдвигами скроллов на момент кадра.
     public var transform: Int32
     public init(kind: OpKind, node: Int32, paint: Int32, opacity: Float, frame: Rect, transform: Int32 = 0) {
       self.kind = kind; self.node = node; self.paint = paint; self.opacity = opacity; self.frame = frame
@@ -94,9 +95,12 @@ public struct FrameSnapshot: Sendable {
     public var parent: Int32
     /// Индекс в `scrolls` скролла, в op-пространстве которого лежит нода; −1 — сцена.
     public var scroll: Int32
-    /// Композиция с предками из того же скролла (решение 3): culling и clip в op-пространстве этого скролла.
+    /// Композиция с предками из того же скролла (решение 3): culling и box в op-пространстве этого скролла.
     public var cull: Affine2D
-    public static let root = Transform(local: .identity, parent: 0, scroll: -1, cull: .identity)
+    /// Индекс записи ближайшего предка из ДРУГОГО скролла (решение 3): часть цепочки, не сложенная в `cull` —
+    /// её несут clip-op'ы (`Op.transform`) вместо собственного индекса. 0 — нет (цепочка не выходит за свой скролл).
+    public var outer: Int32
+    public static let root = Transform(local: .identity, parent: 0, scroll: -1, cull: .identity, outer: 0)
   }
 
   public var generation: UInt64 = 0
@@ -199,13 +203,19 @@ public enum SnapshotBuilder {
     if !tf.isIdentity {
       let local = tf.affine(in: frame)
       let parent = out.transforms[Int(xform)]
-      let cull = xform != 0 && parent.scroll == scroll ? parent.cull.concatenating(local) : local
-      out.transforms.append(FrameSnapshot.Transform(local: local, parent: xform, scroll: scroll, cull: cull))
+      let sameScroll = xform != 0 && parent.scroll == scroll
+      let cull = sameScroll ? parent.cull.concatenating(local) : local
+      let outer = sameScroll ? parent.outer : xform
+      out.transforms.append(FrameSnapshot.Transform(local: local, parent: xform, scroll: scroll, cull: cull, outer: outer))
       xform = Int32(out.transforms.count - 1)
     }
     // Culling — в op-пространстве текущего скролла: предки из внешних скроллов на него не влияют (решение 3).
     let entry = out.transforms[Int(xform)]
-    let box = xform != 0 && entry.scroll == scroll ? entry.cull.bounds(frame) : frame
+    let transformedHere = xform != 0 && entry.scroll == scroll
+    let box = transformedHere ? entry.cull.bounds(frame) : frame
+    // Clip несёт индекс внешней части цепочки, не сложенной в box (решение 3): рамка clip'а уже учитывает трансформы
+    // того же скролла, остаток — на render thread/hit-test'е (screenTransforms), как у .hit (решение 5).
+    let clipXform: Int32 = transformedHere ? entry.outer : xform
     if p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
@@ -252,22 +262,22 @@ public enum SnapshotBuilder {
         let bleed = SIMD2(p.shadowBlur + abs(p.shadowOffset.x), p.shadowBlur + abs(p.shadowOffset.y))
         bound = Rect(origin: frame.origin - bleed, size: frame.size + bleed * 2)
       }
-      if xform != 0 && entry.scroll == scroll { bound = entry.cull.bounds(bound) }
+      if transformedHere { bound = entry.cull.bounds(bound) }
       if bound.intersects(clip) {
         out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: a, frame: frame, transform: xform))
         out.paint.append(p)
       }
     }
     if tree.nodes[n].kind == .scroll {
-      visitScroll(tree, i, frame: frame, box: box, opacity: a, clip: clip, parent: scroll, xform: xform, access: access,
-                  muted: muted, into: &out)
+      visitScroll(tree, i, frame: frame, box: box, transformedHere: transformedHere, opacity: a, clip: clip, parent: scroll,
+                  xform: xform, clipXform: clipXform, access: access, muted: muted, into: &out)
       return
     }
     var childClip = clip
     if p.clipsChildren {
       childClip = clip.intersection(box)
       if childClip.isEmpty { return }
-      out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: childClip))
+      out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: childClip, transform: clipXform))
     }
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
@@ -275,7 +285,9 @@ public enum SnapshotBuilder {
             muted: muted, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
-    if p.clipsChildren { out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: childClip)) }
+    if p.clipsChildren {
+      out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: childClip, transform: clipXform))
+    }
   }
 
   /// Запись accessibility ноды i (решение 2 плана 7) → `access` для её детей. Элемент — текст, цель тапа, нода
@@ -328,10 +340,13 @@ public enum SnapshotBuilder {
   /// op-пространстве скролла; culling — по видимой части контента под offset UIActor плюс snapshotOverscan экранов
   /// по main-оси. У List (единственный ребёнок .list) обходятся сразу строки: их frames — от base, он же anchor.
   /// Свободный для accessibility скролл — запись-контейнер .scroll (решение 4 плана 7).
-  /// ponytail: скролл внутри трансформа — зеркало UIScrollView и его accessibility-контейнер стоят по
-  /// нетрансформированной рамке (решение 3 плана 8); рисование, hit-test и culling внутри — корректны.
-  private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, box: Rect, opacity a: Float, clip: Rect,
-                                  parent: Int32, xform: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
+  /// ponytail: зеркало UIScrollView и его accessibility-контейнер стоят по нетрансформированной рамке (решение 3
+  /// плана 8) — сознательное упрощение, на экране их не двигает. Рисование, hit-test и culling — корректны: viewport
+  /// (pushClip) несёт внешнюю часть цепочки (`clipXform`), не сложенную в box, — её прикладывают на render
+  /// thread/hit-test'е (screenTransforms), как у clip'ов clipsChildren.
+  private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, box: Rect, transformedHere: Bool,
+                                  opacity a: Float, clip: Rect, parent: Int32, xform: Int32, clipXform: Int32, access: Int32,
+                                  muted: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     let viewport = clip.intersection(box)
     if viewport.isEmpty { return }
@@ -353,9 +368,9 @@ public enum SnapshotBuilder {
                                                                 origin: origin, size: frame.size, index: index,
                                                                 props: AccessibilityProps()))
     }
-    out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: viewport))
+    out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
     out.ops.append(Op(kind: .pushScroll, node: i, paint: index, opacity: a, frame: frame))
-    var visible = (box == frame ? viewport : frame).offset(by: SIMD2<Float>(sp.offset - anchor))
+    var visible = (transformedHere ? frame : viewport).offset(by: SIMD2<Float>(sp.offset - anchor))
     let pad = frame.size[m] * ScrollTuning.snapshotOverscan
     visible.origin[m] -= pad
     visible.size[m] += 2 * pad
@@ -366,7 +381,7 @@ public enum SnapshotBuilder {
       c = tree.nodes[Int(c)].nextSibling
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))
-    out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: viewport))
+    out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
   }
 
   private typealias Op = FrameSnapshot.Op

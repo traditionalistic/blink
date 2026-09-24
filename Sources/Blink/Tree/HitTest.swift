@@ -7,6 +7,8 @@ public enum HitTester {
   /// Трансформ цели — экранным преобразованием (`screenTransforms`, решение 4 плана 8): оно уже учитывает сдвиги
   /// скроллов между целью и её ближайшим трансформированным предком; обратное — точка экрана, плюс сдвиг того же
   /// скролла, что и у нетрансформированной цели, — op-пространство. Вырожденное — цель не попадается.
+  /// Трансформ clip'а (`Op.transform` — внешняя часть цепочки, не сложенная в frame) — прямым: f (op-пространство
+  /// минус сдвиг скроллов, как у нетрансформированного clip'а) — вход `screenTransforms`, результат — экранный clip.
   public static func hit(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>> = [], at p: SIMD2<Float>,
                          mask: GestureMask) -> UInt32? {
     var screen: ContiguousArray<Affine2D> = [], screenShifts: ContiguousArray<SIMD2<Float>> = []
@@ -19,7 +21,7 @@ public enum HitTester {
       switch op.kind {
       case .pushClip:
         clips.append(clip)
-        clip = clip.intersection(f)
+        clip = clip.intersection(op.transform == 0 ? f : screen[Int(op.transform)].bounds(f))
       case .popClip:
         clip = clips.removeLast()
       case .pushScroll:
