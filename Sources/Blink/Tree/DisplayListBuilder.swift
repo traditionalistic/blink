@@ -10,7 +10,7 @@ public enum DisplayListBuilder {
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
                            scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
-    list.loadTransforms(s, deltas: scrollDeltas)
+    if s.transforms.count > 1 { list.loadTransforms(s, deltas: scrollDeltas) }   // reset уже оставил [.identity]
     // Индексный цикл, а не for-in: в Debug for-in по ContiguousArray идёт через witness-корутину
     // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.
     var i = 0
@@ -20,6 +20,8 @@ public enum DisplayListBuilder {
       let frame = op.frame.offset(by: -list.translation)
       switch op.kind {
       case .pushClip:
+        // ponytail: clip под поворотом — scissor по ограничивающему прямоугольнику образа, углы не режутся.
+        // Апгрейд-путь — стенсил-clip (v2).
         list.pushClip(op.transform == 0 ? frame : list.transforms[Int(op.transform)].bounds(frame))
       case .popClip: list.popClip()
       case .pushScroll:
@@ -50,6 +52,9 @@ public enum DisplayListBuilder {
         let xf = UInt32(op.transform)
         guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }   // prefetch: глифы уже в атласе, квады не нужны
         // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5 плана 4).
+        // ponytail: под трансформом глифы растеризованы в scale контекста — увеличенный текст мылится, а привязка
+        // origin к пикселю op-пространства на экране ничего не значит. Апгрейд-путь: растеризовать глифы в масштабе
+        // преобразования (scale · sqrt|det|) и привязывать к пикселю образ origin'а.
         let o = SIMD2((frame.origin.x * scale).rounded(), (frame.origin.y * scale).rounded())
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
         let tint = run.color.simd * a
@@ -66,6 +71,8 @@ public enum DisplayListBuilder {
       case .image:
         guard let images else { break }
         let (id, fit) = ImagePayload.decode(op.paint)
+        // ponytail: размер декода (maxPixel) не учитывает масштаб трансформа — увеличенная картинка мылится.
+        // Апгрейд-путь: декодировать в масштабе преобразования (px · sqrt|det| у list.transforms[op.transform]).
         let px = frame.size * scale
         guard let img = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up))) else { break }
         let xf = UInt32(op.transform)

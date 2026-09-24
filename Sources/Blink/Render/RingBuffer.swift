@@ -2,7 +2,7 @@ import Metal
 
 /// Кольцо из `slots` буферов shared storage. Только render thread.
 /// Буферы растут удвоением и никогда не сжимаются: пик кадра остаётся занятым до смерти Renderer.
-/// ponytail: потолок ~50k примитивов на кадр по спеке §6 (~4.6 МБ на слот rects) — этого хватает.
+/// ponytail: потолок ~50k примитивов на кадр по спеке §6 (≈ 5.6 МБ на слот rects при stride 112) — этого хватает.
 /// Инстансы биндятся в address space `constant`; если Release-бенчмарк покажет выигрыш, перевести в `device`.
 final class RingBuffer {
   private var buffers: [MTLBuffer]

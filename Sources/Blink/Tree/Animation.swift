@@ -147,8 +147,8 @@ public struct Animation: Equatable, Sendable {
   }
 }
 
-/// Что анимируется (спек §9, решение 2): поля PaintProps, LayoutProps и смещение ноды. Значение — SIMD4<Float>,
-/// неиспользуемые компоненты — 0.
+/// Что анимируется (спек §9, решение 2): поля PaintProps, LayoutProps, смещение ноды и её трансформ (`.transform` —
+/// масштаб и поворот, решение 6 плана 8). Значение — SIMD4<Float>, неиспользуемые компоненты — 0.
 @frozen public enum AnimatableProperty: UInt8, CaseIterable, Hashable, Sendable {
   case fill, fill2, borderColor, shadowColor, radii, shadowOffset, borderWidth, shadowBlur, opacity
   case minSize, maxSize, padding, spacing, alignment, flexGrow

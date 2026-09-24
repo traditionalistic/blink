@@ -23,8 +23,9 @@ public struct FrameSnapshot: Sendable {
     public var opacity: Float     // произведение opacity по пути от корня
     public var frame: Rect        // абсолютный frame; для clip — область scissor
     /// Индекс записи в `transforms` (решение 2 плана 8): преобразование, приложенное к frame; 0 — тождество.
-    /// У .pushClip/.popClip — внешняя часть цепочки (`Transform.outer`): frame уже учитывает трансформы того же
-    /// скролла. Экранное преобразование — `screenTransforms`/`HitTester`, со сдвигами скроллов на момент кадра.
+    /// У .pushClip/.popClip — внешняя часть цепочки, не сложенная в frame (решение 3): `outer` записи ноды, когда запись
+    /// на уровне скролла clip'а (её часть уже в frame через `cull`), и сама запись, когда она из внешнего скролла.
+    /// Экранное преобразование — `screenTransforms`/`HitTester`, со сдвигами скроллов на момент кадра.
     public var transform: Int32
     public init(kind: OpKind, node: Int32, paint: Int32, opacity: Float, frame: Rect, transform: Int32 = 0) {
       self.kind = kind; self.node = node; self.paint = paint; self.opacity = opacity; self.frame = frame
@@ -97,8 +98,9 @@ public struct FrameSnapshot: Sendable {
     public var scroll: Int32
     /// Композиция с предками из того же скролла (решение 3): culling и box в op-пространстве этого скролла.
     public var cull: Affine2D
-    /// Индекс записи ближайшего предка из ДРУГОГО скролла (решение 3): часть цепочки, не сложенная в `cull` —
-    /// её несут clip-op'ы (`Op.transform`) вместо собственного индекса. 0 — нет (цепочка не выходит за свой скролл).
+    /// Индекс записи ближайшего предка из ДРУГОГО скролла (решение 3): часть цепочки, не сложенная в `cull`. Её несёт
+    /// clip-op (`Op.transform`), когда запись ноды на уровне скролла clip'а; clip ноды из вложенного скролла несёт саму
+    /// запись. 0 — нет (цепочка не выходит за свой скролл).
     public var outer: Int32
     public static let root = Transform(local: .identity, parent: 0, scroll: -1, cull: .identity, outer: 0)
   }
@@ -132,7 +134,7 @@ public struct FrameSnapshot: Sendable {
   }
 }
 
-public extension FrameSnapshot {
+extension FrameSnapshot {
   /// Экранные преобразования инстансов (решение 4 плана 8): out[k] переводит координаты инстанса — op-пространство минус
   /// суммарный сдвиг объемлющих скроллов — в экран: G_k = G_parent ∘ T(−c_k) ∘ local_k ∘ T(c_k), c_k — суммарный сдвиг
   /// скролла ноды и его предков. deltas — сдвиги скроллов (ScrollOffsets.deltas); пусто — под offset UIActor. shifts —
@@ -164,9 +166,10 @@ public extension FrameSnapshot {
 
 public enum SnapshotBuilder {
   /// Чистая: `out` определяется деревом, root и viewport. Нода перед детьми, дети по nextSibling.
-  /// Culling: rect вне текущего clip не попадает (с тенью — по frame, раздутому на blur + |offset|);
+  /// Culling: rect вне текущего clip не попадает (с тенью — по прямоугольнику, раздутому на blur + |offset|);
   /// поддерево ноды с clipsChildren и пустым clip пропускается целиком;
-  /// эффективная opacity 0 пропускает поддерево; text/image — по frame, без rect'а.
+  /// эффективная opacity 0 пропускает поддерево; text/image — без rect'а. Все проверки — по ограничивающему
+  /// прямоугольнику образа в op-пространстве текущего скролла (`cull`; без трансформа — сам frame).
   /// Скролл: clip по своему frame, op'ы детей — в его op-пространстве, culling — по видимой части под offset
   /// UIActor плюс snapshotOverscan экранов (решения 3, 4). Нода с hitID даёт .hit-op перед своими op'ами.
   /// Смещение ноды (`RenderTree.offsets`) сдвигает её frame и поддерево.
@@ -226,7 +229,8 @@ public enum SnapshotBuilder {
       : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, muted: &muted, into: &out)
     switch tree.nodes[n].kind {
     case .text:
-      // Лист без собственного rect'а: fill — цвет текста (решение 6 плана 4). Culling по frame.
+      // Лист без собственного rect'а: fill — цвет текста (решение 6 плана 4). Culling по образу (box) в op-пространстве
+      // текущего скролла.
       if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
          p.fill.a > 0, box.intersects(clip) {
         out.ops.append(Op(kind: .text, node: i, paint: Int32(out.texts.count), opacity: a, frame: frame, transform: xform))
@@ -240,7 +244,12 @@ public enum SnapshotBuilder {
       }
       return
     case .island:
-      // Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по frame.
+      // Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по образу (box) в
+      // op-пространстве текущего скролла.
+      // ponytail: UIView острова не трансформируется. На уровне своего трансформа (тот же скролл) он встаёт в
+      // ограничивающий прямоугольник образа: поворот делает его выше, масштаб перекладывает содержимое вместо
+      // масштабирования; через границу скролла (трансформ снаружи) — в нетрансформированную рамку. Апгрейд-путь:
+      // передавать аффинное преобразование на main и ставить UIView.transform.
       if tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
         let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
         out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: tree.nodes[n].payload), container: scroll,
@@ -262,7 +271,7 @@ public enum SnapshotBuilder {
         let bleed = SIMD2(p.shadowBlur + abs(p.shadowOffset.x), p.shadowBlur + abs(p.shadowOffset.y))
         bound = Rect(origin: frame.origin - bleed, size: frame.size + bleed * 2)
       }
-      if transformedHere { bound = entry.cull.bounds(bound) }
+      if transformedHere { bound = p.hasShadow ? entry.cull.bounds(bound) : box }
       if bound.intersects(clip) {
         out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: a, frame: frame, transform: xform))
         out.paint.append(p)
@@ -275,6 +284,8 @@ public enum SnapshotBuilder {
     }
     var childClip = clip
     if p.clipsChildren {
+      // ponytail: под поворотом clip — ограничивающий прямоугольник образа: в его углах видно поддерево за краем
+      // повёрнутой рамки, и hit-test принимает там тапы (рисование и hit согласованы). Апгрейд-путь — стенсил-clip (v2).
       childClip = clip.intersection(box)
       if childClip.isEmpty { return }
       out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: childClip, transform: clipXform))
@@ -348,6 +359,8 @@ public enum SnapshotBuilder {
                                   opacity a: Float, clip: Rect, parent: Int32, xform: Int32, clipXform: Int32, access: Int32,
                                   muted: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
+    // ponytail: повёрнутый ScrollView/List режет scissor по ограничивающему прямоугольнику образа — в его углах видны
+    // строки overscan, и hit-test принимает там тапы (рисование и hit согласованы). Апгрейд-путь — стенсил-clip (v2).
     let viewport = clip.intersection(box)
     if viewport.isEmpty { return }
     let sp = tree.scrolls[Int(tree.nodes[n].payload)]

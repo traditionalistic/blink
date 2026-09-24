@@ -45,6 +45,8 @@ vertex RectVarying rect_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
   RectInstance r = rects[iid];
   constant Affine& a = transforms[r.transform];
   // Пиксель экрана в точках rect'а: масштаб преобразования — корень из |det|. AA и запас вершин — в этих точках.
+  // ponytail: масштаб изотропный (sqrt|det|) — при неравномерном масштабе края одной оси размыты, а AA-ramp другой
+  // обрезан запасом вершин. Апгрейд-путь: fwidth(d) во фрагменте и запас по осям |c_other| / (|det|·scale).
   float px = 1.0 / (u.scale * max(sqrt(abs(a.c0.x * a.c1.y - a.c1.x * a.c0.y)), 1e-4));
   float pad = kOpaque ? 0.0 : max(r.blur * 3.0, px); // тень выходит за bounds; AA-ramp нужен запас в 1px
   float2 local = unit_corner(vid) * (r.size + 2.0 * pad) - pad;
@@ -99,6 +101,9 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
 
 struct QuadVarying { float4 position [[position]]; float2 uv; uint iid [[flat]]; };
 
+// ponytail: у квада нет AA по краю — повёрнутая картинка даёт ступеньки (глифам не мешает: край битмапа прозрачный).
+// Апгрейд-путь — SDF-style AA края квада, как у rect'а (локальная точка и пиксель в варьирующих). Растеризация глифов
+// и декод картинок в масштабе трансформа — см. ponytail в DisplayListBuilder.
 vertex QuadVarying quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                constant QuadInstance* quads [[buffer(0)]],
                                constant Uniforms& u [[buffer(1)]],
