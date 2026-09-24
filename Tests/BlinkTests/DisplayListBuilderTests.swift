@@ -88,6 +88,26 @@ private func snapshot(_ paint: PaintProps, opacity: Float = 1,
   #expect(manual.addTransform(g) == 1 && manual.transforms == [.identity, g])
 }
 
+/// Глифы трансформированного текста несут индекс преобразования op'а (решение 4 плана 8): иначе текст под
+/// `.rotationEffect` рисовался бы неповёрнутым поверх повёрнутого фона.
+@Test func glyphQuadsCarryTheTransformIndex() throws {
+  let ctx = try MetalContext.make()
+  let atlas = GlyphAtlas(device: ctx.device, textures: TextureTable(device: ctx.device))
+  var t = RenderTree()
+  let root = t.makeNode(.zstack, layout: LayoutProps(alignment: SIMD2(0.5, 0.5)))
+  let text = t.makeText(TextProps("Hello", font: Font(size: 17)))
+  t.appendChild(text, to: root)
+  t.setTransform(text, Transform2D(rotation: .pi / 6))
+  t.layout(root: root, constraints: .tight(SIMD2(200, 100)))
+  var snap = FrameSnapshot()
+  SnapshotBuilder.build(t, root: root, viewport: SIMD2(200, 100), into: &snap)
+  let op = try #require(snap.ops.first { $0.kind == .text })
+  var list = DisplayList()
+  DisplayListBuilder.build(snap, scale: 2, glyphs: atlas, into: &list)
+  #expect(op.transform == 1 && list.quads.count == 5)
+  #expect(list.quads.allSatisfy { $0.transform == UInt32(op.transform) })
+}
+
 @Test func snapshotSourceSkipsUnchangedGeneration() {
   let src = SnapshotSource(clearColor: .white)
   var frame = FrameBatches()

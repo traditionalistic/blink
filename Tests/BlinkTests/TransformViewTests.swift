@@ -34,11 +34,12 @@ private struct Tile: View {
   #expect(!scene.tree.isAnimating)
 }
 
-/// Внешний модификатор применяется последним: поворот ∘ масштаб. Квадрат 20×20 в (0, 0), ×2 вокруг центра (10, 10) —
-/// 40×40; поворот на 45° вокруг того же центра — ограничивающий прямоугольник 40·√2 ≈ 56.6 по каждой оси.
+/// Внешний модификатор применяется последним: поворот ∘ масштаб. Квадрат 20×20 в (0, 0), ×(2, 1) вокруг центра
+/// (10, 10) — 40×20; поворот на 90° вокруг того же центра — 20×40. Обратный порядок (сначала поворот квадрата, потом
+/// масштаб) дал бы 40×20.
 @Test @UIActor func chainedTransformModifiersCompose() throws {
   let scene = Scene(viewport: SIMD2(200, 200))
-  scene.setContent(Rectangle(fill: .white).frame(width: 20, height: 20).scaleEffect(2).rotationEffect(.degrees(45)))
+  scene.setContent(Rectangle(fill: .white).frame(width: 20, height: 20).scaleEffect(x: 2, y: 1).rotationEffect(.degrees(90)))
   scene.commit()
   let s = scene.source.snapshot
   let rect = try #require(s.ops.first { $0.kind == .rect })
@@ -46,7 +47,7 @@ private struct Tile: View {
   var screen = ContiguousArray<Affine2D>(), shifts = ContiguousArray<SIMD2<Float>>()
   s.screenTransforms(deltas: [], into: &screen, shifts: &shifts)
   let b = screen[2].bounds(rect.frame)
-  #expect(abs(b.width - 56.57) < 0.01 && abs(b.height - 56.57) < 0.01)
+  #expect(abs(b.width - 20) < 1e-3 && abs(b.height - 40) < 1e-3)
   #expect(abs(b.x + b.width / 2 - 10) < 1e-3 && abs(b.y + b.height / 2 - 10) < 1e-3)   // центр на месте
   #expect(abs(Angle.degrees(180).radians - .pi) < 1e-6 && UnitPoint.bottomTrailing == UnitPoint(x: 1, y: 1))
 }

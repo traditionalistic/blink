@@ -145,21 +145,10 @@ private func snap(_ t: RenderTree, _ root: Int32, accessibility: Bool = false) -
   #expect(screen[Int(rowOp.transform)].apply(SIMD2(0, -50)) == SIMD2(0, -125))
 }
 
-/// Ревью, раунд 2 (Important): clip внутри скролла под внешним трансформом остаётся в "прежних" координатах —
-/// hit-test обязан прикладывать к нему ту же внешнюю часть цепочки (`Transform.outer`/`Op.transform`), что и к
-/// цели, иначе он проверяется как экранный rect напрямую (регрессия относительно 2eda585).
 /// Обёртка (.frame 100×100) ×2 вокруг (50, 50) → скролл 100×100 (заполняет обёртку) → строка 0 (100×40, без
-/// заливки — просто занимает место) → строка 1 (100×40, clipsChildren) с целью на весь её размер (id 2).
-/// Смещение скролла — 0 (по умолчанию). Строка 1 вне скролла её трансформ (обёртки) не сложен в cull (решение 3,
-/// разные скроллы: −1 снаружи против индекса скролла внутри) — pushClip несёт "прежний" (0, 40, 100, 40) и индекс
-/// обёртки (её собственный `outer` — 0, у самой обёртки цепочка не идёт дальше).
-/// На hit-test'е screen[1] = local обёртки (она вне скроллов, сдвиг на неё не действует): экранный clip —
-/// screen[1].bounds((0, 40, 100, 40)) ∩ (0, 0, 100, 100) = (0, 30, 100, 70) — образ строки 1 на экране (30…110),
-/// обрезанный видимой областью скролла.
-/// Тап (50, 35): внутри экранного clip (y = 35 ∈ 30…100); G⁻¹(50, 35) = (50, 42.5) — внутри цели (id 2).
-/// Тап (50, 0): вне экранного clip (y = 0 ∉ 30…100) — clip верно исключает точку над строкой 1, хотя она внутри
-/// внешнего clip'а скролла (0, 0, 100, 100) и в "прежних" координатах приходится на пустую строку 0.
-@Test func clipInsideAScrollUnderAnOuterTransformIsScreenCorrect() throws {
+/// заливки — просто занимает место) → строка 1 (100×40, clipsChildren, op-пространство y 40…80) с целью (id 2) того же
+/// размера, но смещённой на (0, −20): цель — y 20…60, её верхняя половина вылезает за clip строки. Смещение скролла — 0.
+private func clippedRowUnderAnOuterScale() -> (tree: RenderTree, root: Int32, row: Int32) {
   var t = RenderTree()
   let root = t.makeNode(.zstack, layout: LayoutProps(alignment: SIMD2(0.5, 0.5)))
   let wrap = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 100), maxSize: SIMD2(100, 100)))
@@ -172,10 +161,41 @@ private func snap(_ t: RenderTree, _ root: Int32, accessibility: Bool = false) -
   let target1 = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 40), maxSize: SIMD2(100, 40)),
                            paint: PaintProps(fill: .white, hitID: 2, hitMask: .tap))
   t.appendChild(row0, to: s); t.appendChild(row1, to: s); t.appendChild(target1, to: row1)
+  t.setOffset(target1, SIMD2(0, -20))
   t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
-  let snap = snap(t, root)
-  let clipOp = try #require(snap.ops.first { $0.kind == .pushClip && $0.node == row1 })
+  return (t, root, row1)
+}
+
+/// Ревью, раунд 2 (Important): clip внутри скролла под внешним трансформом остаётся в "прежних" координатах —
+/// hit-test обязан прикладывать к нему ту же внешнюю часть цепочки (`Transform.outer`/`Op.transform`), что и к
+/// цели, иначе он проверяется как экранный rect напрямую (регрессия относительно 2eda585).
+/// Строка 1 вне скролла её трансформ (обёртки) не сложен в cull (решение 3, разные скроллы: −1 снаружи против индекса
+/// скролла внутри) — pushClip несёт "прежний" (0, 40, 100, 40) и индекс обёртки (запись из внешнего скролла).
+/// На hit-test'е screen[1] = local обёртки (она вне скроллов, сдвиг на неё не действует): p ↦ 2p − (50, 50), обратное
+/// — ((px + 50) / 2, (py + 50) / 2). Экранный clip строки 1 — screen[1].bounds((0, 40, 100, 40)) = (−50, 30, 200, 80)
+/// ∩ viewport скролла (0, 0, 100, 100) = (0, 30, 100, 70): образ строки 1 на экране (30…110), обрезанный скроллом.
+/// Тап (50, 35): внутри экранного clip (y = 35 ∈ 30…100); G⁻¹(50, 35) = (50, 42.5) — внутри цели (y 20…60), id 2.
+/// Clip, проверенный по "прежней" рамке (y 40…80) как по экранной, этот тап отбросил бы.
+/// Тап (50, 10): G⁻¹(50, 10) = (50, 30) — внутри вылезающей за строку части цели (y 20…40), и внутри viewport
+/// скролла, но вне экранного clip строки 1 (y = 10 ∉ 30…100) — nil. Без clip'а строки попал бы в цель.
+@Test func clipInsideAScrollUnderAnOuterTransformIsScreenCorrect() throws {
+  let c = clippedRowUnderAnOuterScale()
+  let snap = snap(c.tree, c.root)
+  let clipOp = try #require(snap.ops.first { $0.kind == .pushClip && $0.node == c.row })
   #expect(clipOp.frame == Rect(x: 0, y: 40, width: 100, height: 40) && clipOp.transform == 1)
   #expect(HitTester.hit(snap, at: SIMD2(50, 35), mask: .tap) == 2)
-  #expect(HitTester.hit(snap, at: SIMD2(50, 0), mask: .tap) == nil)
+  #expect(HitTester.hit(snap, at: SIMD2(50, 10), mask: .tap) == nil)
+}
+
+/// Та же сцена на render-стороне: scissor строки 1 — тот же экранный прямоугольник, что берёт hit-test.
+/// clips[1] — viewport скролла (0, 0, 100, 100) (трансформ обёртки уже в его box, op несёт 0); clips[2] —
+/// list.transforms[1].bounds((0, 40, 100, 40)) = (2·0 − 50, 2·40 − 50) … (2·100 − 50, 2·80 − 50) = (−50, 30, 200, 80),
+/// ∩ clips[1] = (0, 30, 100, 70). Единственный инстанс (заливка цели) — под clips[2].
+@Test func clipInsideAScrollUnderAnOuterTransformScissorsOnScreen() {
+  let c = clippedRowUnderAnOuterScale()
+  let snap = snap(c.tree, c.root)
+  var list = DisplayList()
+  DisplayListBuilder.build(snap, into: &list)
+  #expect(list.clips == [.infinite, Rect(x: 0, y: 0, width: 100, height: 100), Rect(x: 0, y: 30, width: 100, height: 70)])
+  #expect(list.rects.count == 1 && list.items[0].clip == 2 && list.rects[0].transform == 1)
 }
