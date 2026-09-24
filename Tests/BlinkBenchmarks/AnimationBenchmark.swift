@@ -91,4 +91,53 @@ final class AnimationBenchmark: XCTestCase {
     XCTAssertLessThan(median, 0.004, "anim 200 layout: UIActor > 4 ms на кадр")
     #endif
   }
+
+  /// Подпроект 8: у 2000 ячеек сетки едет трансформ (масштаб и поворот — одна запись на ячейку). Кадр UIActor = tick +
+  /// snapshot с 2000 преобразований; кадр render thread = nextFrame (DisplayList + батчи) с ними же. Оба — 0 malloc в Release.
+  func testTransformAnimations2k() async {
+    let (median, allocs, renderMedian, renderAllocs, entries, transforms) = await Task { @UIActor () -> (Double, Int, Double, Int, Int, Int) in
+      let clock = BenchClock()
+      let scene = Scene(viewport: Self.viewport, root: .vstack)
+      scene.clock = { clock.now }
+      let rows = GridScene.build(into: &scene.tree, root: scene.root, rows: 40, cols: 50)
+      scene.commit()
+      for h in rows {
+        for cell in scene.tree.children(of: h) {
+          scene.tree.setTransform(cell, Transform2D(scale: SIMD2(0.6, 0.6), rotation: 0.8), animation: Self.spring, time: 0)
+        }
+      }
+      let entries = scene.tree.animations.entries.count
+      var frame = FrameBatches()
+      let ctx = FrameContext(targetTime: 0)
+      for _ in 0..<60 {                                                        // прогрев: ёмкости буферов обеих сторон
+        clock.now += 1.0 / 120
+        scene.commit()
+        _ = scene.source.nextFrame(into: &frame, context: ctx)
+      }
+      var frames: [Double] = [], renders: [Double] = []
+      frames.reserveCapacity(240); renders.reserveCapacity(240)
+      for _ in 0..<240 {
+        clock.now += 1.0 / 120
+        frames.append(ContinuousClock().measure { scene.commit() } / .seconds(1))
+        renders.append(ContinuousClock().measure { _ = scene.source.nextFrame(into: &frame, context: ctx) } / .seconds(1))
+      }
+      clock.now += 1.0 / 120
+      let allocs = MallocCounter.mallocs { scene.commit() }
+      let renderAllocs = MallocCounter.mallocs { _ = scene.source.nextFrame(into: &frame, context: ctx) }
+      frames.sort(); renders.sort()
+      return (frames[frames.count / 2], allocs, renders[renders.count / 2], renderAllocs, entries,
+              scene.source.snapshot.transforms.count)
+    }.value
+    print("anim 2k transform: \(entries) animations, \(transforms) transforms, UIActor frame median \(median * 1000) ms, allocs \(allocs); render nextFrame median \(renderMedian * 1000) ms, allocs \(renderAllocs) per frame")
+    XCTAssertEqual(entries, 2000)
+    XCTAssertEqual(transforms, 2001)
+    #if !DEBUG
+    XCTAssertEqual(allocs, 0, "кадр анимации трансформов аллоцирует на UIActor")
+    XCTAssertEqual(renderAllocs, 0, "кадр с 2000 преобразований аллоцирует на render thread")
+    #endif
+    #if os(iOS) && !targetEnvironment(simulator)
+    XCTAssertLessThan(median, 0.004, "anim 2k transform: UIActor > 4 ms")
+    XCTAssertLessThan(renderMedian, 0.003, "anim 2k transform: render > 3 ms")
+    #endif
+  }
 }
