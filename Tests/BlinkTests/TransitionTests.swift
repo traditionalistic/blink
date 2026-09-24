@@ -134,6 +134,7 @@ private struct Swap: View {
   s.commit()
   let scroll = s.tree.scrolls.first { $0.node != RenderTree.none }!
   #expect(s.tree.nodes[Int(s.tree.nodes[Int(scroll.node)].parent)].flags.contains(.ghost))
+  #expect(!s.tree.lists.isEmpty && s.tree.lists.allSatisfy { $0.owner == -1 })   // снят — не полагаясь на LIFO слотов
   clock.now = 0.1; s.commit()
   let snap = s.source.snapshot
   #expect(snap.scrolls.isEmpty && !snap.ops.contains { $0.kind == .pushScroll })   // не цель прокрутки

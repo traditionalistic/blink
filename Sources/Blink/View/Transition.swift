@@ -81,6 +81,9 @@ public struct _TransitionModifier<Content: View>: PrimitiveView {
     box.transition = view.transition
     let n = r.store.elements[Int(e)].node
     let insertion = view.transition.insertion
+    // ponytail: «родитель разложен» — это родитель обёртки, поэтому .transition срабатывает, только если он внешний
+    // модификатор вставляемой view: `.transition(.opacity).padding()` приходит сразу (как и уходит). Протягивать
+    // переход через внешние модификаторы, как trait у SwiftUI, — если понадобится.
     if created, let animation = r.animation, !insertion.isIdentity,
        r.tree.nodes[Int(r.parentNode)].flags.contains(.laidOut) {
       r.applyTransition(n, insertion, animation: nil)

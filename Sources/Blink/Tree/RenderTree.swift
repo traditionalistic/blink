@@ -297,6 +297,8 @@ public struct RenderTree: Sendable {
   /// который сам едет при прокрутке.
   // ponytail: flipParents.contains — линейный поиск на шаг подъёма, O(P²) на P контейнеров за проход; Set<Int32> или
   // флаг «записан» в ноде, если это станет заметно.
+  // ponytail: подъём не знает границ `.animation(_:value:)` — едут и соседи вне его поддерева (SwiftUI их бы
+  // перенёс сразу), а дети соседнего контейнера, перецентрованные внутри него, прыгают (их родитель не записан).
   public mutating func recordLayoutAnimation(_ parent: Int32, animation: Animation, time: Double) {
     var p = parent
     while p != RenderTree.none {

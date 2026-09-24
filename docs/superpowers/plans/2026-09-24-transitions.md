@@ -34,7 +34,7 @@
 
 ## Отложено (не в этом плане)
 
-Переходы строк List; `matchedGeometryEffect`; переходы содержимого (кроссфейд текста); анимация размера контейнера при структурных изменениях; переходы островов (UIView); `.transition` вне анимации (как у SwiftUI — без эффекта); `.animation(_:)` без value; `Transaction`-модификаторы (`transaction { }`), `disablesAnimations`; переход по умолчанию — у SwiftUI view без `.transition` приходит и уходит с `.opacity`, в Blink — сразу (соседи съезжают).
+Переходы строк List; `matchedGeometryEffect`; переходы содержимого (кроссфейд текста); анимация размера контейнера при структурных изменениях; переходы островов (UIView); `.transition` вне анимации (как у SwiftUI — без эффекта); `.animation(_:)` без value; `Transaction`-модификаторы (`transaction { }`), `disablesAnimations`; переход по умолчанию — у SwiftUI view без `.transition` приходит и уходит с `.opacity`, в Blink — сразу (соседи съезжают); `.transition` не внешним модификатором вставляемой view (`.transition(.opacity).padding()`) — без эффекта (у SwiftUI переход протягивается как trait); FLIP не знает границ `.animation(_:value:)` — соседи вне поддерева тоже едут, а дети соседнего контейнера, перецентрованные внутри него, прыгают.
 
 ## File Structure
 
