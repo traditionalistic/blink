@@ -20,7 +20,7 @@ public struct AnimationTable: Sendable {
   public var count: Int { entries.count }
   public var isEmpty: Bool { entries.isEmpty }
 
-  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 17); у ноды — старшие 27 бит UInt32.
+  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 18); у ноды — старшие 27 бит UInt32.
   // Индекс ноды ≥ 2^27 обрежется и столкнётся с чужим ключом. Апгрейд-путь: UInt64(bitPattern: node) << 5 | rawValue.
   private static func key(_ node: Int32, _ p: AnimatableProperty) -> UInt32 {
     UInt32(bitPattern: node) << 5 | UInt32(p.rawValue)
@@ -32,11 +32,11 @@ public struct AnimationTable: Sendable {
     return entries[Int(i)].to
   }
 
-  /// Осталась ли у ноды хоть одна анимация (до 17 поисков, ранний выход на первом совпадении). Её вызывающий —
+  /// Осталась ли у ноды хоть одна анимация (до 18 поисков, ранний выход на первом совпадении). Её вызывающий —
   /// refreshAnimatingFlag: в конце каждого медленного сеттера (setLayout/setPaint/setOffset — там, где нода уже
   /// анимируется или анимация стартует/отменяется) и при каждой снятой на tick'е записи — решить, снимать ли
   /// NodeFlags.animating.
-  // ponytail: у ноды без записей — все 17 поисков в словаре, трансформ (`.transform`) проверяется последним. Массовое оседание
+  // ponytail: у ноды без записей — все 18 поисков в словаре, сдвиг (`.translation`) проверяется последним. Массовое оседание
   // 4000 записей стоит ≈ 0.8 мс. Апгрейд-путь — битовая маска свойств на ноду вместо поисков.
   func hasAny(_ node: Int32) -> Bool {
     var r: UInt8 = 0
@@ -89,6 +89,17 @@ public struct AnimationTable: Sendable {
       index[Self.key(entries[i].node, entries[i].property)] = Int32(i)
     }
     entries.removeLast()
+  }
+}
+
+extension AnimatableProperty {
+  /// Часть трансформа (решение 1 плана 9): масштаб с поворотом или сдвиг.
+  func get(_ t: Transform2D) -> SIMD4<Float> {
+    switch self {
+    case .transform: SIMD4(t.scale.x, t.scale.y, t.rotation, 0)
+    case .translation: SIMD4(t.translation.x, t.translation.y, 0, 0)
+    default: preconditionFailure("\(self) — не часть Transform2D")
+    }
   }
 }
 
@@ -151,12 +162,13 @@ extension RenderTree {
     return SIMD2(t.x, t.y)
   }
 
-  /// Модель трансформа: presentation с целью идущей анимации масштаба и поворота (решение 6 плана 8).
+  /// Модель трансформа: presentation с целями идущих анимаций масштаба с поворотом и сдвига (решение 1 плана 9;
+  /// масштаб/поворот — решение 6 плана 8).
   public func modelTransform(_ i: Int32) -> Transform2D {
     var m = transforms[Int(i)]
-    guard nodes[Int(i)].flags.contains(.animating), let t = animations.target(i, .transform) else { return m }
-    m.scale = SIMD2(t.x, t.y)
-    m.rotation = t.z
+    guard nodes[Int(i)].flags.contains(.animating) else { return m }
+    if let t = animations.target(i, .transform) { m.scale = SIMD2(t.x, t.y); m.rotation = t.z }
+    if let t = animations.target(i, .translation) { m.translation = SIMD2(t.x, t.y) }
     return m
   }
 
@@ -165,9 +177,8 @@ extension RenderTree {
     case .offset:
       let o = offsets[Int(i)]
       return SIMD4(o.x, o.y, 0, 0)
-    case .transform:
-      let t = transforms[Int(i)]
-      return SIMD4(t.scale.x, t.scale.y, t.rotation, 0)
+    case .transform, .translation:
+      return p.get(transforms[Int(i)])
     default:
       return p.isLayout ? p.get(layoutProps[Int(i)]) : p.get(paint[Int(i)])
     }
@@ -180,6 +191,8 @@ extension RenderTree {
     case .transform:
       transforms[n].scale = SIMD2(v.x, v.y)
       transforms[n].rotation = v.z
+    case .translation:
+      transforms[n].translation = SIMD2(v.x, v.y)
     default:
       if p.isLayout { p.set(&layoutProps[n], v) } else { p.set(&paint[n], v) }
     }

@@ -41,19 +41,23 @@ import Foundation   // cos, sin
   public var scale: SIMD2<Float>
   public var rotation: Float
   public var anchor: SIMD2<Float>
-  public init(scale: SIMD2<Float> = SIMD2(1, 1), rotation: Float = 0, anchor: SIMD2<Float> = SIMD2(0.5, 0.5)) {
-    self.scale = scale; self.rotation = rotation; self.anchor = anchor
+  /// Сдвиг в долях своего frame (решение 1 плана 9): (−1, 0) — на свою ширину влево. Переходу `.move(edge:)` нужен
+  /// размер ноды, которого при вставке ещё нет, — доля разрешается здесь, по frame.
+  public var translation: SIMD2<Float>
+  public init(scale: SIMD2<Float> = SIMD2(1, 1), rotation: Float = 0, anchor: SIMD2<Float> = SIMD2(0.5, 0.5),
+              translation: SIMD2<Float> = .zero) {
+    self.scale = scale; self.rotation = rotation; self.anchor = anchor; self.translation = translation
   }
   public static let identity = Transform2D()
 
   /// Якорь у тождества ни на что не влияет.
-  @inlinable public var isIdentity: Bool { scale == SIMD2(1, 1) && rotation == 0 }
+  @inlinable public var isIdentity: Bool { scale == SIMD2(1, 1) && rotation == 0 && translation == .zero }
 
-  /// p ↦ c + R·S·(p − c), c — якорь в frame.
+  /// p ↦ c + R·S·(p − c) + translation·size, c — якорь в frame.
   public func affine(in frame: Rect) -> Affine2D {
     let c = frame.origin + anchor * frame.size
     let cs = cos(rotation), sn = sin(rotation)
     let c0 = SIMD2(cs, sn) * scale.x, c1 = SIMD2(-sn, cs) * scale.y
-    return Affine2D(c0: c0, c1: c1, t: c - (c0 * c.x + c1 * c.y))
+    return Affine2D(c0: c0, c1: c1, t: c - (c0 * c.x + c1 * c.y) + translation * frame.size)
   }
 }

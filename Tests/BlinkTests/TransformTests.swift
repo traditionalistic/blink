@@ -48,3 +48,26 @@ private func close(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Bool { abs(a.x - b.x
   let m = t.makeNode(.rect)
   #expect(m == n && t.transforms[Int(m)] == .identity)
 }
+
+@Test func translationShiftsByFractionsOfTheFrame() {
+  let box = Rect(x: 10, y: 20, width: 40, height: 10)
+  let a = Transform2D(translation: SIMD2(-1, 0.5)).affine(in: box)
+  #expect(a.bounds(box) == Rect(x: -30, y: 25, width: 40, height: 10))    // на ширину влево, на полвысоты вниз
+  #expect(!Transform2D(translation: SIMD2(0.1, 0)).isIdentity)
+  let both = Transform2D(scale: SIMD2(2, 2), translation: SIMD2(1, 0)).affine(in: box)
+  #expect(both.bounds(box) == Rect(x: 30, y: 15, width: 80, height: 20)) // ×2 вокруг центра (30, 25), затем +40 по x
+}
+
+@Test func translationAndScaleAnimateAsSeparateEntries() {
+  var t = RenderTree()
+  let n = t.makeNode(.rect)
+  let target = Transform2D(scale: SIMD2(2, 2), translation: SIMD2(-1, 0))
+  t.setTransform(n, target, animation: .linear(duration: 1), time: 0)
+  #expect(t.animations.count == 2 && t.modelTransform(n) == target)
+  t.tickAnimations(at: 0.5)
+  #expect(abs(t.transforms[Int(n)].translation.x + 0.5) < 1e-4 && abs(t.transforms[Int(n)].scale.x - 1.5) < 1e-4)
+  t.setTransform(n, Transform2D(scale: SIMD2(2, 2)), animation: .linear(duration: 1), time: 0.5)   // сдвиг назад — только он
+  #expect(t.animations.count == 2 && t.modelTransform(n).translation == .zero)
+  t.tickAnimations(at: 2)
+  #expect(t.transforms[Int(n)] == Transform2D(scale: SIMD2(2, 2)) && !t.isAnimating)
+}

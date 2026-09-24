@@ -147,15 +147,16 @@ public struct Animation: Equatable, Sendable {
   }
 }
 
-/// Что анимируется (спек §9, решение 2): поля PaintProps, LayoutProps, смещение ноды и её трансформ (`.transform` —
-/// масштаб и поворот, решение 6 плана 8). Значение — SIMD4<Float>, неиспользуемые компоненты — 0.
+/// Что анимируется (спек §9, решение 2): поля PaintProps, LayoutProps, смещение ноды, её трансформ (`.transform` —
+/// масштаб и поворот, решение 6 плана 8) и сдвиг трансформа в долях frame (`.translation`, решение 1 плана 9).
+/// Значение — SIMD4<Float>, неиспользуемые компоненты — 0.
 @frozen public enum AnimatableProperty: UInt8, CaseIterable, Hashable, Sendable {
   case fill, fill2, borderColor, shadowColor, radii, shadowOffset, borderWidth, shadowBlur, opacity
   case minSize, maxSize, padding, spacing, alignment, flexGrow
-  case offset, transform
+  case offset, transform, translation
 
   /// Число случаев — для индексных циклов: синтезированный allCases — вычисляемое свойство, аллоцирует массив.
-  public static let count: UInt8 = 17
+  public static let count: UInt8 = 18
   public static let paintCases: [AnimatableProperty] = [.fill, .fill2, .borderColor, .shadowColor, .radii, .shadowOffset,
                                                         .borderWidth, .shadowBlur, .opacity]
   public static let layoutCases: [AnimatableProperty] = [.minSize, .maxSize, .padding, .spacing, .alignment, .flexGrow]

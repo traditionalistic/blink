@@ -393,9 +393,9 @@ public struct RenderTree: Sendable {
   /// Без анимации: как setLayout(_:_:).
   public mutating func setTransform(_ i: Int32, _ t: Transform2D) { setTransform(i, t, animation: nil, time: 0) }
 
-  /// Трансформ ноды (решение 6 плана 8): layout не трогает, snapshot пересобирается по paintGeneration. Масштаб и
-  /// поворот — одно анимируемое свойство `.transform`, якорь пишется сразу. `time` — как у setLayout: часы
-  /// tickAnimations, у сцены — `Scene.animationStartTime()`.
+  /// Трансформ ноды (решение 6 плана 8): layout не трогает, snapshot пересобирается по paintGeneration. Масштаб с
+  /// поворотом и сдвиг в долях frame (решение 1 плана 9) — два независимых анимируемых свойства, якорь пишется сразу.
+  /// `time` — как у setLayout: часы tickAnimations, у сцены — `Scene.animationStartTime()`.
   public mutating func setTransform(_ i: Int32, _ t: Transform2D, animation: Animation?, time: Double) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
@@ -404,18 +404,27 @@ public struct RenderTree: Sendable {
       paintGeneration &+= 1
       return
     }
-    guard modelTransform(i) != t else { return }
+    let model = modelTransform(i)
+    guard model != t else { return }
     transforms[n].anchor = t.anchor
-    let target = SIMD4<Float>(t.scale.x, t.scale.y, t.rotation, 0)
-    if let animation, animations.start(i, .transform, current: present(i, .transform), to: target, animation: animation,
-                                       time: time) {
-      nodes[n].flags.insert(.animating)
-    } else {
-      animations.cancel(i, .transform)
-      transforms[n] = t
-    }
+    setTransformPart(i, .transform, from: model, to: t, animation: animation, time: time)
+    setTransformPart(i, .translation, from: model, to: t, animation: animation, time: time)
     refreshAnimatingFlag(i)
     paintGeneration &+= 1
+  }
+
+  /// Одна часть трансформа (решение 1 плана 9): цель равна модели — ничего; иначе анимация от presentation или запись
+  /// сразу со снятием идущей.
+  private mutating func setTransformPart(_ i: Int32, _ p: AnimatableProperty, from model: Transform2D, to t: Transform2D,
+                                         animation: Animation?, time: Double) {
+    let target = p.get(t)
+    guard target != p.get(model) else { return }
+    if let animation, animations.start(i, p, current: present(i, p), to: target, animation: animation, time: time) {
+      nodes[Int(i)].flags.insert(.animating)
+    } else {
+      animations.cancel(i, p)
+      write(i, p, target)
+    }
   }
 
   /// Не для горячего пути (аллоцирует массив). Горячие циклы идут по firstChild/nextSibling напрямую.
