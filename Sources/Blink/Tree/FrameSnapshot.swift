@@ -76,6 +76,8 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var texts: ContiguousArray<TextRun> = []
   public internal(set) var scrolls: ContiguousArray<ScrollInfo> = []
   public internal(set) var hits: ContiguousArray<HitTarget> = []
+  /// Accessibility кадра (решения 2–4 плана 7): пусто, пока сцене не включили accessibility.
+  public internal(set) var accessibility: ContiguousArray<AccessibilityItem> = []
 
   public init() {}
 
@@ -85,6 +87,7 @@ public struct FrameSnapshot: Sendable {
     texts.removeAll(keepingCapacity: true)
     scrolls.removeAll(keepingCapacity: true)
     hits.removeAll(keepingCapacity: true)
+    accessibility.removeAll(keepingCapacity: true)
   }
 }
 
@@ -96,15 +99,22 @@ public enum SnapshotBuilder {
   /// Скролл: clip по своему frame, op'ы детей — в его op-пространстве, culling — по видимой части под offset
   /// UIActor плюс snapshotOverscan экранов (решения 3, 4). Нода с hitID даёт .hit-op перед своими op'ами.
   /// Смещение ноды (`RenderTree.offsets`) сдвигает её frame и поддерево.
+  /// `accessibility` — собрать записи accessibility (решение 3 плана 7); выключено — ни записей, ни поиска.
   /// `generation` не трогает — её ставит владелец.
-  public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, into out: inout FrameSnapshot) {
+  public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, accessibility: Bool = false,
+                           into out: inout FrameSnapshot) {
     out.reset()
     out.viewport = viewport
-    visit(tree, root, origin: .zero, opacity: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1, into: &out)
+    visit(tree, root, origin: .zero, opacity: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
+          access: accessibility ? -1 : noAccess, into: &out)
   }
 
+  /// `access` у visit: −1 — записи accessibility свободны (элемент верхнего уровня), ≥ 0 — индекс владельца (части),
+  /// noAccess — не писать (accessibility выключена или поддерево скрыто).
+  private static let noAccess: Int32 = -2
+
   private static func visit(_ tree: RenderTree, _ i: Int32, origin: SIMD2<Float>, opacity: Float, clip: Rect,
-                            scroll: Int32, into out: inout FrameSnapshot) {
+                            scroll: Int32, access: Int32, into out: inout FrameSnapshot) {
     let n = Int(i)
     let p = tree.paint[n]
     let a = opacity * p.opacity
@@ -115,6 +125,9 @@ public enum SnapshotBuilder {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
     }
+    // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
+    let access = access == noAccess ? noAccess
+      : accessibility(tree, i, frame: frame, clip: clip, scroll: scroll, access: access, into: &out)
     switch tree.nodes[n].kind {
     case .text:
       // Лист без собственного rect'а: fill — цвет текста (решение 6 плана 4). Culling по frame.
@@ -146,7 +159,7 @@ public enum SnapshotBuilder {
       }
     }
     if tree.nodes[n].kind == .scroll {
-      visitScroll(tree, i, frame: frame, opacity: a, clip: clip, parent: scroll, into: &out)
+      visitScroll(tree, i, frame: frame, opacity: a, clip: clip, parent: scroll, access: access, into: &out)
       return
     }
     var childClip = clip
@@ -157,17 +170,60 @@ public enum SnapshotBuilder {
     }
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
-      visit(tree, c, origin: frame.origin, opacity: a, clip: childClip, scroll: scroll, into: &out)
+      visit(tree, c, origin: frame.origin, opacity: a, clip: childClip, scroll: scroll, access: access, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     if p.clipsChildren { out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: childClip)) }
   }
 
+  /// Запись accessibility ноды i (решение 2 плана 7) → `access` для её детей. Элемент — текст, цель тапа, нода
+  /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button`,
+  /// модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
+  /// Culling — как у hit-op: запись только при пересечении frame с clip, иначе дети остаются при прежнем владельце.
+  private static func accessibility(_ tree: RenderTree, _ i: Int32, frame: Rect, clip: Rect, scroll: Int32,
+                                    access: Int32, into out: inout FrameSnapshot) -> Int32 {
+    let n = Int(i)
+    let node = tree.nodes[n]
+    var props = AccessibilityProps()
+    switch node.kind {
+    case .text:
+      guard node.payload != RenderTree.none else { return access }
+      props.label = tree.texts[Int(node.payload)].props.string
+      if props.label.isEmpty { return access }
+      if access < 0 { props.traits = .staticText }
+    case .zstack where node.payload != RenderTree.none:
+      props = tree.accessibility[Int(node.payload)]
+      if props.hidden { return noAccess }
+    case .scroll, .list:
+      return access
+    default:
+      let p = tree.paint[n]
+      guard p.hitID != 0, p.hitMask.contains(.tap) else { return access }
+      props.traits = .button
+    }
+    guard frame.intersects(clip) else { return access }
+    let item = FrameSnapshot.AccessibilityItem(kind: access < 0 ? .element : .part, node: i, owner: access < 0 ? -1 : access,
+                                              container: scroll,
+                                              origin: containerOrigin(frame, scroll < 0 ? nil : out.scrolls[Int(scroll)]),
+                                              size: frame.size, index: -1, props: props)
+    out.accessibility.append(item)
+    return access < 0 ? Int32(out.accessibility.count - 1) : access
+  }
+
+  /// Левый верхний угол frame в координатах контейнера на main (решение 3 плана 7): сцены (скролла нет) или контента
+  /// UIScrollView скролла `s`, где contentOffset учитывает сам UIKit. Та же формула даёт ScrollInfo.origin вложенного
+  /// скролла. Разность в Double: anchor у List доходит до ~10^6.
+  private static func containerOrigin(_ frame: Rect, _ s: FrameSnapshot.ScrollInfo?) -> SIMD2<Double> {
+    guard let s else { return SIMD2<Double>(frame.origin) }
+    return SIMD2<Double>(frame.origin - s.frame.origin) + s.anchor
+  }
+
   /// Scroll (решения 3, 4): clip по своему frame (всегда, флаг clipsChildren не нужен), pushScroll, дети — в
   /// op-пространстве скролла; culling — по видимой части контента под offset UIActor плюс snapshotOverscan экранов
   /// по main-оси. У List (единственный ребёнок .list) обходятся сразу строки: их frames — от base, он же anchor.
+  /// Свободный для accessibility скролл — запись-контейнер .scroll (решение 4 плана 7).
   private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, opacity a: Float, clip: Rect,
-                                  parent: Int32, into out: inout FrameSnapshot) {
+                                  parent: Int32, access: Int32, into out: inout FrameSnapshot) {
     let n = Int(i)
     let viewport = clip.intersection(frame)
     if viewport.isEmpty { return }
@@ -180,16 +236,15 @@ public enum SnapshotBuilder {
     // ponytail: frame уже включает смещения предков, и origin вместе с ним. Анимируемое смещение вокруг ScrollView
     // меняет геометрию скролла каждый кадр — наблюдатель скроллов (зеркало UIScrollView на main) зовётся на каждом.
     // Апгрейд-путь: смещение предков в отдельном поле ScrollInfo вне sameGeometry, а зеркало двигать transform'ом.
-    let origin: SIMD2<Double>
-    if parent < 0 {
-      origin = SIMD2<Double>(frame.origin)
-    } else {
-      let ps = out.scrolls[Int(parent)]
-      origin = SIMD2<Double>(frame.origin - ps.frame.origin) + ps.anchor
-    }
+    let origin = containerOrigin(frame, parent < 0 ? nil : out.scrolls[Int(parent)])
     let index = Int32(out.scrolls.count)
     out.scrolls.append(FrameSnapshot.ScrollInfo(id: sp.id, axis: sp.axis, parent: parent, frame: frame, origin: origin,
                                                 contentSize: sp.contentSize, anchor: anchor, offset: sp.offset))
+    if access == -1 {
+      out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,
+                                                                origin: origin, size: frame.size, index: index,
+                                                                props: AccessibilityProps()))
+    }
     out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: viewport))
     out.ops.append(Op(kind: .pushScroll, node: i, paint: index, opacity: a, frame: frame))
     var visible = viewport.offset(by: SIMD2<Float>(sp.offset - anchor))
@@ -198,7 +253,7 @@ public enum SnapshotBuilder {
     visible.size[m] += 2 * pad
     var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
     while c != RenderTree.none {
-      visit(tree, c, origin: frame.origin, opacity: a, clip: visible, scroll: index, into: &out)
+      visit(tree, c, origin: frame.origin, opacity: a, clip: visible, scroll: index, access: access, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))

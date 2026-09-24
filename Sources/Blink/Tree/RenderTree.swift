@@ -35,7 +35,8 @@
   public var lastChild: Int32 = RenderTree.none
   public var prevSibling: Int32 = RenderTree.none
   public var nextSibling: Int32 = RenderTree.none
-  /// Данные листа вне SoA-массивов: .text → индекс в tree.texts, .image → ImageID с флагом fit (Task 4/6); иначе none.
+  /// Данные ноды вне SoA-массивов: .text → индекс в tree.texts, .image → ImageID с флагом fit (Task 4/6), .scroll/.list →
+  /// scrolls/lists, .zstack → accessibility модификатора (решение 1 плана 7); иначе none.
   public var payload: Int32 = RenderTree.none
   public init(kind: NodeKind, flags: NodeFlags = .needsLayout) { self.kind = kind; self.flags = flags }
 }
@@ -74,6 +75,10 @@ public struct RenderTree: Sendable {
   public internal(set) var texts: ContiguousArray<TextPayload> = []
   var freeTexts: ContiguousArray<Int32> = []
   var textCache = TextCache()
+
+  /// Side-массив accessibility модификаторов (решение 1 плана 7): нода .zstack ссылается через Node.payload.
+  public internal(set) var accessibility: ContiguousArray<AccessibilityProps> = []
+  var freeAccessibility: ContiguousArray<Int32> = []
 
   /// Side-массивы scroll- и list-нод (Scroll.swift): нода ссылается через Node.payload, слоты — со своими free list.
   public internal(set) var scrolls: ContiguousArray<ScrollPayload> = []
@@ -150,6 +155,29 @@ public struct RenderTree: Sendable {
     #endif
   }
 
+  /// Accessibility модификатора (решение 1 плана 7) у ноды .zstack: слот в `accessibility` по payload, nil — снять (нода
+  /// прозрачна). Пишет только если изменилось; меняет snapshot (paintGeneration), не layout.
+  public mutating func setAccessibility(_ i: Int32, _ p: AccessibilityProps?) {
+    let n = Int(i)
+    precondition(nodes[n].kind == .zstack, "setAccessibility на ноде \(nodes[n].kind)")
+    let slot = nodes[n].payload
+    if let p {
+      if slot == RenderTree.none {
+        if let s = freeAccessibility.popLast() { accessibility[Int(s)] = p; nodes[n].payload = s }
+        else { accessibility.append(p); nodes[n].payload = Int32(accessibility.count - 1) }
+      } else {
+        guard accessibility[Int(slot)] != p else { return }
+        accessibility[Int(slot)] = p
+      }
+    } else {
+      guard slot != RenderTree.none else { return }
+      accessibility[Int(slot)] = AccessibilityProps()          // слот во free list не держит строки
+      freeAccessibility.append(slot)
+      nodes[n].payload = RenderTree.none
+    }
+    paintGeneration &+= 1
+  }
+
   /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.
   public mutating func appendChild(_ child: Int32, to parent: Int32) {
     insertChild(child, into: parent, after: nodes[Int(parent)].lastChild)
@@ -213,6 +241,9 @@ public struct RenderTree: Sendable {
       case .list:
         lists[Int(payload)] = ListPayload(node: RenderTree.none, heights: RowHeights())   // отпустить высоты
         freeLists.append(payload)
+      case .zstack:
+        accessibility[Int(payload)] = AccessibilityProps()
+        freeAccessibility.append(payload)
       default: break
       }
     }
