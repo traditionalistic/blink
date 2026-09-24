@@ -40,8 +40,8 @@ extension RenderTree {
   }
 
   /// Первый ребёнок начиная с c, который участвует в раскладке: призраки уходящих нод (решение 2 плана 9) — нет,
-  /// их frame остаётся последним (раскладка призрака заморожена, см. `NodeFlags.ghost`). Им же `Reconciler.place`
-  /// ищет место ноды среди живых.
+  /// их frame остаётся последним (раскладка призрака заморожена, см. `NodeFlags.ghost`). `Reconciler.place`
+  /// повторяет этот цикл у себя (почему — там).
   @inline(__always) func live(_ c: Int32) -> Int32 {
     var c = c
     while c != RenderTree.none && nodes[Int(c)].flags.contains(.ghost) { c = nodes[Int(c)].nextSibling }

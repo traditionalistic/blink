@@ -86,10 +86,13 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   }
 
   /// Ставит ноду n под parentNode сразу после prevNode; переносит, только если она не там. Призраки уходящих нод
-  /// (решение 2 плана 9) не в счёт: место n — после prevNode среди живых.
+  /// (решение 2 плана 9) не в счёт: место n — после prevNode среди живых. Цикл — копия `RenderTree.live(_:)`
+  /// намеренно: вызов `tree.live` отсюда утроил build в бенчмарке declarative 2k (0.097 → 0.291 мс, Release).
   mutating func place(_ n: Int32) {
-    let expected = tree.live(prevNode == RenderTree.none ? tree.nodes[Int(parentNode)].firstChild
-                                                         : tree.nodes[Int(prevNode)].nextSibling)
+    var expected = prevNode == RenderTree.none ? tree.nodes[Int(parentNode)].firstChild : tree.nodes[Int(prevNode)].nextSibling
+    while expected != RenderTree.none && tree.nodes[Int(expected)].flags.contains(.ghost) {
+      expected = tree.nodes[Int(expected)].nextSibling
+    }
     if expected != n {
       if let animation { tree.recordLayoutAnimation(parentNode, animation: animation, time: time) }   // решение 5 плана 9
       if tree.nodes[Int(n)].parent != RenderTree.none { tree.detachChild(n) }
