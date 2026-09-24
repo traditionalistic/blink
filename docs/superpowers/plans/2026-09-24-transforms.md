@@ -26,10 +26,10 @@
 ## Решения по спеку (зафиксировано до исполнения)
 
 1. **Трансформ ноды — не матрица, а параметры.** Спек §4 держал `simd_float3x3` на ноду; здесь `Transform2D` (масштаб, поворот, якорь в долях frame) в side-массиве `RenderTree.transforms`: якорь зависит от frame, который знает только layout, а анимировать удобно параметры. Матрицу считает snapshot. Layout трансформ не видит — соседи не двигаются (как `offset`).
-2. **Snapshot.** `FrameSnapshot.transforms: [Affine2D]`, индекс 0 — тождество; `Op.transform` — индекс преобразования op-пространства. Для ноды с нетождественным трансформом: `A = A_родителя ∘ T(c)·R(θ)·S(s)·T(−c)`, `c = frame.origin + anchor·frame.size` (frame — после смещения ноды); op'ы ноды и всего поддерева несут индекс A, frames остаются в прежних координатах.
-3. **Culling, clip, accessibility, острова** — по ограничивающему прямоугольнику образа (`Affine2D.bounds`). `clipsChildren` под поворотом режет по этому прямоугольнику. ponytail: повёрнутый clip — стенсил (v2); ScrollView внутри трансформа — clip, culling и зеркало `UIScrollView` по нетрансформированной рамке; UIView острова и элементы accessibility не поворачиваются — ставятся по ограничивающему прямоугольнику.
-4. **Рендер.** Инстанс несёт индекс преобразования (`RectInstance.transform`, `QuadInstance.transform`), `DisplayList.transforms` — преобразования кадра, 0 — тождество. Инстансы лежат в op-пространстве минус сдвиг скролла δ, поэтому `DisplayList.transform(_:key:)` пересчитывает сдвиг преобразования: `t' = t + (M − I)·δ`; подряд идущие op'ы одного поддерева под тем же δ берут одну запись. Вершинные шейдеры применяют преобразование; SDF и AA считаются в локальных точках, пиксель в них — `1 / (scale · sqrt|det M|)`. Трансформированный rect не идёт в непрозрачный проход (там нет AA).
-5. **Hit-test** — обратное преобразование: точка экрана плюс сдвиг скроллов → A⁻¹ → проверка frame. Вырожденное преобразование (масштаб 0) — не цель; такая нода и не рисуется (пустой ограничивающий прямоугольник).
+2. **Snapshot — дерево преобразований** (исполнение: ruling задачи 2). `FrameSnapshot.transforms: [FrameSnapshot.Transform]`, индекс 0 — корень; запись — `local = T(c)·R(θ)·S(s)·T(−c)` в op-пространстве скролла ноды (`c = frame.origin + anchor·frame.size`, frame — после смещения ноды), `parent` — запись ближайшего трансформированного предка, `scroll` — скролл, в op-пространстве которого лежит нода, `cull` — композиция с предками того же скролла. `Op.transform` — индекс записи; op'ы ноды и всего поддерева несут его, frames остаются в прежних координатах. Экранное преобразование инстанса `G_k = G_parent ∘ T(−c_k)·local_k·T(c_k)` (`c_k` — суммарный сдвиг скролла ноды и его предков) считается в кадр со сдвигами скроллов (`FrameSnapshot.screenTransforms`): статическую композицию через границу скролла не собрать — сдвиг между ними известен только в момент кадра (иначе контент под трансформированным предком ScrollView уезжал бы на (I − M)·δ).
+3. **Culling, clip, accessibility, острова** — по ограничивающему прямоугольнику образа (`Affine2D.bounds`) в op-пространстве текущего скролла (`cull`: предки из внешних скроллов на него не влияют). `clipsChildren` под поворотом режет по этому прямоугольнику. Скролл, трансформированный на своём уровне, режет scissor по образу, а контент культит по всей нетрансформированной рамке. ponytail: повёрнутый clip — стенсил (v2); зеркало `UIScrollView`, контейнер accessibility скролла, UIView острова и элементы accessibility не поворачиваются — ставятся по нетрансформированной рамке или ограничивающему прямоугольнику.
+4. **Рендер.** Инстанс несёт индекс преобразования (`RectInstance.transform`, `QuadInstance.transform`) — тот же, что у op'а. `DisplayListBuilder` в начале кадра заполняет `DisplayList.transforms` экранными преобразованиями (`screenTransforms` со сдвигами скроллов кадра); инстансы лежат в op-пространстве минус суммарный сдвиг, и G_k переводит их в экран. Вершинные шейдеры применяют преобразование; SDF и AA считаются в локальных точках, пиксель в них — `1 / (scale · sqrt|det M|)`. Трансформированный rect не идёт в непрозрачный проход (там нет AA).
+5. **Hit-test** — обратное экранное преобразование: `q = G_k⁻¹(p) + t` (t — сдвиг скроллов у op'а) → проверка frame. Вырожденное преобразование (масштаб 0) — не цель; такая нода и не рисуется (пустой ограничивающий прямоугольник).
 6. **Анимация.** Одно анимируемое свойство `.transform` = `SIMD4(scale.x, scale.y, rotation, 0)` — масштаб и поворот одной записью, компоненты независимы; якорь пишется сразу. `setTransform(_:_:animation:time:)` и `modelTransform(_:)` — как у смещения.
 7. **Декларативный слой:** `Angle` (`.degrees`, `.radians`), `UnitPoint` (`.center`, `.topLeading`, …), `.scaleEffect(_:anchor:)`, `.scaleEffect(x:y:anchor:)`, `.rotationEffect(_:anchor:)` — нода `.zstack` с `Transform2D` (тот же шаблон обёртки, что у `.offset`). Вложенные модификаторы — вложенные ноды, внешний применяется последним. Цель жеста внутри модификатора трансформа следует за образом; снаружи — хит по нетрансформированной рамке обёртки.
 8. **Демо**: сцена `anim` — плитка поворачивается на 45° вместе с фазой (и тапом), карточка наклоняется на `drag.x / 12` градусов и увеличивается до 1.06, пока её тянут; возврат — пружиной.
@@ -46,18 +46,18 @@ Sources/Blink/
   Tree/RenderTree.swift            (modify) transforms, setTransform, makeNode
   Tree/Animation.swift             (modify) AnimatableProperty.transform, count 17
   Tree/AnimationTable.swift        (modify) modelTransform, present/write .transform, комментарии про count
-  Tree/FrameSnapshot.swift         (modify) transforms, Op.transform, visit/visitScroll xform, bounds для culling
+  Tree/FrameSnapshot.swift         (modify) Transform, transforms, screenTransforms, Op.transform, visit/visitScroll xform, culling по образу
   Tree/HitTest.swift               (modify) обратное преобразование
   Render/Instances.swift           (modify) RectInstance.transform + паддинг, QuadInstance.transform
   Render/Shaders.metal             (modify) Affine, применение в вершинных шейдерах, AA в локальных точках
-  Render/DisplayList.swift         (modify) transforms, transform(_:key:)
+  Render/DisplayList.swift         (modify) transforms, loadTransforms, addTransform
   Tree/DisplayListBuilder.swift    (modify) индексы преобразований у инстансов, culling текста/картинок по образу
   Render/BatchBuilder.swift        (modify) FrameBatches.transforms, трансформированный rect — не непрозрачный
   Render/Renderer.swift            (modify) кольцо буферов преобразований, vertex buffer 3
   View/TransformModifiers.swift    Angle, UnitPoint, _TransformModifier, scaleEffect, rotationEffect
 Tests/BlinkTests/
   TransformTests.swift, SnapshotTransformTests.swift, TransformViewTests.swift
-  InstancesTests.swift, DisplayListTests.swift, BatchBuilderTests.swift, RendererPixelTests.swift, QuadPixelTests.swift (modify)
+  InstancesTests.swift, DisplayListBuilderTests.swift, BatchBuilderTests.swift, RendererPixelTests.swift, QuadPixelTests.swift (modify)
 Tests/BlinkBenchmarks/
   AnimationBenchmark.swift         (modify) anim 2k transform
 Demo/Sources/
@@ -314,6 +314,8 @@ git commit -m "feat: Transform2D и Affine2D — масштаб и поворо�
 
 ### Task 2: Трансформы в snapshot'е и hit-test'е
 
+> **Исполнено иначе (ruling задачи 2):** плоский список аффинных преобразований ниже неверен для трансформированного предка прокрученного ScrollView — контент уезжал на (I − M)·δ, hit-test попадал не в ту строку. В коде — дерево записей `FrameSnapshot.Transform {local, parent, scroll, cull}` и `screenTransforms` (решения 2–5). Код задачи ниже оставлен как история первого шага.
+
 **Files:**
 - Modify: `Sources/Blink/Tree/FrameSnapshot.swift` (`transforms`, `reset`, `Op.transform`, `visit`, `visitScroll`)
 - Modify: `Sources/Blink/Tree/HitTest.swift`
@@ -508,13 +510,13 @@ git commit -m "feat: трансформы в snapshot'е и hit-test'е — пр
 
 **Files:**
 - Modify: `Sources/Blink/Render/Instances.swift`, `Sources/Blink/Render/Shaders.metal`, `Sources/Blink/Render/DisplayList.swift`, `Sources/Blink/Tree/DisplayListBuilder.swift`, `Sources/Blink/Render/BatchBuilder.swift`, `Sources/Blink/Render/Renderer.swift`
-- Test: `Tests/BlinkTests/InstancesTests.swift`, `Tests/BlinkTests/DisplayListTests.swift`, `Tests/BlinkTests/BatchBuilderTests.swift`, `Tests/BlinkTests/RendererPixelTests.swift`, `Tests/BlinkTests/QuadPixelTests.swift`
+- Test: `Tests/BlinkTests/InstancesTests.swift`, `Tests/BlinkTests/DisplayListBuilderTests.swift`, `Tests/BlinkTests/BatchBuilderTests.swift`, `Tests/BlinkTests/RendererPixelTests.swift`, `Tests/BlinkTests/QuadPixelTests.swift`
 
 **Interfaces:**
-- Consumes: Task 1 — `Affine2D` (`linear`, `apply`, `bounds`), `Transform2D.affine(in:)`; Task 2 — `FrameSnapshot.transforms`, `Op.transform`.
+- Consumes: Task 1 — `Affine2D` (`linear`, `apply`, `bounds`), `Transform2D.affine(in:)`; Task 2 — `FrameSnapshot.Transform`, `FrameSnapshot.transforms`, `FrameSnapshot.screenTransforms(deltas:into:shifts:)`, `Op.transform`.
 - Produces:
   - `RectInstance.transform: UInt32`, `QuadInstance.transform: UInt32` (init-параметр `transform: UInt32 = 0` последним)
-  - `DisplayList.transforms: ContiguousArray<Affine2D>` (`[.identity]` после `reset()`), `DisplayList.transform(_ a: Affine2D, key: Int32) -> UInt32`
+  - `DisplayList.transforms: ContiguousArray<Affine2D>` (`[.identity]` после `reset()`), `DisplayList.addTransform(_ a: Affine2D) -> UInt32` (ручная сборка списка: тесты), `DisplayList.loadTransforms(_ s: FrameSnapshot, deltas:)` (экранные преобразования кадра, решение 4)
   - `FrameBatches.transforms: ContiguousArray<Affine2D>`
   - вершинные шейдеры берут преобразование из vertex buffer 3
 
@@ -522,24 +524,36 @@ git commit -m "feat: трансформы в snapshot'е и hit-test'е — пр
 
 `Tests/BlinkTests/InstancesTests.swift` — в `instanceLayoutsMatchShaderContract`: `RectInstance` stride `112`; добавить `offset(of: \.transform) == 96` у `RectInstance`; у `QuadInstance` строку про `\._pad == 56` заменить на `offset(of: \.transform) == 56` и `offset(of: \._pad) == 60`; добавить `MemoryLayout<Affine2D>.stride == 24`, `offset(of: \.c1) == 8`, `offset(of: \.t) == 16`.
 
-`Tests/BlinkTests/DisplayListTests.swift` — новый тест:
+`Tests/BlinkTests/DisplayListBuilderTests.swift` — новый тест:
 
 ```swift
-/// Инстансы лежат в op-пространстве минус сдвиг скролла, преобразование считано в op-пространстве (решение 4 плана 8):
-/// DisplayList пересчитывает его сдвиг, и точка попадает на экран туда же, куда без скролла минус сдвиг.
-@Test func transformIsRebasedUnderScrollTranslation() {
-  var l = DisplayList()
-  let a = Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 0, y: 100, width: 10, height: 10))
-  #expect(l.transform(.identity, key: 0) == 0 && l.transforms == [.identity])
-  l.pushTranslation(SIMD2(0, 100))
-  let k = l.transform(a, key: 3)
-  #expect(k == 1 && l.transform(a, key: 3) == 1)                         // то же поддерево — та же запись
-  let op = SIMD2<Float>(0, 100)
-  #expect(l.transforms[Int(k)].apply(op - l.translation) == a.apply(op) - SIMD2(0, 100))
-  l.popTranslation()
-  #expect(l.transform(a, key: 3) == 2 && l.transforms[2] == a)           // другой сдвиг — новая запись
-  l.reset()
-  #expect(l.transforms == [.identity])
+/// Экранные преобразования кадра (решение 4 плана 8): инстанс строки внутри прокрученного скролла под трансформом строки
+/// попадает на экран туда же, куда его кладёт hit-test. Скролл 100×100, строки по 50 pt, строка 3 (op 150…200) ×0.5
+/// вокруг центра (50, 175); сдвиг скролла 150 → образ на экране 25…75 × 12.5…37.5.
+@Test func builderLoadsScreenTransformsWithScrollShift() throws {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack)
+  let s = t.makeScroll(.vertical)
+  t.appendChild(s, to: root)
+  var rows: [Int32] = []
+  for _ in 0..<10 {
+    let r = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 50), maxSize: SIMD2(100, 50)), paint: PaintProps(fill: .white))
+    t.appendChild(r, to: s); rows.append(r)
+  }
+  t.setTransform(rows[3], Transform2D(scale: SIMD2(0.5, 0.5)))
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  t.setScrollOffset(s, SIMD2(0, 150))
+  var snap = FrameSnapshot()
+  SnapshotBuilder.build(t, root: root, viewport: SIMD2(100, 100), into: &snap)
+  var list = DisplayList()
+  DisplayListBuilder.build(snap, into: &list)
+  let op = try #require(snap.ops.first { $0.node == rows[3] && $0.kind == .rect })
+  let inst = try #require(list.rects.first { $0.transform != 0 })
+  #expect(inst.transform == UInt32(op.transform) && list.transforms.count == snap.transforms.count)
+  let g = list.transforms[Int(inst.transform)]
+  #expect(g.bounds(Rect(origin: inst.origin, size: inst.size)) == Rect(x: 25, y: 12.5, width: 50, height: 25))
+  var manual = DisplayList()
+  #expect(manual.addTransform(g) == 1 && manual.transforms == [.identity, g])
 }
 ```
 
@@ -549,7 +563,7 @@ git commit -m "feat: трансформы в snapshot'е и hit-test'е — пр
 /// Непрозрачный проход рисует без AA: повёрнутый rect там дал бы рваные края (решение 4 плана 8).
 @Test func transformedRectSkipsTheOpaquePass() {
   var l = DisplayList()
-  let k = l.transform(Transform2D(rotation: 0.3).affine(in: Rect(x: 0, y: 0, width: 10, height: 10)), key: 1)
+  let k = l.addTransform(Transform2D(rotation: 0.3).affine(in: Rect(x: 0, y: 0, width: 10, height: 10)))
   l.addRect(RectInstance(origin: .zero, size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1), transform: k))
   l.addRect(RectInstance(origin: SIMD2(20, 0), size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1)))
   var f = FrameBatches()
@@ -565,7 +579,7 @@ git commit -m "feat: трансформы в snapshot'е и hit-test'е — пр
 /// Квадрат 20×20 с центром (32, 32), повёрнутый на 45°: ромб с полудиагональю 14.1.
 @Test func rotatedRectIsADiamond() throws {
   let px = try PixelHarness.render(size: (64, 64)) { l in
-    let k = l.transform(Transform2D(rotation: .pi / 4).affine(in: Rect(x: 22, y: 22, width: 20, height: 20)), key: 1)
+    let k = l.addTransform(Transform2D(rotation: .pi / 4).affine(in: Rect(x: 22, y: 22, width: 20, height: 20)))
     l.addRect(RectInstance(origin: SIMD2(22, 22), size: SIMD2(20, 20), color0: red, transform: k))
   }
   #expect(near(px[32, 32], 255, 0, 0))
@@ -576,7 +590,7 @@ git commit -m "feat: трансформы в snapshot'е и hit-test'е — пр
 /// Квадрат 10×10 с центром (32, 32), ×2: образ 22…42, края — AA в локальных точках (не шире пикселя экрана).
 @Test func scaledRectGrowsAroundItsAnchor() throws {
   let px = try PixelHarness.render(size: (64, 64)) { l in
-    let k = l.transform(Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 27, y: 27, width: 10, height: 10)), key: 1)
+    let k = l.addTransform(Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 27, y: 27, width: 10, height: 10)))
     l.addRect(RectInstance(origin: SIMD2(27, 27), size: SIMD2(10, 10), color0: red, transform: k))
   }
   #expect(near(px[22, 32], 255, 0, 0) && near(px[41, 32], 255, 0, 0))
@@ -594,7 +608,7 @@ func scaledQuadCoversItsImage() throws {
   let renderer = try Renderer(context: ctx)
   let slot = renderer.textures.register(PixelHarness.makeTexture(ctx.device, width: 2, height: 2, bgra: checker))
   let px = try PixelHarness.render(size: (16, 16), renderer: renderer) { l in
-    let k = l.transform(Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 4, y: 4, width: 8, height: 8)), key: 1)
+    let k = l.addTransform(Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 4, y: 4, width: 8, height: 8)))
     l.addQuad(QuadInstance(origin: SIMD2(4, 4), size: SIMD2(8, 8), slot: slot, transform: k))
   }
   #expect(near(px[1, 1], 255, 0, 0))
@@ -606,7 +620,7 @@ func scaledQuadCoversItsImage() throws {
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `TEST`
-Expected: FAIL — не компилируется: нет `transform` у инстансов, `DisplayList.transform(_:key:)`, `FrameBatches.transforms`.
+Expected: FAIL — не компилируется: нет `transform` у инстансов, `DisplayList.addTransform(_:)`, `FrameBatches.transforms`.
 
 - [ ] **Step 3: Implement**
 
@@ -683,35 +697,30 @@ vertex RectVarying rect_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 `Sources/Blink/Render/DisplayList.swift` — хранимые свойства после `translations`:
 
 ```swift
-  /// Преобразования инстансов (решение 4 плана 8): 0 — тождество; остальные — преобразования snapshot'а, пересчитанные
-  /// под сдвиг скролла. Последняя запись и её ключ — для подряд идущих op'ов одного поддерева.
+  /// Экранные преобразования инстансов кадра (решение 4 плана 8): индекс — тот же, что у op'а в snapshot'е; 0 — тождество.
   public private(set) var transforms: ContiguousArray<Affine2D> = [.identity]
-  private var lastTransformKey: Int32 = 0
-  private var lastTransformShift = SIMD2<Float>.zero
+  /// Скретч суммарных сдвигов скроллов для loadTransforms.
+  private var shifts: ContiguousArray<SIMD2<Float>> = []
 ```
 
-в `reset()`: `transforms.removeAll(keepingCapacity: true); transforms.append(.identity); lastTransformKey = 0`; метод:
+в `reset()`: `transforms.removeAll(keepingCapacity: true); transforms.append(.identity)`; методы:
 
 ```swift
-  /// Индекс преобразования для инстансов op'а с преобразованием `key` snapshot'а (решение 4 плана 8). Инстансы лежат в
-  /// op-пространстве минус translation, а преобразование считано в op-пространстве: экран = A(p) − δ = M(p − δ) + t',
-  /// t' = t + (M − I)·δ. Подряд идущие op'ы того же поддерева под тем же сдвигом берут одну запись; key 0 — тождество.
-  public mutating func transform(_ a: Affine2D, key: Int32) -> UInt32 {
-    if key == 0 { return 0 }
-    if key != lastTransformKey || translation != lastTransformShift {
-      var b = a
-      b.t += a.linear(translation) - translation
-      transforms.append(b)
-      lastTransformKey = key
-      lastTransformShift = translation
-    }
+  /// Экранные преобразования кадра из snapshot'а под сдвиги скроллов (решение 4 плана 8): см. FrameSnapshot.screenTransforms.
+  public mutating func loadTransforms(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>>) {
+    s.screenTransforms(deltas: deltas, into: &transforms, shifts: &shifts)
+  }
+
+  /// Преобразование для ручной сборки списка (тесты): индекс для `RectInstance/QuadInstance.transform`.
+  public mutating func addTransform(_ a: Affine2D) -> UInt32 {
+    transforms.append(a)
     return UInt32(transforms.count - 1)
   }
 ```
 
-`Sources/Blink/Tree/DisplayListBuilder.swift` — doc `build` дополнить: «Преобразование op'а (решение 4 плана 8) — индекс в `list.transforms`, пересчитанный под сдвиг скролла; текст и картинки культятся по образу.» В ветках:
-- `.rect`: первой строкой `let xf = list.transform(s.transforms[Int(op.transform)], key: op.transform)`, оба `RectInstance(…)` — с `transform: xf`;
-- `.text`: после `if t.placedEpoch != …` — `let xf = list.transform(s.transforms[Int(op.transform)], key: op.transform)`, culling — `guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }`, квады глифов — с `transform: xf`;
+`Sources/Blink/Tree/DisplayListBuilder.swift` — doc `build` дополнить: «Преобразования (решение 4 плана 8): в начале кадра `list.transforms` — экранные преобразования snapshot'а под сдвиги скроллов, индекс у инстанса — индекс op'а; текст и картинки культятся по образу.» После `list.reset()` — `list.loadTransforms(s, deltas: scrollDeltas)`. В ветках:
+- `.rect`: первой строкой `let xf = UInt32(op.transform)`, оба `RectInstance(…)` — с `transform: xf`;
+- `.text`: после `if t.placedEpoch != …` — `let xf = UInt32(op.transform)`, culling — `guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }`, квады глифов — с `transform: xf`;
 - `.image`: после `guard let img …` — тот же `xf` и такой же culling, квад — с `transform: xf`.
 
 `Sources/Blink/Render/BatchBuilder.swift`:
@@ -731,7 +740,7 @@ Expected: PASS — все тесты, включая новые пиксельн
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Sources/Blink/Render/Instances.swift Sources/Blink/Render/Shaders.metal Sources/Blink/Render/DisplayList.swift Sources/Blink/Tree/DisplayListBuilder.swift Sources/Blink/Render/BatchBuilder.swift Sources/Blink/Render/Renderer.swift Tests/BlinkTests/InstancesTests.swift Tests/BlinkTests/DisplayListTests.swift Tests/BlinkTests/BatchBuilderTests.swift Tests/BlinkTests/RendererPixelTests.swift Tests/BlinkTests/QuadPixelTests.swift
+git add Sources/Blink/Render/Instances.swift Sources/Blink/Render/Shaders.metal Sources/Blink/Render/DisplayList.swift Sources/Blink/Tree/DisplayListBuilder.swift Sources/Blink/Render/BatchBuilder.swift Sources/Blink/Render/Renderer.swift Tests/BlinkTests/InstancesTests.swift Tests/BlinkTests/DisplayListBuilderTests.swift Tests/BlinkTests/BatchBuilderTests.swift Tests/BlinkTests/RendererPixelTests.swift Tests/BlinkTests/QuadPixelTests.swift
 git commit -m "feat: трансформы в рендере — индекс преобразования у инстансов, сдвиг скролла, AA в локальных точках" -m "Co-Authored-By: <модель исполнителя> <noreply@anthropic.com>"
 ```
 
