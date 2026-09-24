@@ -1,4 +1,5 @@
-/// value прошлого прохода у `.animation(_:value:)`.
+/// value прошлого прохода у `.animation(_:value:)`. Зеркалит последнее значение каждого прохода: сравнение — с прошлой
+/// реконсиляцией, а не с последним значением, под которым анимация стартовала (как у SwiftUI).
 final class ValueBox<V: Equatable>: ElementBox {
   var value: V
   init(_ v: V) { value = v }

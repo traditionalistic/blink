@@ -16,6 +16,8 @@ public struct TransitionState: Equatable, Sendable {
   public var isIdentity: Bool { opacity == 1 && scale == SIMD2(1, 1) && offset == .zero && shift == .zero }
 
   /// Оба сразу: opacity и масштаб перемножаются, смещения складываются, якорь — у того, кто масштабирует.
+  // ponytail: масштабируют оба — якорь первого, второй масштаб едет вокруг чужого якоря. Апгрейд — хранить два масштаба
+  // с якорями (два трансформа на обёртке), если такие пары понадобятся.
   func combined(with o: TransitionState) -> TransitionState {
     TransitionState(opacity: opacity * o.opacity, scale: scale * o.scale,
                     anchor: scale == SIMD2(1, 1) ? o.anchor : anchor, offset: offset + o.offset, shift: shift + o.shift)
@@ -24,6 +26,8 @@ public struct TransitionState: Equatable, Sendable {
 
 /// Переход вставки и удаления (решение 3 плана 9) — как AnyTransition у SwiftUI. Работает только в анимированной
 /// транзакции (withAnimation, `.animation(_:value:)`): без анимации нода приходит и уходит сразу.
+/// ponytail: у SwiftUI view без `.transition` приходит и уходит с `.opacity` по умолчанию; здесь — сразу (соседи при этом
+/// съезжают, FLIP). Апгрейд — неявная обёртка `.opacity` у верхних нод вставленного/удалённого поддерева.
 public struct AnyTransition: Equatable, Sendable {
   public var insertion: TransitionState
   public var removal: TransitionState

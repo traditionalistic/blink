@@ -83,8 +83,8 @@ final class DemoViewController: UIViewController {
     attachScene()
   }
 
-  /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop(). list, anim и form подключаются
-  /// с вводом (скрытые UIScrollView, жесты, острова, accessibility), остальные сцены — только рендер.
+  /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop(). list, anim, form и transitions
+  /// подключаются с вводом (скрытые UIScrollView, жесты, острова, accessibility), остальные сцены — только рендер.
   private func attachScene() {
     loop?.stop()
     let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, mode = mode
