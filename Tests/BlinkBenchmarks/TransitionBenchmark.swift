@@ -17,9 +17,9 @@ private struct FadeList: View {
 
 final class TransitionBenchmark: XCTestCase {
   /// Подпроект 9: из 400 полос уходят 200 чётных (призраки гаснут), 200 нечётных съезжают на их места (FLIP). Кадр
-  /// UIActor = tick призраков и смещений + layout + snapshot — 0 malloc в Release. Пружина за 300 кадров не оседает.
+  /// UIActor = tick призраков и смещений + snapshot — 0 malloc в Release. Пружина за 300 кадров не оседает.
   func testTransitions200() async {
-    let (median, allocs, ghosts, published) = await Task { @UIActor () -> (Double, Int, Int, Bool) in
+    let (median, allocs, ghosts, slides, published) = await Task { @UIActor () -> (Double, Int, Int, Int, Bool) in
       let clock = TransitionClock()
       let scene = Scene(viewport: SIMD2(393, 852))
       scene.clock = { clock.now }
@@ -29,6 +29,7 @@ final class TransitionBenchmark: XCTestCase {
       withAnimation(.spring(response: 4, dampingFraction: 0.3)) { scene.setContent(FadeList(items: odd)) }
       scene.commit()
       let ghosts = scene.tree.nodes.reduce(0) { $0 + ($1.flags.contains(.ghost) ? 1 : 0) }
+      let slides = scene.tree.animations.entries.count
       for _ in 0..<60 { clock.now += 1.0 / 120; scene.commit() }                        // прогрев
       var frames: [Double] = []
       frames.reserveCapacity(240)
@@ -40,10 +41,11 @@ final class TransitionBenchmark: XCTestCase {
       var published = false
       let allocs = MallocCounter.mallocs { published = scene.commit() }
       frames.sort()
-      return (frames[frames.count / 2], allocs, ghosts, published)
+      return (frames[frames.count / 2], allocs, ghosts, slides, published)
     }.value
     print("transitions 200: \(ghosts) ghosts + 200 slides, frame median \(median * 1000) ms, allocs \(allocs) per frame")
     XCTAssertEqual(ghosts, 200)
+    XCTAssertEqual(slides, 400)
     XCTAssertTrue(published, "кадр перехода не опубликовал snapshot")
     #if !DEBUG
     XCTAssertEqual(allocs, 0, "кадр перехода аллоцирует")
