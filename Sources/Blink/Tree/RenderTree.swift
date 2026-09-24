@@ -61,11 +61,13 @@ public struct RenderTree: Sendable {
   public internal(set) var frames: ContiguousArray<Rect> = []                 // результат layout, в координатах родителя
   public internal(set) var layoutCache: ContiguousArray<BoxConstraints> = []  // constraints последнего layout, валидно при .laidOut
   public internal(set) var freeList: ContiguousArray<Int32> = []
-  /// Растёт при каждом изменении paint-свойств, смещения ноды (setOffset) и на каждом tickAnimations, где едет
-  /// paint- или offset-свойство: Scene по нему решает, пересобирать ли snapshot.
+  /// Растёт при каждом изменении paint-свойств, смещения ноды (setOffset), трансформа (setTransform) и на каждом
+  /// tickAnimations, где едет paint-, offset- или transform-свойство: Scene по нему решает, пересобирать ли snapshot.
   public internal(set) var paintGeneration: UInt64 = 0
   /// Смещение ноды и её поддерева (решение 3): не влияет на layout, SnapshotBuilder сдвигает frame. По ноде.
   public internal(set) var offsets: ContiguousArray<SIMD2<Float>> = []
+  /// Трансформ ноды и её поддерева (решение 1 плана 8): масштаб и поворот вокруг якоря; layout не видит. По ноде.
+  public internal(set) var transforms: ContiguousArray<Transform2D> = []
   /// Идущие анимации (решение 1): цели и параметры; presentation — в самих массивах дерева.
   public internal(set) var animations = AnimationTable()
 
@@ -102,10 +104,12 @@ public struct RenderTree: Sendable {
       let i = Int(slot)
       nodes[i] = Node(kind: kind); layoutProps[i] = l; paint[i] = p; frames[i] = .zero; layoutCache[i] = .unbounded
       offsets[i] = .zero
+      transforms[i] = .identity
       return slot
     }
     nodes.append(Node(kind: kind)); layoutProps.append(l); paint.append(p); frames.append(.zero); layoutCache.append(.unbounded)
     offsets.append(.zero)
+    transforms.append(.identity)
     return Int32(nodes.count - 1)
   }
 
@@ -381,6 +385,34 @@ public struct RenderTree: Sendable {
     } else {
       animations.cancel(i, .offset)
       offsets[n] = o
+    }
+    refreshAnimatingFlag(i)
+    paintGeneration &+= 1
+  }
+
+  /// Без анимации: как setLayout(_:_:).
+  public mutating func setTransform(_ i: Int32, _ t: Transform2D) { setTransform(i, t, animation: nil, time: 0) }
+
+  /// Трансформ ноды (решение 6 плана 8): layout не трогает, snapshot пересобирается по paintGeneration. Масштаб и
+  /// поворот — одно анимируемое свойство `.transform`, якорь пишется сразу. `time` — как у setLayout: часы
+  /// tickAnimations, у сцены — `Scene.animationStartTime()`.
+  public mutating func setTransform(_ i: Int32, _ t: Transform2D, animation: Animation?, time: Double) {
+    let n = Int(i)
+    if animation == nil && !nodes[n].flags.contains(.animating) {
+      guard transforms[n] != t else { return }
+      transforms[n] = t
+      paintGeneration &+= 1
+      return
+    }
+    guard modelTransform(i) != t else { return }
+    transforms[n].anchor = t.anchor
+    let target = SIMD4<Float>(t.scale.x, t.scale.y, t.rotation, 0)
+    if let animation, animations.start(i, .transform, current: present(i, .transform), to: target, animation: animation,
+                                       time: time) {
+      nodes[n].flags.insert(.animating)
+    } else {
+      animations.cancel(i, .transform)
+      transforms[n] = t
     }
     refreshAnimatingFlag(i)
     paintGeneration &+= 1

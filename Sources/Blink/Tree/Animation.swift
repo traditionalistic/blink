@@ -152,10 +152,10 @@ public struct Animation: Equatable, Sendable {
 @frozen public enum AnimatableProperty: UInt8, CaseIterable, Hashable, Sendable {
   case fill, fill2, borderColor, shadowColor, radii, shadowOffset, borderWidth, shadowBlur, opacity
   case minSize, maxSize, padding, spacing, alignment, flexGrow
-  case offset
+  case offset, transform
 
   /// Число случаев — для индексных циклов: синтезированный allCases — вычисляемое свойство, аллоцирует массив.
-  public static let count: UInt8 = 16
+  public static let count: UInt8 = 17
   public static let paintCases: [AnimatableProperty] = [.fill, .fill2, .borderColor, .shadowColor, .radii, .shadowOffset,
                                                         .borderWidth, .shadowBlur, .opacity]
   public static let layoutCases: [AnimatableProperty] = [.minSize, .maxSize, .padding, .spacing, .alignment, .flexGrow]

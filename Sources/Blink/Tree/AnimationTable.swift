@@ -20,7 +20,7 @@ public struct AnimationTable: Sendable {
   public var count: Int { entries.count }
   public var isEmpty: Bool { entries.isEmpty }
 
-  // ponytail: node << 5 оставляет под property 5 бит (нужно 4, count == 16); у ноды — старшие 27 бит UInt32.
+  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 17); у ноды — старшие 27 бит UInt32.
   // Индекс ноды ≥ 2^27 обрежется и столкнётся с чужим ключом. Апгрейд-путь: UInt64(bitPattern: node) << 5 | rawValue.
   private static func key(_ node: Int32, _ p: AnimatableProperty) -> UInt32 {
     UInt32(bitPattern: node) << 5 | UInt32(p.rawValue)
@@ -32,11 +32,11 @@ public struct AnimationTable: Sendable {
     return entries[Int(i)].to
   }
 
-  /// Осталась ли у ноды хоть одна анимация (до 16 поисков, ранний выход на первом совпадении). Её вызывающий —
+  /// Осталась ли у ноды хоть одна анимация (до 17 поисков, ранний выход на первом совпадении). Её вызывающий —
   /// refreshAnimatingFlag: в конце каждого медленного сеттера (setLayout/setPaint/setOffset — там, где нода уже
   /// анимируется или анимация стартует/отменяется) и при каждой снятой на tick'е записи — решить, снимать ли
   /// NodeFlags.animating.
-  // ponytail: у ноды без записей — все 16 поисков в словаре, смещение проверяется последним. Массовое оседание
+  // ponytail: у ноды без записей — все 17 поисков в словаре, смещение проверяется последним. Массовое оседание
   // 4000 записей стоит ≈ 0.8 мс. Апгрейд-путь — битовая маска свойств на ноду вместо поисков.
   func hasAny(_ node: Int32) -> Bool {
     var r: UInt8 = 0
@@ -151,19 +151,38 @@ extension RenderTree {
     return SIMD2(t.x, t.y)
   }
 
+  /// Модель трансформа: presentation с целью идущей анимации масштаба и поворота (решение 6 плана 8).
+  public func modelTransform(_ i: Int32) -> Transform2D {
+    var m = transforms[Int(i)]
+    guard nodes[Int(i)].flags.contains(.animating), let t = animations.target(i, .transform) else { return m }
+    m.scale = SIMD2(t.x, t.y)
+    m.rotation = t.z
+    return m
+  }
+
   func present(_ i: Int32, _ p: AnimatableProperty) -> SIMD4<Float> {
-    if p == .offset {
+    switch p {
+    case .offset:
       let o = offsets[Int(i)]
       return SIMD4(o.x, o.y, 0, 0)
+    case .transform:
+      let t = transforms[Int(i)]
+      return SIMD4(t.scale.x, t.scale.y, t.rotation, 0)
+    default:
+      return p.isLayout ? p.get(layoutProps[Int(i)]) : p.get(paint[Int(i)])
     }
-    return p.isLayout ? p.get(layoutProps[Int(i)]) : p.get(paint[Int(i)])
   }
 
   mutating func write(_ i: Int32, _ p: AnimatableProperty, _ v: SIMD4<Float>) {
     let n = Int(i)
-    if p == .offset { offsets[n] = SIMD2(v.x, v.y) }
-    else if p.isLayout { p.set(&layoutProps[n], v) }
-    else { p.set(&paint[n], v) }
+    switch p {
+    case .offset: offsets[n] = SIMD2(v.x, v.y)
+    case .transform:
+      transforms[n].scale = SIMD2(v.x, v.y)
+      transforms[n].rotation = v.z
+    default:
+      if p.isLayout { p.set(&layoutProps[n], v) } else { p.set(&paint[n], v) }
+    }
   }
 
   /// Флаг animating снимается, когда у ноды не осталось записей.
