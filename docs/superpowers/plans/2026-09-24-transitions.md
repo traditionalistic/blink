@@ -947,8 +947,8 @@ Expected: FAIL — не компилируется: нет `hasLayoutAnimations`
       guard nodes[n].kind != .free, nodes[n].parent == f.parent, !nodes[n].flags.contains(.ghost) else { continue }
       let delta = f.origin - frames[n].origin
       guard delta != .zero else { continue }
+      let model = modelOffset(f.node)                  // до сдвига: без идущей анимации модель — это presentation
       offsets[n] += delta
-      let model = modelOffset(f.node)
       if animations.start(f.node, .offset, current: present(f.node, .offset), to: SIMD4(model.x, model.y, 0, 0),
                           animation: f.animation, time: f.time) {
         nodes[n].flags.insert(.animating)
