@@ -1,0 +1,14 @@
+# Сцена transitions на симуляторе (подпроект 9): кнопки — по подписям accessibility Blink; кадры — посреди переходов.
+# Запуск: SIM=3F6FAC20-AB7F-4176-9E6A-711D6A01F826; xcrun simctl launch --terminate-running-process $SIM dev.blink.BlinkDemo -BlinkScene transitions
+#         maestro --device $SIM test Demo/Maestro/transitions.yaml
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Добавить"
+    timeout: 10000
+- tapOn: "Добавить"
+- takeScreenshot: transitions-insert
+- tapOn: "Удалить"
+- takeScreenshot: transitions-remove
+- tapOn: "Баннер"
+- takeScreenshot: transitions-banner
