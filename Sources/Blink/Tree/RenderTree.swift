@@ -24,6 +24,9 @@
   /// У ноды есть записи в AnimationTable: presentation в массивах ≠ модели (решение 1). Сеттеры без этого флага и без
   /// анимации идут прежним быстрым путём.
   public static let animating          = NodeFlags(rawValue: 8)
+  /// Уходящая нода (решение 2 плана 9): элемента уже нет, render-поддерево доигрывает переход ухода. Layout её
+  /// пропускает, snapshot рисует без целей, accessibility и островов; осевшая — освобождается tick'ом.
+  public static let ghost              = NodeFlags(rawValue: 16)
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 
@@ -70,6 +73,7 @@ public struct RenderTree: Sendable {
   public internal(set) var transforms: ContiguousArray<Transform2D> = []
   /// Идущие анимации (решение 1): цели и параметры; presentation — в самих массивах дерева.
   public internal(set) var animations = AnimationTable()
+  var settledGhosts: ContiguousArray<Int32> = []   // tick: осевшие призраки, освобождаются после цикла
 
   /// Side-массив text-нод (решение 6): нода .text ссылается через Node.payload. shaped пишет layout.
   public struct TextPayload: Sendable {
@@ -244,6 +248,16 @@ public struct RenderTree: Sendable {
   public mutating func removeSubtree(_ i: Int32) {
     if nodes[Int(i)].parent != RenderTree.none { detachChild(i) }
     free(i)
+  }
+
+  /// Уход с переходом (решение 2 плана 9): нода с идущими анимациями становится призраком — соседи раскладываются без
+  /// неё, а она доигрывает анимации и освобождается tick'ом; без анимаций (переход ничего не меняет) — освобождается
+  /// сразу.
+  public mutating func beginRemoval(_ i: Int32) {
+    let n = Int(i)
+    guard nodes[n].flags.contains(.animating) else { removeSubtree(i); return }
+    nodes[n].flags.insert(.ghost)
+    if nodes[n].parent != RenderTree.none { markNeedsLayout(nodes[n].parent) }
   }
 
   private mutating func free(_ i: Int32) {

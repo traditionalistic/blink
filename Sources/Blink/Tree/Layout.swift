@@ -39,6 +39,14 @@ extension RenderTree {
     return size
   }
 
+  /// Первый ребёнок начиная с c, который участвует в раскладке: призраки уходящих нод (решение 2 плана 9) — нет,
+  /// их frame остаётся последним.
+  @inline(__always) func live(_ c: Int32) -> Int32 {
+    var c = c
+    while c != RenderTree.none && nodes[Int(c)].flags.contains(.ghost) { c = nodes[Int(c)].nextSibling }
+    return c
+  }
+
   /// Intrinsic size текста под maxWidth = c.max.x, зажатый в constraints. Быстрый путь: у ноды уже есть shaped,
   /// подходящий этой ширине (та же wrapWidth, либо без переносов и влезает) — ни словаря, ни хеша строки.
   private mutating func layoutText(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
@@ -57,9 +65,9 @@ extension RenderTree {
   private mutating func layoutPadding(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
     let p = layoutProps[n].padding
     let inset = SIMD2(p.horizontal, p.vertical)
-    let child = nodes[n].firstChild
+    let child = live(nodes[n].firstChild)
     guard child != RenderTree.none else { return c.constrain(inset) }
-    assert(nodes[Int(child)].nextSibling == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
+    assert(live(nodes[Int(child)].nextSibling) == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
     let cc = BoxConstraints(min: pointwiseMax(c.min - inset, .zero), max: pointwiseMax(c.max - inset, .zero))
     let cs = layoutNode(child, cc)
     frames[Int(child)].origin = SIMD2(p.leading, p.top)
@@ -68,9 +76,9 @@ extension RenderTree {
 
   private mutating func layoutFrame(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
     let cc = c.enforcing(min: layoutProps[n].minSize, max: layoutProps[n].maxSize)
-    let child = nodes[n].firstChild
+    let child = live(nodes[n].firstChild)
     guard child != RenderTree.none else { return cc.biggest }
-    assert(nodes[Int(child)].nextSibling == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
+    assert(live(nodes[Int(child)].nextSibling) == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
     let cs = layoutNode(child, cc)
     frames[Int(child)].origin = .zero
     return cc.constrain(cs)
@@ -79,18 +87,18 @@ extension RenderTree {
   private mutating func layoutZStack(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
     let loose = BoxConstraints(min: .zero, max: c.max)
     var size = c.min
-    var child = nodes[n].firstChild
+    var child = live(nodes[n].firstChild)
     while child != RenderTree.none {
       size = pointwiseMax(size, layoutNode(child, loose))
-      child = nodes[Int(child)].nextSibling
+      child = live(nodes[Int(child)].nextSibling)
     }
     size = c.constrain(size)
     let align = layoutProps[n].alignment
-    child = nodes[n].firstChild
+    child = live(nodes[n].firstChild)
     while child != RenderTree.none {
       let k = Int(child)
       frames[k].origin = (size - frames[k].size) * align
-      child = nodes[k].nextSibling
+      child = live(nodes[k].nextSibling)
     }
     return size
   }
@@ -103,7 +111,7 @@ extension RenderTree {
     var used: Float = 0, totalGrow: Float = 0, crossMax: Float = 0, count = 0
 
     // Проход 1: дети без flex, main без ограничений, cross loose.
-    var child = nodes[n].firstChild
+    var child = live(nodes[n].firstChild)
     while child != RenderTree.none {
       let k = Int(child)
       count += 1
@@ -116,14 +124,14 @@ extension RenderTree {
         let s = layoutNode(child, cc)
         used += s[main]; crossMax = max(crossMax, s[cross])
       }
-      child = nodes[k].nextSibling
+      child = live(nodes[k].nextSibling)
     }
     used += props.spacing * Float(max(0, count - 1))
 
     // Проход 2: остаток делится по flexGrow, main tight.
     if totalGrow > 0 {
       let free = c.max[main].isFinite ? max(0, c.max[main] - used) : 0
-      child = nodes[n].firstChild
+      child = live(nodes[n].firstChild)
       while child != RenderTree.none {
         let k = Int(child)
         let grow = layoutProps[k].flexGrow
@@ -134,7 +142,7 @@ extension RenderTree {
           let s = layoutNode(child, cc)
           used += s[main]; crossMax = max(crossMax, s[cross])
         }
-        child = nodes[k].nextSibling
+        child = live(nodes[k].nextSibling)
       }
     }
 
@@ -145,7 +153,7 @@ extension RenderTree {
 
     // Проход 3: расстановка.
     var pos: Float = 0
-    child = nodes[n].firstChild
+    child = live(nodes[n].firstChild)
     while child != RenderTree.none {
       let k = Int(child)
       let s = frames[k].size
@@ -154,7 +162,7 @@ extension RenderTree {
       o[cross] = (size[cross] - s[cross]) * props.alignment[cross]
       frames[k].origin = o
       pos += s[main] + props.spacing
-      child = nodes[k].nextSibling
+      child = live(nodes[k].nextSibling)
     }
     return size
   }
@@ -183,7 +191,7 @@ extension RenderTree {
     let first = Int(lists[p].first)
     var row = first
     var y: Float = 0
-    var child = nodes[n].firstChild
+    var child = live(nodes[n].firstChild)
     while child != RenderTree.none {
       let k = Int(child)
       let s = layoutNode(child, rc)
@@ -191,7 +199,7 @@ extension RenderTree {
       frames[k].origin = SIMD2(0, y)
       y += s.y
       row += 1
-      child = nodes[k].nextSibling
+      child = live(nodes[k].nextSibling)
     }
     assert(row - first == Int(lists[p].built), "у .list \(n) \(row - first) детей, а окно — \(lists[p].built) строк")
     lists[p].base = lists[p].heights.prefix(first)

@@ -183,7 +183,7 @@ public enum SnapshotBuilder {
     out.reset()
     out.viewport = viewport
     visit(tree, root, origin: .zero, opacity: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1, xform: 0,
-          access: accessibility ? -1 : noAccess, muted: false, into: &out)
+          access: accessibility ? -1 : noAccess, muted: false, live: true, into: &out)
   }
 
   /// `access` у visit: −1 — записи accessibility свободны (элемент верхнего уровня), ≥ 0 — индекс владельца (части),
@@ -192,13 +192,16 @@ public enum SnapshotBuilder {
   private static let noAccess: Int32 = -2
 
   private static func visit(_ tree: RenderTree, _ i: Int32, origin: SIMD2<Float>, opacity: Float, clip: Rect,
-                            scroll: Int32, xform: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
+                            scroll: Int32, xform: Int32, access: Int32, muted: Bool, live: Bool,
+                            into out: inout FrameSnapshot) {
     let n = Int(i)
     let p = tree.paint[n]
     let a = opacity * p.opacity
     if a <= 0 { return }
     // Смещение ноды (решение 3 плана 6): сдвигает её frame и через origin детей — всё поддерево; layout его не видит.
     let frame = tree.frames[n].offset(by: origin + tree.offsets[n])
+    // Призрак (решение 2 плана 9): рисуется, но без целей жестов, accessibility и островов — вместе с поддеревом.
+    let live = live && !tree.nodes[n].flags.contains(.ghost)
     // Трансформ (решение 2 плана 8): op'ы ноды и поддерева — в прежних координатах плюс индекс преобразования;
     // экранное преобразование считается позже, со сдвигами скроллов на момент кадра (screenTransforms/HitTester).
     var xform = xform
@@ -219,13 +222,13 @@ public enum SnapshotBuilder {
     // Clip несёт индекс внешней части цепочки, не сложенной в box (решение 3): рамка clip'а уже учитывает трансформы
     // того же скролла, остаток — на render thread/hit-test'е (screenTransforms), как у .hit (решение 5).
     let clipXform: Int32 = transformedHere ? entry.outer : xform
-    if p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
+    if live, p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
     }
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
     var muted = muted
-    let access = access == noAccess ? noAccess
+    let access = access == noAccess || !live ? noAccess
       : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, muted: &muted, into: &out)
     switch tree.nodes[n].kind {
     case .text:
@@ -250,7 +253,7 @@ public enum SnapshotBuilder {
       // ограничивающий прямоугольник образа: поворот делает его выше, масштаб перекладывает содержимое вместо
       // масштабирования; через границу скролла (трансформ снаружи) — в нетрансформированную рамку. Апгрейд-путь:
       // передавать аффинное преобразование на main и ставить UIView.transform.
-      if tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
+      if live, tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
         let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
         out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: tree.nodes[n].payload), container: scroll,
                                                     origin: origin, size: box.size, opacity: a))
@@ -279,7 +282,7 @@ public enum SnapshotBuilder {
     }
     if tree.nodes[n].kind == .scroll {
       visitScroll(tree, i, frame: frame, box: box, transformedHere: transformedHere, opacity: a, clip: clip, parent: scroll,
-                  xform: xform, clipXform: clipXform, access: access, muted: muted, into: &out)
+                  xform: xform, clipXform: clipXform, access: access, muted: muted, live: live, into: &out)
       return
     }
     var childClip = clip
@@ -293,7 +296,7 @@ public enum SnapshotBuilder {
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
       visit(tree, c, origin: frame.origin, opacity: a, clip: childClip, scroll: scroll, xform: xform, access: access,
-            muted: muted, into: &out)
+            muted: muted, live: live, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     if p.clipsChildren {
@@ -357,7 +360,7 @@ public enum SnapshotBuilder {
   /// thread/hit-test'е (screenTransforms), как у clip'ов clipsChildren.
   private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, box: Rect, transformedHere: Bool,
                                   opacity a: Float, clip: Rect, parent: Int32, xform: Int32, clipXform: Int32, access: Int32,
-                                  muted: Bool, into out: inout FrameSnapshot) {
+                                  muted: Bool, live: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     // ponytail: повёрнутый ScrollView/List режет scissor по ограничивающему прямоугольнику образа — в его углах видны
     // строки overscan, и hit-test принимает там тапы (рисование и hit согласованы). Апгрейд-путь — стенсил-clip (v2).
@@ -390,7 +393,7 @@ public enum SnapshotBuilder {
     var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
     while c != RenderTree.none {
       visit(tree, c, origin: frame.origin, opacity: a, clip: visible, scroll: index, xform: xform, access: access,
-            muted: muted, into: &out)
+            muted: muted, live: live, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))

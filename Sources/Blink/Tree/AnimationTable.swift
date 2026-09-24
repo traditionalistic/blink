@@ -125,10 +125,21 @@ extension RenderTree {
       if done {
         animations.removeEntry(at: i)
         refreshAnimatingFlag(e.node)
+        if nodes[Int(e.node)].flags.contains(.ghost), !nodes[Int(e.node)].flags.contains(.animating) {
+          settledGhosts.append(e.node)                     // освобождение меняет записи — после цикла
+        }
       } else {
         i += 1
       }
     }
+    // Осевшие призраки (решение 2 плана 9): их поддеревья уходят из дерева; родитель перекладывается.
+    var g = 0
+    while g < settledGhosts.count {
+      let node = settledGhosts[g]
+      g += 1
+      if nodes[Int(node)].flags.contains(.ghost) { removeSubtree(node); paintChanged = true }
+    }
+    settledGhosts.removeAll(keepingCapacity: true)
     if paintChanged { paintGeneration &+= 1 }
   }
 
