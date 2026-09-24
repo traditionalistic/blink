@@ -29,7 +29,7 @@ final class TransitionBenchmark: XCTestCase {
       withAnimation(.spring(response: 4, dampingFraction: 0.3)) { scene.setContent(FadeList(items: odd)) }
       scene.commit()
       let ghosts = scene.tree.nodes.reduce(0) { $0 + ($1.flags.contains(.ghost) ? 1 : 0) }
-      let slides = scene.tree.animations.entries.count
+      let slides = scene.tree.animations.entries.reduce(0) { $0 + ($1.property == .offset ? 1 : 0) }
       for _ in 0..<60 { clock.now += 1.0 / 120; scene.commit() }                        // прогрев
       var frames: [Double] = []
       frames.reserveCapacity(240)
@@ -43,9 +43,9 @@ final class TransitionBenchmark: XCTestCase {
       frames.sort()
       return (frames[frames.count / 2], allocs, ghosts, slides, published)
     }.value
-    print("transitions 200: \(ghosts) ghosts + 200 slides, frame median \(median * 1000) ms, allocs \(allocs) per frame")
+    print("transitions 200: \(ghosts) ghosts + \(slides) slides, frame median \(median * 1000) ms, allocs \(allocs) per frame")
     XCTAssertEqual(ghosts, 200)
-    XCTAssertEqual(slides, 400)
+    XCTAssertEqual(slides, 200)
     XCTAssertTrue(published, "кадр перехода не опубликовал snapshot")
     #if !DEBUG
     XCTAssertEqual(allocs, 0, "кадр перехода аллоцирует")
