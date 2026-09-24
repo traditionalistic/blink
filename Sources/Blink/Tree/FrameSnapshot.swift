@@ -22,7 +22,8 @@ public struct FrameSnapshot: Sendable {
     public var paint: Int32
     public var opacity: Float     // произведение opacity по пути от корня
     public var frame: Rect        // абсолютный frame; для clip — область scissor
-    /// Индекс в `transforms` (решение 2 плана 8): преобразование op-пространства, в котором лежит frame; 0 — тождество.
+    /// Индекс записи в `transforms` (решение 2 плана 8): преобразование, приложенное к frame; 0 — тождество.
+    /// Экранное преобразование — `screenTransforms`/`HitTester`, со сдвигами скроллов на момент кадра.
     public var transform: Int32
     public init(kind: OpKind, node: Int32, paint: Int32, opacity: Float, frame: Rect, transform: Int32 = 0) {
       self.kind = kind; self.node = node; self.paint = paint; self.opacity = opacity; self.frame = frame
@@ -82,6 +83,22 @@ public struct FrameSnapshot: Sendable {
     public var opacity: Float
   }
 
+  /// Преобразование кадра (решение 2 плана 8): своё преобразование ноды в op-пространстве её скролла, запись предка и
+  /// скролл, в чьём op-пространстве лежит нода. Экранное преобразование зависит от сдвигов скроллов и считается на
+  /// render thread и в hit-test'е (`screenTransforms`); статическую композицию через границу скролла не собрать — сдвиг
+  /// скролла между ними известен только в момент кадра.
+  public struct Transform: Equatable, Sendable {
+    /// T(c)·R·S·T(−c) в op-пространстве скролла `scroll`.
+    public var local: Affine2D
+    /// Индекс записи ближайшего трансформированного предка; 0 — нет.
+    public var parent: Int32
+    /// Индекс в `scrolls` скролла, в op-пространстве которого лежит нода; −1 — сцена.
+    public var scroll: Int32
+    /// Композиция с предками из того же скролла (решение 3): culling и clip в op-пространстве этого скролла.
+    public var cull: Affine2D
+    public static let root = Transform(local: .identity, parent: 0, scroll: -1, cull: .identity)
+  }
+
   public var generation: UInt64 = 0
   public var viewport: SIMD2<Float> = .zero
   public internal(set) var ops: ContiguousArray<Op> = []
@@ -93,8 +110,8 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var accessibility: ContiguousArray<AccessibilityItem> = []
   /// Острова кадра (решение 7 плана 7): видимые листья .island. Metal их не рисует — main кладёт их UIView сам.
   public internal(set) var islands: ContiguousArray<IslandItem> = []
-  /// Преобразования кадра (решение 2 плана 8): op.transform — индекс сюда; 0 — тождество, есть всегда.
-  public internal(set) var transforms: ContiguousArray<Affine2D> = [.identity]
+  /// Преобразования кадра (решение 2 плана 8) — дерево: op.transform — индекс сюда; 0 — тождество (`.root`), есть всегда.
+  public internal(set) var transforms: ContiguousArray<Transform> = [.root]
 
   public init() {}
 
@@ -107,7 +124,37 @@ public struct FrameSnapshot: Sendable {
     accessibility.removeAll(keepingCapacity: true)
     islands.removeAll(keepingCapacity: true)
     transforms.removeAll(keepingCapacity: true)
-    transforms.append(.identity)
+    transforms.append(.root)
+  }
+}
+
+public extension FrameSnapshot {
+  /// Экранные преобразования инстансов (решение 4 плана 8): out[k] переводит координаты инстанса — op-пространство минус
+  /// суммарный сдвиг объемлющих скроллов — в экран: G_k = G_parent ∘ T(−c_k) ∘ local_k ∘ T(c_k), c_k — суммарный сдвиг
+  /// скролла ноды и его предков. deltas — сдвиги скроллов (ScrollOffsets.deltas); пусто — под offset UIActor. shifts —
+  /// скретч. Без аллокаций при сохранённых ёмкостях.
+  func screenTransforms(deltas: ContiguousArray<SIMD2<Float>>, into out: inout ContiguousArray<Affine2D>,
+                        shifts: inout ContiguousArray<SIMD2<Float>>) {
+    shifts.removeAll(keepingCapacity: true)
+    var i = 0
+    while i < scrolls.count {
+      let d = i < deltas.count ? deltas[i] : scrolls[i].delta(scrolls[i].offset)
+      let p = Int(scrolls[i].parent)
+      shifts.append(p < 0 ? d : shifts[p] + d)          // родитель в scrolls всегда раньше ребёнка
+      i += 1
+    }
+    out.removeAll(keepingCapacity: true)
+    out.append(.identity)
+    var k = 1
+    while k < transforms.count {
+      let e = transforms[k]
+      let c = e.scroll < 0 ? SIMD2<Float>.zero : shifts[Int(e.scroll)]
+      var g = e.local
+      g.t += e.local.linear(c) - c                        // T(−c) ∘ local ∘ T(c)
+      let screen = out[Int(e.parent)].concatenating(g)
+      out.append(screen)
+      k += 1
+    }
   }
 }
 
@@ -146,15 +193,19 @@ public enum SnapshotBuilder {
     // Смещение ноды (решение 3 плана 6): сдвигает её frame и через origin детей — всё поддерево; layout его не видит.
     let frame = tree.frames[n].offset(by: origin + tree.offsets[n])
     // Трансформ (решение 2 плана 8): op'ы ноды и поддерева — в прежних координатах плюс индекс преобразования;
-    // culling, clip, accessibility и острова — по ограничивающему прямоугольнику образа (решение 3).
+    // экранное преобразование считается позже, со сдвигами скроллов на момент кадра (screenTransforms/HitTester).
     var xform = xform
     let tf = tree.transforms[n]
     if !tf.isIdentity {
-      let a = out.transforms[Int(xform)].concatenating(tf.affine(in: frame))
-      out.transforms.append(a)
+      let local = tf.affine(in: frame)
+      let parent = out.transforms[Int(xform)]
+      let cull = xform != 0 && parent.scroll == scroll ? parent.cull.concatenating(local) : local
+      out.transforms.append(FrameSnapshot.Transform(local: local, parent: xform, scroll: scroll, cull: cull))
       xform = Int32(out.transforms.count - 1)
     }
-    let box = xform == 0 ? frame : out.transforms[Int(xform)].bounds(frame)
+    // Culling — в op-пространстве текущего скролла: предки из внешних скроллов на него не влияют (решение 3).
+    let entry = out.transforms[Int(xform)]
+    let box = xform != 0 && entry.scroll == scroll ? entry.cull.bounds(frame) : frame
     if p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
@@ -201,15 +252,15 @@ public enum SnapshotBuilder {
         let bleed = SIMD2(p.shadowBlur + abs(p.shadowOffset.x), p.shadowBlur + abs(p.shadowOffset.y))
         bound = Rect(origin: frame.origin - bleed, size: frame.size + bleed * 2)
       }
-      if xform != 0 { bound = out.transforms[Int(xform)].bounds(bound) }
+      if xform != 0 && entry.scroll == scroll { bound = entry.cull.bounds(bound) }
       if bound.intersects(clip) {
         out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: a, frame: frame, transform: xform))
         out.paint.append(p)
       }
     }
     if tree.nodes[n].kind == .scroll {
-      visitScroll(tree, i, frame: frame, opacity: a, clip: clip, parent: scroll, xform: xform, access: access, muted: muted,
-                  into: &out)
+      visitScroll(tree, i, frame: frame, box: box, opacity: a, clip: clip, parent: scroll, xform: xform, access: access,
+                  muted: muted, into: &out)
       return
     }
     var childClip = clip
@@ -277,12 +328,12 @@ public enum SnapshotBuilder {
   /// op-пространстве скролла; culling — по видимой части контента под offset UIActor плюс snapshotOverscan экранов
   /// по main-оси. У List (единственный ребёнок .list) обходятся сразу строки: их frames — от base, он же anchor.
   /// Свободный для accessibility скролл — запись-контейнер .scroll (решение 4 плана 7).
-  /// ponytail: скролл внутри трансформа — clip, culling и зеркало UIScrollView по нетрансформированной рамке
-  /// (решение 3 плана 8); дети рисуются с трансформом.
-  private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, opacity a: Float, clip: Rect,
+  /// ponytail: скролл внутри трансформа — зеркало UIScrollView и его accessibility-контейнер стоят по
+  /// нетрансформированной рамке (решение 3 плана 8); рисование, hit-test и culling внутри — корректны.
+  private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, box: Rect, opacity a: Float, clip: Rect,
                                   parent: Int32, xform: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
-    let viewport = clip.intersection(frame)
+    let viewport = clip.intersection(box)
     if viewport.isEmpty { return }
     let sp = tree.scrolls[Int(tree.nodes[n].payload)]
     let m = Int(sp.axis.rawValue)
@@ -304,7 +355,7 @@ public enum SnapshotBuilder {
     }
     out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: viewport))
     out.ops.append(Op(kind: .pushScroll, node: i, paint: index, opacity: a, frame: frame))
-    var visible = viewport.offset(by: SIMD2<Float>(sp.offset - anchor))
+    var visible = (box == frame ? viewport : frame).offset(by: SIMD2<Float>(sp.offset - anchor))
     let pad = frame.size[m] * ScrollTuning.snapshotOverscan
     visible.origin[m] -= pad
     visible.size[m] += 2 * pad

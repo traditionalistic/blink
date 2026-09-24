@@ -24,12 +24,12 @@ private func snap(_ t: RenderTree, _ root: Int32, accessibility: Bool = false) -
   let s = snap(c.tree, c.root, accessibility: true)
   let rect = try #require(s.ops.first { $0.kind == .rect })
   #expect(rect.node == c.target && rect.frame == Rect(x: 40, y: 40, width: 20, height: 20) && rect.transform == 1)
-  #expect(s.transforms.count == 2 && s.transforms[0] == .identity)
-  #expect(s.transforms[1].bounds(rect.frame) == Rect(x: 30, y: 30, width: 40, height: 40))
+  #expect(s.transforms.count == 2 && s.transforms[0] == .root)
+  #expect(s.transforms[1].cull.bounds(rect.frame) == Rect(x: 30, y: 30, width: 40, height: 40))
   #expect(s.ops.first { $0.kind == .hit }?.transform == 1)
   let element = try #require(s.accessibility.first)                    // accessibility — по образу
   #expect(element.origin == SIMD2(30, 30) && element.size == SIMD2(40, 40))
-  #expect(snap(centered(.identity).tree, centered(.identity).root).transforms == [.identity])
+  #expect(snap(centered(.identity).tree, centered(.identity).root).transforms == [.root])
 }
 
 @Test func hitTestInvertsTheTransform() {
@@ -59,7 +59,7 @@ private func snap(_ t: RenderTree, _ root: Int32, accessibility: Bool = false) -
   let s = snap(t, root)
   let rect = try #require(s.ops.first { $0.kind == .rect })
   #expect(s.transforms.count == 3 && rect.transform == 2)
-  #expect(s.transforms[2].bounds(rect.frame) == Rect(x: 10, y: 10, width: 80, height: 80))
+  #expect(s.transforms[2].cull.bounds(rect.frame) == Rect(x: 10, y: 10, width: 80, height: 80))
 }
 
 /// Скролл 100×100, строки по 50 pt с целями 1…10; строка 3 (op-пространство 150…200) сжата вдвое вокруг центра (50, 175):
@@ -82,4 +82,65 @@ private func snap(_ t: RenderTree, _ root: Int32, accessibility: Bool = false) -
   #expect(HitTester.hit(snap, at: SIMD2(50, 25), mask: .tap) == 4)
   #expect(HitTester.hit(snap, at: SIMD2(10, 25), mask: .tap) == nil)  // в исходной рамке строки 3, но вне её образа
   #expect(HitTester.hit(snap, at: SIMD2(50, 75), mask: .tap) == 5)    // соседняя строка не тронута
+}
+
+/// Ревью, раунд 1: трансформ ПРЕДКА скролла не участвует в culling-композиции строк (граница скролла — решение 3),
+/// но экранное преобразование строки на hit-test'е учитывает сдвиг скролла между ней и трансформом (screenTransforms).
+/// Обёртка (.frame 100×100) ×2 вокруг своего центра (50, 50); внутри — скролл 100×100 (заполняет обёртку целиком) с
+/// 10 строками по 50 pt (id 1…10, op-пространство y 0…500); смещение скролла (0, 150).
+/// Обратное преобразование обёртки (вне скролла, сдвиг на неё не действует): screen → ((px + 50) / 2, (py + 50) / 2);
+/// плюс сдвиг скролла (0, 150): contentY(py) = py / 2 + 175. py ∈ [0, 100] (видимая часть экрана) даёт contentY
+/// ∈ [175, 225] — строки 3 (150…200) и 4 (200…250), граница при py = 50.
+/// py = 75 → contentY = 212.5 → строка 4 (id 5). py = 25 → contentY = 187.5 → строка 3 (id 4).
+/// Старая (плоская) реализация путала точки скролла и предка и отдавала для py = 75 строку 2 (id 3).
+@Test func transformAboveAScrolledScrollHitsTheRightRow() {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack, layout: LayoutProps(alignment: SIMD2(0.5, 0.5)))
+  let wrap = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 100), maxSize: SIMD2(100, 100)))
+  let s = t.makeScroll(.vertical)
+  t.appendChild(wrap, to: root); t.appendChild(s, to: wrap)
+  t.setTransform(wrap, Transform2D(scale: SIMD2(2, 2)))
+  for k in 0..<10 {
+    let r = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 50), maxSize: SIMD2(100, 50)),
+                       paint: PaintProps(fill: .white, hitID: UInt32(k + 1), hitMask: .tap))
+    t.appendChild(r, to: s)
+  }
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  t.setScrollOffset(s, SIMD2(0, 150))
+  let snap = snap(t, root)
+  #expect(HitTester.hit(snap, at: SIMD2(50, 75), mask: .tap) == 5)
+  #expect(HitTester.hit(snap, at: SIMD2(50, 25), mask: .tap) == 4)
+}
+
+/// Трансформ снаружи скролла и трансформ строки внутри него композируются на render-стороне (решение 4 плана 8):
+/// G_child = G_wrapper ∘ T(−δ) ∘ local_row ∘ T(δ), δ — сдвиг скролла (статически, на build snapshot'а, их не собрать —
+/// сдвиг известен только в момент кадра). Обёртка (.frame 100×100) ×2 вокруг (50, 50); строка 2 (id 3, op-пространство
+/// y 100…150, центр (50, 125)) ×0.5 вокруг своего центра; δ = (0, 150).
+/// local_row.apply(p) = 0.5p + (25, 62.5); T(−δ)∘local_row∘T(δ) даёт тот же масштаб (0.5) и t = local_row.t +
+/// local_row.linear(δ) − δ = (25, 62.5) + (0, 75) − (0, 150) = (25, −12.5).
+/// G_wrapper = local_wrapper (обёртка вне скролла — сдвиг на неё не действует): apply(p) = 2p − (50, 50).
+/// Композиция: линейная часть 2 · 0.5 = 1 (сокращается), t = G_wrapper.apply((25, −12.5)) = (0, −75) — чистый сдвиг.
+/// Инстанс-точка (0, −50) — верхний левый угол строки (0, 100) минус δ: G_child(0, −50) = (0, −50) + (0, −75) = (0, −125).
+@Test func nestedTransformAcrossAScrollComposesAtRenderTime() throws {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack, layout: LayoutProps(alignment: SIMD2(0.5, 0.5)))
+  let wrap = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 100), maxSize: SIMD2(100, 100)))
+  let s = t.makeScroll(.vertical)
+  t.appendChild(wrap, to: root); t.appendChild(s, to: wrap)
+  t.setTransform(wrap, Transform2D(scale: SIMD2(2, 2)))
+  var rows: [Int32] = []
+  for k in 0..<10 {
+    let r = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(100, 50), maxSize: SIMD2(100, 50)),
+                       paint: PaintProps(fill: .white, hitID: UInt32(k + 1), hitMask: .tap))
+    t.appendChild(r, to: s); rows.append(r)
+  }
+  t.setTransform(rows[2], Transform2D(scale: SIMD2(0.5, 0.5)))
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  t.setScrollOffset(s, SIMD2(0, 150))
+  let snap = snap(t, root)
+  let rowOp = try #require(snap.ops.first { $0.node == rows[2] && $0.kind == .rect })
+  #expect(rowOp.transform == 2)
+  var screen: ContiguousArray<Affine2D> = [], shifts: ContiguousArray<SIMD2<Float>> = []
+  snap.screenTransforms(deltas: [], into: &screen, shifts: &shifts)
+  #expect(screen[Int(rowOp.transform)].apply(SIMD2(0, -50)) == SIMD2(0, -125))
 }
