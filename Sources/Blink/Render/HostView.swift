@@ -198,6 +198,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if v.contentSize != cs { v.contentSize = cs }
       v.alwaysBounceVertical = info.axis == .vertical
       v.alwaysBounceHorizontal = info.axis == .horizontal
+      // Палец, дошедший при прокрутке до клавиатуры, дальше тянет её вниз и закрывает (вверх — отмена), как в Сообщениях.
+      // Только вертикальный: горизонтальная карусель под полем ввода клавиатуру не трогает.
+      v.keyboardDismissMode = info.axis == .vertical ? .interactive : .none
       if fresh, let o = scene.scrollOffsets.offset(info.id) { v.contentOffset = CGPoint(x: o.x, y: o.y) }
       alive.insert(info.id)
     }

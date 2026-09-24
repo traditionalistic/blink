@@ -36,6 +36,7 @@ private struct Presser: View {
   #expect(view.scrollViews.count == 1 && sv.superview === view)
   #expect(sv.frame == CGRect(x: 0, y: 0, width: 100, height: 100) && sv.contentSize == CGSize(width: 100, height: 3000))
   #expect(sv.contentInsetAdjustmentBehavior == .never && sv.alwaysBounceVertical)
+  #expect(sv.keyboardDismissMode == .interactive)                       // палец, дошедший до клавиатуры, тянет её вниз
   sv.contentOffset = CGPoint(x: 0, y: 700)                              // как палец: делегат → ScrollOffsets → commit
   #expect(scene.scrollOffsets.offset(sv.id) == SIMD2(0, 700))
   #expect(await eventually { scene.tree.scroll(scene.tree.children(of: scene.root)[0]).offset == SIMD2(0, 700) })
@@ -50,6 +51,7 @@ private struct Presser: View {
   let inner = try #require(view.scrollViews.values.first { $0.superview === outer })
   #expect(inner.frame == CGRect(x: 0, y: 70, width: 100, height: 40) && inner.contentSize == CGSize(width: 300, height: 40))
   #expect(inner.alwaysBounceHorizontal && !inner.alwaysBounceVertical)
+  #expect(inner.keyboardDismissMode == .none && outer.keyboardDismissMode == .interactive)   // карусель клавиатуру не трогает
 }
 
 @MainActor
