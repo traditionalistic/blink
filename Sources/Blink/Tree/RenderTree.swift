@@ -86,7 +86,10 @@ public struct RenderTree: Sendable {
   var flips: ContiguousArray<LayoutFlip> = []
   var flipParents: ContiguousArray<Int32> = []
 
-  public var hasLayoutAnimations: Bool { !flips.isEmpty }
+  /// По родителям, не по записям: проход, записавший родителя без разложенных детей (первая нода в пустой контейнер),
+  /// тоже должен дойти до applyLayoutAnimations — иначе родитель остаётся в flipParents, и следующие записи в нём
+  /// молча пропускаются.
+  public var hasLayoutAnimations: Bool { !flipParents.isEmpty }
 
   /// Side-массив text-нод (решение 6): нода .text ссылается через Node.payload. shaped пишет layout.
   public struct TextPayload: Sendable {
@@ -282,23 +285,36 @@ public struct RenderTree: Sendable {
     while c != RenderTree.none { releaseListOwners(c); c = nodes[Int(c)].nextSibling }
   }
 
-  /// Список детей parent меняется под анимацией (решение 5 плана 9): запомнить origin'ы его разложенных живых детей —
-  /// раз за проход. Строки List не участвуют: их frames отсчитаны от base окна, который сам едет при прокрутке.
+  /// Список детей parent меняется под анимацией (решение 5 плана 9): запомнить origin'ы разложенных живых детей parent
+  /// и каждого его предка — раз за проход: сосед раскрывающейся карточки («дядя») и перецентрованный контейнер тоже едут.
+  /// Подъём стоит на корне, на уже записанном предке (выше него всё записано тем же подъёмом), на ноде без layout
+  /// (новому контейнеру не от чего ехать) и на .list: строки List не участвуют — их frames отсчитаны от base окна,
+  /// который сам едет при прокрутке.
+  // ponytail: flipParents.contains — линейный поиск на шаг подъёма, O(P²) на P контейнеров за проход; Set<Int32> или
+  // флаг «записан» в ноде, если это станет заметно.
   public mutating func recordLayoutAnimation(_ parent: Int32, animation: Animation, time: Double) {
-    guard nodes[Int(parent)].kind != .list, !flipParents.contains(parent) else { return }
-    flipParents.append(parent)
-    var c = nodes[Int(parent)].firstChild
-    while c != RenderTree.none {
-      let k = Int(c)
-      if nodes[k].flags.contains(.laidOut), !nodes[k].flags.contains(.ghost) {
-        flips.append(LayoutFlip(node: c, parent: parent, origin: frames[k].origin, animation: animation, time: time))
+    var p = parent
+    while p != RenderTree.none {
+      let n = Int(p)
+      guard nodes[n].kind != .list, nodes[n].flags.contains(.laidOut), !flipParents.contains(p) else { return }
+      flipParents.append(p)
+      var c = nodes[n].firstChild
+      while c != RenderTree.none {
+        let k = Int(c)
+        if nodes[k].flags.contains(.laidOut), !nodes[k].flags.contains(.ghost) {
+          flips.append(LayoutFlip(node: c, parent: p, origin: frames[k].origin, animation: animation, time: time))
+        }
+        c = nodes[k].nextSibling
       }
-      c = nodes[k].nextSibling
+      p = nodes[n].parent
     }
   }
 
   /// После layout (решение 5 плана 9): ребёнок, чей origin сдвинулся, получает смещение на разницу — presentation
   /// остаётся на старом месте — и едет к модели смещения. Без аллокаций при сохранённых ёмкостях.
+  // ponytail: FLIP делит канал смещения с пользовательским `.offset` и переходами: неанимированная смена `.offset`
+  // снимает идущий сдвиг (нода прыгает на место), а FLIP заменяет идущую кривую пользовательского смещения своей
+  // (к той же модели). Апгрейд — своё анимируемое свойство сдвига раскладки, которое snapshot складывает с offset.
   public mutating func applyLayoutAnimations() {
     var i = 0
     while i < flips.count {
@@ -346,7 +362,11 @@ public struct RenderTree: Sendable {
       }
     }
     if nodes[n].flags.contains(.animating) { animations.removeAll(node: i) }
-    if !flips.isEmpty { flips.removeAll { $0.node == i } }   // слот уйдёт новой ноде — её чужой origin не касается
+    // Слот уйдёт новой ноде — её чужие origin'ы и запись родителем не касаются.
+    // ponytail: O(освобождённые × записи) за проход; индекс записей по родителю, если перестановки с удалениями
+    // одним проходом станут большими.
+    if !flips.isEmpty { flips.removeAll { $0.node == i } }
+    if !flipParents.isEmpty { flipParents.removeAll { $0 == i } }
     nodes[n] = Node(kind: .free, flags: [])
     freeList.append(i)
   }
