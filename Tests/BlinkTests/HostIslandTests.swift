@@ -26,6 +26,18 @@ private struct Page: View {
   view.islandViews.values.lazy.compactMap { $0.view as? UILabel }.first { $0.text == text }
 }
 
+/// Два перекрывающихся острова верхнего уровня (тот же frame, alignment .center); третий — между ними по объявлению.
+private struct Stack: View {
+  var third = false
+  var body: some View {
+    ZStack {
+      Badge(text: "A").frame(width: 60, height: 20)
+      if third { Badge(text: "C").frame(width: 60, height: 20) }
+      Badge(text: "B").frame(width: 60, height: 20)
+    }
+  }
+}
+
 @MainActor
 @Test func islandViewsAreCreatedPlacedAndUpdated() async throws {
   let (view, scene, loop) = try await host(size: SIMD2(100, 200)) { $0.setContent(Page(text: "A")) }
@@ -40,6 +52,23 @@ private struct Page: View {
   #expect(await eventuallyOnMain { a.text == "B" })                       // тот же view, updateUIView
   await Task { @UIActor in scene.setContent(Page(text: "B", show: false)) }.value
   #expect(await eventuallyOnMain { a.superview == nil })                  // удалённый из дерева остров снят
+}
+
+/// Острова верхнего уровня — в порядке отрисовки snapshot'а (не по superview на момент появления): B объявлен вторым
+/// (рисуется поверх A) → выше в subviews; C, вставленный между ними по объявлению, встаёт между ними и в зеркале.
+@MainActor
+@Test func topLevelIslandsKeepPaintOrder() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 100)) { $0.setContent(Stack()) }
+  defer { loop.stop() }
+  let a = try #require(label(view, "A"))
+  let b = try #require(label(view, "B"))
+  #expect(view.subviews.firstIndex(of: a)! < view.subviews.firstIndex(of: b)!)
+  await Task { @UIActor in scene.setContent(Stack(third: true)) }.value
+  #expect(await eventuallyOnMain {
+    guard let c = label(view, "C"), let ia = view.subviews.firstIndex(of: a),
+          let ic = view.subviews.firstIndex(of: c), let ib = view.subviews.firstIndex(of: b) else { return false }
+    return ia < ic && ic < ib
+  })
 }
 
 /// Смещение 600: видимо [600, 700), с запасом [400, 900) — строки 10…19; строка 0 ушла из кадра и спрятана.

@@ -213,11 +213,15 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Острова snapshot'а s: view создаётся, когда остров впервые попал в кадр; _updateView — когда в реестре версия новее;
   /// view лежит в своём контейнере (host или UIScrollView скролла — прокрутка двигает его сама) по frame и прозрачности
   /// кадра. Ушедший из кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего
-  /// уровня — над UIScrollView зеркала, под остальными subview host'а (оверлеи). ponytail: порядок между островами
-  /// верхнего уровня — порядок их первого появления.
+  /// уровня — над UIScrollView зеркала, под остальными subview host'а (оверлеи), в порядке отрисовки snapshot'а
+  /// (`s.islands` — pre-order): k-й остров верхнего уровня этого прохода переезжает на индекс `base + k`, где base —
+  /// число ведущих UIScrollView; переезд — только если он ещё не там. ponytail: острова внутри одного скролла держат
+  /// порядок первого появления (addSubview) — не порядок отрисовки; апгрейд — тот же insertSubview по индексу.
   func syncIslands(_ s: FrameSnapshot) {
     guard let scene else { return }
     var seen = Set<UInt32>()
+    let base = subviews.prefix { $0 is BlinkScrollView }.count
+    var topIndex = 0
     for item in s.islands {
       guard let entry = scene.islands.entry(item.id) else { continue }
       guard let container = mirrorContainer(item.container, in: s) else { continue }
@@ -226,9 +230,12 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         entry.content._updateView(slot.view)
         slot.version = entry.version
       }
-      if slot.view.superview !== container {
-        if container === self { insertSubview(slot.view, at: subviews.prefix { $0 is BlinkScrollView }.count) }
-        else { container.addSubview(slot.view) }
+      if container === self {
+        let want = base + topIndex
+        if subviews.firstIndex(of: slot.view) != want { insertSubview(slot.view, at: want) }
+        topIndex += 1
+      } else if slot.view.superview !== container {
+        container.addSubview(slot.view)
       }
       let f = CGRect(x: item.origin.x, y: item.origin.y, width: CGFloat(item.size.x), height: CGFloat(item.size.y))
       if slot.view.frame != f { slot.view.frame = f }
