@@ -104,4 +104,23 @@ private struct Stack: View {
   #expect(sv.accessibilityElements?.contains { ($0 as? UILabel)?.text == "row 1" } == true)
   _ = scene
 }
+
+/// detach() снимает зеркало целиком: острова вне superview, словари пусты, accessibility host'а — уже не список сцены;
+/// новый commit сцены зеркало не возвращает (наблюдатель снят).
+@MainActor
+@Test func detachDropsTheMirror() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 200)) { $0.setContent(Page(text: "A")) }
+  defer { loop.stop() }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.contains { ($0 as? UILabel)?.text == "A" } == true })
+  let a = try #require(label(view, "A"))
+  let row1 = try #require(label(view, "row 1"))
+  view.detach()
+  #expect(a.superview == nil && row1.superview == nil && view.scene == nil)
+  #expect(view.islandViews.isEmpty && view.scrollViews.isEmpty && view.hostElements.isEmpty)
+  #expect(view.accessibilityElements?.contains { ($0 as? UILabel)?.text == "A" } != true)
+  await Task { @UIActor in scene.setContent(Page(text: "B")); scene.commit() }.value
+  try? await Task.sleep(for: .milliseconds(50))
+  #expect(view.islandViews.isEmpty && a.superview == nil)
+}
 #endif

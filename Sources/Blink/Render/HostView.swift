@@ -91,11 +91,14 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let loop = try attach(scene.source)
     self.scene = scene
     let flag = mirrorPending
-    scene.observeMirror { [weak self] in
+    // Слабая ссылка берётся здесь, на main: список захвата замыкания, созданного на UIActor, грузил бы self сильно
+    // и отпускал там же — последняя ссылка освободила бы UIView и CAMetalLayer не с main.
+    let sync: @MainActor () -> Void = { [weak self] in self?.syncMirror() }
+    scene.observeMirror {
       guard !flag.pending.exchange(true, ordering: .acquiringAndReleasing) else { return }
-      Task { @MainActor [weak self] in
+      Task { @MainActor in
         flag.pending.store(false, ordering: .releasing)
-        self?.syncMirror()
+        sync()
       }
     }
     installGestures()
@@ -103,6 +106,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     if UIAccessibility.isVoiceOverRunning { scene.enableAccessibility() }
     return loop
   }
+
+  /// Отцепляет сцену: снимает наблюдатель зеркала, UIScrollView и острова зеркала, элементы accessibility (были —
+  /// layoutChanged), жесты перестают находить цели. FrameLoop не останавливает — им владеет вызывающий: рисование
+  /// идёт, пока цикл не остановят или не attach'ат другой источник. Смещения скроллов остаются в ScrollOffsets сцены.
+  public func detach() { detachScene() }
 
   private func detachScene() {
     scene?.observeMirror(nil)
@@ -113,11 +121,15 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     // в дереве, но стартуют заново с каждой сцены, так что id из старой сцены могут столкнуться с id новой.
     for (_, v) in scrollViews { v.delegate = nil; v.removeFromSuperview() }
     scrollViews.removeAll()
+    let exposed = !hostElements.isEmpty
     hostElements = []
     accessibilityCache = [:]
     accessibilityOrder = []
+    accessibilityBuilt = -.infinity
+    accessibilityDeferred = false
     for (_, slot) in islandViews { slot.view.removeFromSuperview() }
     islandViews.removeAll()
+    if exposed { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
   }
 
   // MARK: - Зеркало (решения 5, 6 плана 7)
@@ -225,7 +237,15 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     for item in s.islands {
       guard let entry = scene.islands.entry(item.id) else { continue }
       guard let container = mirrorContainer(item.container, in: s) else { continue }
-      var slot = islandViews[item.id] ?? (entry.content._makeView() as! UIView, 0)
+      var slot: (view: UIView, version: UInt64)
+      if let old = islandViews[item.id] {
+        slot = old
+      } else {
+        guard let v = entry.content._makeView() as? UIView else {
+          preconditionFailure("\(type(of: entry.content)) вернул не UIView")
+        }
+        slot = (v, 0)
+      }
       if slot.version != entry.version {
         entry.content._updateView(slot.view)
         slot.version = entry.version
@@ -341,8 +361,11 @@ public final class BlinkScrollView: UIScrollView {
   required init?(coder: NSCoder) { fatalError("BlinkScrollView: только программно") }
 }
 
-/// Флаг «прыжок на main заведён» (решение 6 плана 7): отдельный объект, чтобы наблюдатель на UIActor не брал сильную
-/// ссылку на view (её освобождение не с main).
+/// Флаг «прыжок на main заведён» (решение 6 плана 7): отдельный объект, чтобы наблюдатель на UIActor держал только его и
+/// замыкание со слабой ссылкой на view, созданное на main, — счётчик ссылок view UIActor не трогает, сильная ссылка
+/// берётся и отпускается только на main. Порядок: сброс флага на main идёт до чтения snapshot'а, а полный порядок между
+/// публикацией и чтением дают Mutex'ы `SnapshotSource.latest` и `IslandRegistry`; станет `latest` lock-free — пересмотреть,
+/// как у `Scene.vsync`.
 private final class MirrorFlag: Sendable {
   let pending = Atomic<Bool>(false)
 }
