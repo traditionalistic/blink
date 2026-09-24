@@ -74,14 +74,22 @@ private struct Feed: View {
 }
 
 /// Видимо [0, 100) плюс по 2 экрана запаса: [−200, 300) — строки 0…7; при смещении 1000 — [800, 1300), строки 20…32.
+/// Наблюдатель зеркала зовётся, когда прокрутка меняет острова кадра; смещение 10 их не меняет (координаты контента,
+/// те же строки 0…7) — и не зовёт.
 @Test @UIActor func islandsInsideAScrollUseContentCoordinatesAndAreCulled() {
   let scene = Scene(viewport: SIMD2(100, 100))
+  let calls = Calls()
+  scene.observeMirror { calls.bump() }
   scene.setContent(Feed()); scene.commit()
+  #expect(calls.count == 1)
   let s = scene.source.snapshot
   #expect(s.islands.count == 8 && s.islands.allSatisfy { $0.container == 0 })
   #expect(s.islands.map(\.origin.y) == (0..<8).map { Double($0 * 40) })
   let id = scene.tree.scroll(scene.tree.children(of: scene.root)[0]).id
-  scene.scrollOffsets.set(id, SIMD2(0, 1000)); scene.commit()
+  scene.scrollOffsets.set(id, SIMD2(0, 10))
+  #expect(scene.commit() && calls.count == 1)
+  scene.scrollOffsets.set(id, SIMD2(0, 1000))
+  #expect(scene.commit() && calls.count == 2)
   let t = scene.source.snapshot
   #expect(t.islands.count == 13 && t.islands.first?.origin.y == 800)
 }
