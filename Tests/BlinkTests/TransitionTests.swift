@@ -108,3 +108,39 @@ private struct Pair: View {
   clock.now = 3; s.commit()
   #expect(s.tree.count == nodes && lower(s)?.opacity == 1)
 }
+
+/// List или полоса — по флагу, обе с переходом opacity.
+private struct Swap: View {
+  var list: Bool
+  var body: some View {
+    ZStack {
+      if list {
+        List(0..<100) { _ in Rectangle(fill: .white).frame(height: 44) }.transition(.opacity)
+      } else {
+        Rectangle(fill: .black).transition(.opacity)
+      }
+    }
+  }
+}
+
+/// Призрачный List, чей слот элемента-владельца достался новому листу без бокса: сдвиг его скролла (инерция UIScrollView
+/// во время ухода) не должен метить чужой элемент на пересборку. Скролл призрака — уже не цель: в snapshot его нет.
+@Test @UIActor func ghostListScrollDoesNotRebuildAReusedOwnerSlot() {
+  let clock = Clock()
+  let s = Scene(viewport: SIMD2(100, 400))
+  s.clock = { clock.now }
+  s.setContent(Swap(list: true)); s.commit()
+  withAnimation(.linear(duration: 1)) { s.setContent(Swap(list: false)) }
+  s.commit()
+  let scroll = s.tree.scrolls.first { $0.node != RenderTree.none }!
+  #expect(s.tree.nodes[Int(s.tree.nodes[Int(scroll.node)].parent)].flags.contains(.ghost))
+  clock.now = 0.1; s.commit()
+  let snap = s.source.snapshot
+  #expect(snap.scrolls.isEmpty && !snap.ops.contains { $0.kind == .pushScroll })   // не цель прокрутки
+  #expect(snap.ops.contains { $0.kind == .rect && $0.frame.origin.y == 44 && abs($0.opacity - 0.9) < 1e-4 })   // строки гаснут
+  clock.now = 0.2
+  s.scrollOffsets.set(scroll.id, SIMD2(0, 3000))
+  s.commit()                                                            // падал: nil-бокс в rebuildElement
+  clock.now = 1.1; s.commit()
+  #expect(!s.tree.isAnimating && !s.tree.scrolls.contains { $0.node != RenderTree.none })
+}

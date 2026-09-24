@@ -270,7 +270,16 @@ public struct RenderTree: Sendable {
     let n = Int(i)
     guard nodes[n].flags.contains(.animating) else { removeSubtree(i); return }
     nodes[n].flags.insert(.ghost)
+    releaseListOwners(i)
     if nodes[n].parent != RenderTree.none { markNeedsLayout(nodes[n].parent) }
+  }
+
+  /// Элементы List в уходящем поддереве уже освобождены, и их слоты достаются новым элементам: окно призрачного List
+  /// больше не пересобирается (owner −1 Scene пропускает) — строки доигрывают переход как есть.
+  private mutating func releaseListOwners(_ i: Int32) {
+    if nodes[Int(i)].kind == .list { lists[Int(nodes[Int(i)].payload)].owner = -1 }
+    var c = nodes[Int(i)].firstChild
+    while c != RenderTree.none { releaseListOwners(c); c = nodes[Int(c)].nextSibling }
   }
 
   /// Список детей parent меняется под анимацией (решение 5 плана 9): запомнить origin'ы его разложенных живых детей —
