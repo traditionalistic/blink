@@ -28,26 +28,6 @@ private struct Presser: View {
   var body: some View { Rectangle(fill: .black).frame(width: 40, height: 40).onLongPressGesture {} }
 }
 
-/// Ждёт (≤ 1 с), пока условие на UIActor не станет истинным: commit'ы из scrollDidChange и события из dispatch
-/// приходят Task'ами.
-private func eventually(_ cond: @escaping @UIActor () -> Bool) async -> Bool {
-  for _ in 0..<200 {
-    if await Task(operation: { @UIActor in cond() }).value { return true }
-    try? await Task.sleep(for: .milliseconds(5))
-  }
-  return false
-}
-
-/// Контент строится внутри замыкания на UIActor: view-значение, созданное на main, в Swift 6 туда не передать.
-@MainActor
-private func host(_ content: @escaping @UIActor @Sendable (Scene) -> Void) async throws -> (BlinkHostView, Scene, FrameLoop) {
-  let view = BlinkHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
-  let scene = Scene(viewport: SIMD2(100, 100))
-  await Task { @UIActor in content(scene); scene.commit() }.value
-  let loop = try view.attach(scene: scene)
-  return (view, scene, loop)
-}
-
 @MainActor
 @Test func hostMirrorsScrollNodesAsScrollViews() async throws {
   let (view, scene, loop) = try await host { $0.setContent(Feed(count: 60)) }

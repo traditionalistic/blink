@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import UIKit
 import QuartzCore
+import Synchronization
 
 /// Host view (спек §3): CAMetalLayer, куда рисует FrameLoop; для сцены — ещё и ввод (решения 8, 9): скрытые
 /// UIScrollView по скроллам последнего snapshot'а и распознаватели tap / long press / pan с hit-test'ом по snapshot'у.
@@ -30,6 +31,17 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     p.delegate = self
     return p
   }()
+  /// Прыжок на main от наблюдателя зеркала уже заведён (решение 6 плана 7): с включённой accessibility или идущей
+  /// анимацией острова commit зовёт наблюдателя каждый кадр — задача на main одна на пачку.
+  private let mirrorPending = MirrorFlag()
+  /// Accessibility (решение 5 плана 7): элементы верхнего уровня, объекты элементов по (нода, контейнер) — фокус
+  /// VoiceOver держится за объект, — порядок прошлой пересборки (сменился — layoutChanged). Пишет rebuildAccessibility.
+  var hostElements: [Any] = []
+  var accessibilityCache: [AccessibilityKey: BlinkAccessibilityElement] = [:]
+  var accessibilityOrder: [ObjectIdentifier] = []
+  /// CACurrentMediaTime последней пересборки accessibility и флаг отложенной (throttle, решение 5 плана 7).
+  private var accessibilityBuilt = -Double.infinity
+  private var accessibilityDeferred = false
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -76,9 +88,17 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   public func attach(scene: Scene) throws -> FrameLoop {
     let loop = try attach(scene.source)
     self.scene = scene
-    scene.observeMirror { [weak self] in Task { @MainActor [weak self] in self?.syncScrollViews() } }
+    let flag = mirrorPending
+    scene.observeMirror { [weak self] in
+      guard !flag.pending.exchange(true, ordering: .acquiringAndReleasing) else { return }
+      Task { @MainActor [weak self] in
+        flag.pending.store(false, ordering: .releasing)
+        self?.syncMirror()
+      }
+    }
     installGestures()
-    syncScrollViews()
+    syncMirror()
+    if UIAccessibility.isVoiceOverRunning { scene.enableAccessibility() }
     return loop
   }
 
@@ -91,6 +111,46 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     // в дереве, но стартуют заново с каждой сцены, так что id из старой сцены могут столкнуться с id новой.
     for (_, v) in scrollViews { v.delegate = nil; v.removeFromSuperview() }
     scrollViews.removeAll()
+    hostElements = []
+    accessibilityCache = [:]
+    accessibilityOrder = []
+  }
+
+  // MARK: - Зеркало (решения 5, 6 плана 7)
+
+  /// Main: привести UIKit-зеркало к последнему snapshot'у — скроллы и (не чаще AccessibilityTuning.rebuildInterval,
+  /// отложенная пересборка догоняет) accessibility. Snapshot читается один раз: индексы скроллов в записях
+  /// accessibility — из него же. internal: тесты зовут напрямую.
+  func syncMirror() {
+    guard let scene else { return }
+    let s = scene.source.snapshot
+    syncScrollViews(s.scrolls)
+    guard scene.isAccessibilityEnabled else { return }
+    let wait = accessibilityBuilt + AccessibilityTuning.rebuildInterval - CACurrentMediaTime()
+    if wait > 0 {
+      guard !accessibilityDeferred else { return }
+      accessibilityDeferred = true
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .seconds(wait))
+        self?.accessibilityDeferred = false
+        self?.syncMirror()
+      }
+      return
+    }
+    accessibilityBuilt = CACurrentMediaTime()
+    rebuildAccessibility(s)
+  }
+
+  /// Accessibility сцены (спек §11): элементы верхнего уровня и скроллы-контейнеры в порядке чтения. Запрос включает
+  /// сборку accessibility у сцены (решение 3 плана 7): до первой пересборки список пуст, после неё host постит
+  /// layoutChanged. Без сцены — как у UIView.
+  open override var accessibilityElements: [Any]? {
+    get {
+      guard let scene else { return super.accessibilityElements }
+      scene.enableAccessibility()
+      return hostElements
+    }
+    set { super.accessibilityElements = newValue }
   }
 
   // MARK: - Скроллы (решение 9)
@@ -99,9 +159,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// скролл уже прокручивали), вложить во view родительского скролла, выставить frame, contentSize и bounce по оси,
   /// удалить исчезнувшие. Смещения исчезнувших не трогаем: скролл мог выпасть из snapshot'а по culling'у; смещения
   /// удалённых из дерева убирает Scene. Родитель в snapshot'е всегда раньше ребёнка (pre-order).
-  func syncScrollViews() {
+  func syncScrollViews(_ infos: ContiguousArray<FrameSnapshot.ScrollInfo>? = nil) {
     guard let scene else { return }
-    let infos = scene.source.scrolls
+    let infos = infos ?? scene.source.scrolls
     var alive = Set<UInt32>()
     for info in infos {
       let v: BlinkScrollView
@@ -153,12 +213,15 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     if g.state == .began { deliver(.longPress, at: g.location(in: self)) }
   }
 
-  /// Hit-test по последнему snapshot'у и текущим смещениям → событие на UIActor. internal: тесты зовут напрямую.
-  func deliver(_ kind: GestureEvent.Kind, at p: CGPoint) {
-    guard let scene else { return }
+  /// Hit-test по последнему snapshot'у и текущим смещениям → событие на UIActor; false — цели нет. internal: тесты и
+  /// активация элемента accessibility зовут напрямую.
+  @discardableResult
+  func deliver(_ kind: GestureEvent.Kind, at p: CGPoint) -> Bool {
+    guard let scene else { return false }
     let q = SIMD2(Float(p.x), Float(p.y))
-    guard let id = scene.source.hitTest(q, mask: kind.mask) else { return }
+    guard let id = scene.source.hitTest(q, mask: kind.mask) else { return false }
     scene.dispatch(GestureEvent(kind: kind, target: id, location: q))
+    return true
   }
 
   /// Гасит и pan, и long press, когда под пальцем нет цели (решение 8) — иначе распознаватель без цели всё равно
@@ -210,5 +273,11 @@ public final class BlinkScrollView: UIScrollView {
   }
 
   required init?(coder: NSCoder) { fatalError("BlinkScrollView: только программно") }
+}
+
+/// Флаг «прыжок на main заведён» (решение 6 плана 7): отдельный объект, чтобы наблюдатель на UIActor не брал сильную
+/// ссылку на view (её освобождение не с main).
+private final class MirrorFlag: Sendable {
+  let pending = Atomic<Bool>(false)
 }
 #endif
