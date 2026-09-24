@@ -1,23 +1,26 @@
 import Synchronization
 import Blink
 
-/// Плитка: цвет, радиус, размер и подъём зависят от on — всё анимируемое. Внешняя рамка ячейки фиксирована,
+/// Плитка: цвет, радиус, размер, поворот и подъём зависят от on — всё анимируемое. Внешняя рамка ячейки фиксирована,
 /// поэтому размер плитки не двигает соседей.
 struct AnimTile: View, Equatable {
   let on: Bool
   var body: some View {
     Rectangle(fill: on ? RGBA(r: 0.95, g: 0.45, b: 0.3) : RGBA(r: 0.25, g: 0.5, b: 0.9), radius: on ? 14 : 3)
       .frame(width: on ? 28 : 18, height: on ? 28 : 18)
+      .rotationEffect(.degrees(on ? 45 : 0))
       .offset(y: on ? -4 : 0)
   }
 }
 
 /// Шапка меняет высоту и радиус, 192 плитки — всё по фазе (кривая easings.net из AnimDemo); тап переключает плитку пружиной;
-/// карточку тянут пальцем, отпущенная возвращается пружиной. offset снаружи onDrag: цель жеста едет вместе с карточкой.
+/// карточку тянут пальцем — она наклоняется за ним и чуть увеличивается, отпущенная возвращается пружиной. Цель жеста
+/// внутри трансформов: хит следует за наклоном.
 struct AnimScreen: View {
   var phase: Bool
   @State private var flipped: Set<Int> = []
   @State private var drag = SIMD2<Float>.zero
+  @State private var dragging = false
 
   var body: some View {
     VStack(spacing: 12) {
@@ -38,8 +41,15 @@ struct AnimScreen: View {
       }
       Rectangle(fill: .white, radius: 16)
         .frame(width: 160, height: 90)
-        .onDrag(changed: { drag = $0.translation },
-                ended: { _ in withAnimation(.spring(response: 0.45, dampingFraction: 0.5)) { drag = .zero } })
+        .onDrag(changed: { value in
+                  if !dragging { withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { dragging = true } }
+                  drag = value.translation
+                },
+                ended: { _ in
+                  withAnimation(.spring(response: 0.45, dampingFraction: 0.5)) { drag = .zero; dragging = false }
+                })
+        .rotationEffect(.degrees(drag.x / 12))
+        .scaleEffect(dragging ? 1.06 : 1)
         .offset(x: drag.x, y: drag.y)
     }
     .padding(16)
