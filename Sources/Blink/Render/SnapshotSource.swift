@@ -90,4 +90,7 @@ public final class SnapshotSource: FrameSource, Sendable {
 
   /// Скроллы последнего snapshot'а (main: зеркало UIScrollView).
   public var scrolls: ContiguousArray<FrameSnapshot.ScrollInfo> { latest.withLock { $0.scrolls } }
+
+  /// Последний опубликованный snapshot (main: зеркало островов и accessibility, решения 5–7 плана 7). Копия — retain буферов.
+  public var snapshot: FrameSnapshot { latest.withLock { $0 } }
 }

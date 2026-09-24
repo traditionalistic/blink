@@ -44,9 +44,14 @@ import Synchronization
 
   /// Версия ScrollOffsets, уже перенесённая в дерево.
   private var syncedScrollVersion: UInt64 = 0
-  /// Геометрия скроллов, о которой уже сообщили наблюдателю (решение 9).
+  /// Геометрия скроллов, о которой уже сообщили наблюдателю зеркала (решение 9 плана 5, решение 6 плана 7).
   private var notifiedScrolls = ContiguousArray<FrameSnapshot.ScrollInfo>()
-  private nonisolated let scrollObserver = Mutex<(@Sendable () -> Void)?>(nil)
+  private nonisolated let mirrorObserver = Mutex<(@Sendable () -> Void)?>(nil)
+  /// Accessibility нужна (решение 3 плана 7): host включает на первом запросе дерева accessibility. Выключена — snapshot
+  /// её не собирает, и сцена без ассистивных технологий не платит ничего. ponytail: не выключается.
+  private nonisolated let accessibilityWanted = Atomic<Bool>(false)
+  /// С accessibility ли собран опубликованный snapshot.
+  private var publishedAccessibility = false
   /// Недоставленные события жестов (решение 8 плана 6): main дописывает, UIActor разбирает по одному. dragChanged той же
   /// цели, что последнее событие в очереди, заменяет его — между ходами UIActor от пачки доходит последний, порядок
   /// событий сохраняется. Разборщик один: задача заводится, только когда предыдущий уже закончил.
@@ -162,9 +167,19 @@ import Synchronization
   /// Смещения скроллов (решение 2): пишет host view с main, читают render thread и commit.
   public nonisolated var scrollOffsets: ScrollOffsets { source.scrollOffsets }
 
-  /// Кого звать, когда геометрия скроллов в опубликованном snapshot'е изменилась: появились, исчезли, переехали,
-  /// сменили размер контента (решение 9). Зовётся на UIActor из commit; прыжок на main — забота наблюдателя.
-  public nonisolated func observeScrolls(_ f: (@Sendable () -> Void)?) { scrollObserver.withLock { $0 = f } }
+  /// Кого звать, когда устарело то, что main зеркалит UIKit'ом (решение 6 плана 7): геометрия скроллов (появились,
+  /// исчезли, переехали, сменили размер контента), острова, а пока accessibility включена — любой новый snapshot.
+  /// Зовётся на UIActor из commit; прыжок на main и его коалесцирование — забота наблюдателя.
+  public nonisolated func observeMirror(_ f: (@Sendable () -> Void)?) { mirrorObserver.withLock { $0 = f } }
+
+  public nonisolated var isAccessibilityEnabled: Bool { accessibilityWanted.load(ordering: .relaxed) }
+
+  /// С любого потока (host на main, решение 3 плана 7): собирать accessibility в snapshot. Первый вызов планирует
+  /// commit — он пересоберёт snapshot, даже если дерево не менялось.
+  public nonisolated func enableAccessibility() {
+    guard !accessibilityWanted.exchange(true, ordering: .relaxed) else { return }
+    Task { @UIActor [self] in commit() }
+  }
 
   /// Main thread: UIScrollView сдвинулся, ScrollOffsets уже записан. Commit на UIActor пересоберёт culling и окно
   /// List. Пока предыдущий запрос не дошёл до актора, новые Task не заводятся (main зовёт это на каждом кадре скролла).
@@ -225,13 +240,16 @@ import Synchronization
     tree.freedScrollIDs.removeAll(keepingCapacity: true)
   }
 
-  /// После publish: геометрия скроллов изменилась — запомнить копию (не делить буфер с `back`, иначе следующий reset
-  /// аллоцирует) и позвать наблюдателя вне замка.
-  private func notifyScrollsIfChanged() {
-    guard !FrameSnapshot.ScrollInfo.sameGeometry(back.scrolls, notifiedScrolls) else { return }
-    notifiedScrolls.removeAll(keepingCapacity: true)
-    notifiedScrolls.append(contentsOf: back.scrolls)
-    scrollObserver.withLock { $0 }?()
+  /// После publish: зеркало на main устарело (решение 6 плана 7) — позвать наблюдателя вне замка. Копия скроллов — не
+  /// делить буфер с `back`, иначе следующий reset аллоцирует.
+  private func notifyMirror() {
+    var changed = publishedAccessibility
+    if !FrameSnapshot.ScrollInfo.sameGeometry(back.scrolls, notifiedScrolls) {
+      notifiedScrolls.removeAll(keepingCapacity: true)
+      notifiedScrolls.append(contentsOf: back.scrolls)
+      changed = true
+    }
+    if changed { mirrorObserver.withLock { $0 }?() }
   }
 
   /// true, если snapshot пересобран и опубликован.
@@ -244,6 +262,7 @@ import Synchronization
   @discardableResult
   public func commit() -> Bool {
     defer { source.setAnimating(tree.isAnimating) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
+    let accessibility = accessibilityWanted.load(ordering: .relaxed)
     let previous = lastTick
     let now = max(frameTime ?? clock(), previous)
     lastTick = now
@@ -279,18 +298,19 @@ import Synchronization
     transactions.removeAll(keepingCapacity: true)
     if built { record(.build, buildTime) }
     if laidOut { record(.layout, layoutTime) }
-    guard laidOut || tree.paintGeneration != publishedPaint else { return false }
+    guard laidOut || tree.paintGeneration != publishedPaint || accessibility != publishedAccessibility else { return false }
     measure(.snapshot) {
-      SnapshotBuilder.build(tree, root: root, viewport: viewport, into: &back)
+      SnapshotBuilder.build(tree, root: root, viewport: viewport, accessibility: accessibility, into: &back)
       generation &+= 1
       back.generation = generation
     }
     publishedPaint = tree.paintGeneration
+    publishedAccessibility = accessibility
     source.publish(back)
     // После publish, не раньше: пока опубликованный snapshot ещё ссылается на скролл, render thread вправе
     // упасть на его старое смещение из ScrollOffsets при смене version; после publish — уже не ссылается.
     dropFreedScrolls()
-    notifyScrollsIfChanged()
+    notifyMirror()
     // ponytail: окно, в котором render thread внутри nextFrame ещё держит буфер, куда UI сейчас начнёт писать, —
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)

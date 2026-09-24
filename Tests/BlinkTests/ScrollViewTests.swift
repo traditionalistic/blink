@@ -50,7 +50,7 @@ private final class Counter: Sendable {
 @Test @UIActor func scrollObserverFiresOnGeometryChangesOnly() {
   let scene = Scene(viewport: SIMD2(100, 100))
   let calls = Counter()
-  scene.observeScrolls { calls.bump() }
+  scene.observeMirror { calls.bump() }
   scene.setContent(Feed(count: 60)); scene.commit()
   #expect(calls.count == 1)                                             // скролл появился
   scene.scrollOffsets.set(scene.tree.scroll(scrollNode(scene)).id, SIMD2(0, 500)); scene.commit()

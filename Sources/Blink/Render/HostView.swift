@@ -71,19 +71,19 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   /// Как attach(_:), плюс ввод сцены: скрытые UIScrollView по её скроллам и жесты с hit-test'ом.
   /// `scene` (свойство `self.scene`) host держит weak — сцену живой держит вызывающий; у Scene один слот
-  /// наблюдателя скроллов (`observeScrolls`), так что attach той же сцены во второй host перехватывает его
+  /// наблюдателя зеркала (`observeMirror`), так что attach той же сцены во второй host перехватывает его
   /// у первого (первый host перестаёт узнавать о смене геометрии скроллов, хотя сам продолжает рисовать).
   public func attach(scene: Scene) throws -> FrameLoop {
     let loop = try attach(scene.source)
     self.scene = scene
-    scene.observeScrolls { [weak self] in Task { @MainActor [weak self] in self?.syncScrollViews() } }
+    scene.observeMirror { [weak self] in Task { @MainActor [weak self] in self?.syncScrollViews() } }
     installGestures()
     syncScrollViews()
     return loop
   }
 
   private func detachScene() {
-    scene?.observeScrolls(nil)
+    scene?.observeMirror(nil)
     scene = nil
     dragTarget = 0
     // delegate = nil первым (пункт 5 фикс-волны): без этого декелерирующий убранный UIScrollView ещё дописывает
