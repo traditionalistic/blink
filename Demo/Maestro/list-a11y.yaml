@@ -1,0 +1,12 @@
+# Сцена list на симуляторе (подпроект 7): строка List — один элемент-кнопка с подписью из своих текстов;
+# отмеченная — trait selected. Запуск: MAESTRO list list-a11y.yaml.
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Row 2,.*"
+    timeout: 10000
+- tapOn: "Row 2,.*"
+- assertVisible:
+    text: "Row 2,.*"
+    selected: true
+- takeScreenshot: list-a11y

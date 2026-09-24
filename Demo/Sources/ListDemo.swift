@@ -17,7 +17,7 @@ struct ListRowView: View, Equatable {
         Text(ListRowView.detail(index)).lineLimit(2).font(Font(size: 13))
       }
       .flexGrow(1)
-      Text(checked ? "✓" : " ").font(Font(size: 18, weight: 700))
+      Text(checked ? "✓" : " ").font(Font(size: 18, weight: 700)).accessibilityHidden()
     }
     .padding(Insets(top: 8, leading: 12, bottom: 8, trailing: 12))
   }
@@ -40,6 +40,7 @@ struct ListScreen: View {
       List(0..<100_000, estimatedRowHeight: 64) { i in
         ListRowView(index: i, checked: checked.contains(i), avatar: avatars[i % avatars.count])
           .onTapGesture { if checked.contains(i) { checked.remove(i) } else { checked.insert(i) } }
+          .accessibilityAddTraits(checked.contains(i) ? .selected : [])
       }
     }
     .foregroundColor(RGBA(r: 0.92, g: 0.92, b: 0.95))

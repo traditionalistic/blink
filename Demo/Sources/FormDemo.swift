@@ -1,0 +1,118 @@
+import UIKit
+import Blink
+
+/// UISwitch острова: изменение уходит на UIActor замыканием из последнего updateUIView (строка могла пересобраться
+/// с новым).
+final class BlinkSwitch: UISwitch {
+  var onChange: (@UIActor (Bool) -> Void)?
+}
+
+struct SwitchIsland: UIViewRepresentable {
+  let isOn: Bool
+  let label: String
+  let id: String
+  let onChange: @UIActor (Bool) -> Void
+
+  @MainActor func makeUIView() -> BlinkSwitch {
+    let s = BlinkSwitch()
+    s.addAction(UIAction { [weak s] _ in
+      guard let s, let change = s.onChange else { return }
+      let on = s.isOn
+      Task { @UIActor in change(on) }
+    }, for: .valueChanged)
+    return s
+  }
+
+  @MainActor func updateUIView(_ s: BlinkSwitch) {
+    s.onChange = onChange
+    s.accessibilityLabel = label
+    s.accessibilityIdentifier = id
+    if s.isOn != isOn { s.setOn(isOn, animated: true) }
+  }
+}
+
+/// UITextField острова (спек §1: ввод текста — остров). Пока пользователь печатает, текст поля — его: update не
+/// перетирает набранное значением из состояния, которое на ход UIActor позади.
+final class BlinkTextField: UITextField {
+  var onChange: (@UIActor (String) -> Void)?
+}
+
+struct TextFieldIsland: UIViewRepresentable {
+  let text: String
+  let placeholder: String
+  let id: String
+  let onChange: @UIActor (String) -> Void
+
+  @MainActor func makeUIView() -> BlinkTextField {
+    let f = BlinkTextField()
+    f.borderStyle = .roundedRect
+    f.autocorrectionType = .no
+    f.addAction(UIAction { [weak f] _ in
+      guard let f, let change = f.onChange else { return }
+      let t = f.text ?? ""
+      Task { @UIActor in change(t) }
+    }, for: .editingChanged)
+    return f
+  }
+
+  @MainActor func updateUIView(_ f: BlinkTextField) {
+    f.onChange = onChange
+    f.placeholder = placeholder
+    f.accessibilityIdentifier = id
+    if f.text != text, !f.isFirstResponder { f.text = text }
+  }
+}
+
+/// Шапка под оверлеем, под ней ScrollView: заголовок (trait header), поле имени, приветствие, дюжина строк «название +
+/// переключатель», счётчик включённых. Острова едут вместе с контентом скролла — лежат в его UIScrollView.
+struct FormScreen: View {
+  static let titles = ["Уведомления", "Звук", "Тёмная тема", "Геолокация", "Автообновление", "Сотовые данные",
+                       "Bluetooth", "Синхронизация", "Резервная копия", "Аналитика", "Подсказки", "Жесты"]
+  @State private var enabled: Set<Int> = [0]
+  @State private var name = ""
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Rectangle(fill: RGBA(r: 0.12, g: 0.12, b: 0.16)).frame(height: 170)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          Text("Настройки").font(Font(size: 28, weight: 700)).accessibilityAddTraits(.header)
+          TextFieldIsland(text: name, placeholder: "Имя", id: "name-field") { name = $0 }.frame(height: 44)
+          Text(name.isEmpty ? "Имя не задано" : "Привет, \(name)!")
+          ForEach(0..<FormScreen.titles.count) { i in
+            HStack(spacing: 12) {
+              Text(FormScreen.titles[i]).flexGrow(1)
+              SwitchIsland(isOn: enabled.contains(i), label: FormScreen.titles[i], id: "switch-\(i)") { on in
+                if on { enabled.insert(i) } else { enabled.remove(i) }
+              }
+              .frame(width: 51, height: 31)
+            }
+            .frame(height: 52)
+          }
+          Text("Включено: \(enabled.count)")
+        }
+        .padding(16)
+      }
+    }
+    .foregroundColor(RGBA(r: 0.92, g: 0.92, b: 0.95))
+  }
+}
+
+/// Сцена статична: commit'ы — от ввода, прокрутки и переключателей.
+@UIActor final class FormDemo {
+  nonisolated let scene: Scene
+  private var started = false
+
+  nonisolated init(viewport: SIMD2<Float>) {
+    scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.08, g: 0.08, b: 0.1))
+  }
+
+  func start() {
+    guard !started else { return }
+    started = true
+    scene.setContent(FormScreen())
+  }
+
+  /// Сцена держит состояние между показами (как list).
+  func stop() {}
+}

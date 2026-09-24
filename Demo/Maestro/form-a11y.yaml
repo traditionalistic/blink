@@ -1,0 +1,24 @@
+# Сцена form на симуляторе (подпроект 7): Maestro читает дерево accessibility Blink — тексты сцены и острова UIKit.
+# Запуск: MAESTRO form form-a11y.yaml (команда — в Global Constraints плана 2026-09-24-accessibility-islands).
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Настройки"
+    timeout: 10000
+# Счётчик — под дюжиной строк, ниже экрана (контент ~1140 pt): докрутить; острова едут вместе с контентом скролла.
+- scrollUntilVisible:
+    element: "Включено: 1"
+- assertVisible: "Включено: 1"
+- tapOn:
+    id: "switch-2"
+- assertVisible: "Включено: 2"
+# Поле имени после докрутки ушло под верх скролла — вернуться.
+- scrollUntilVisible:
+    element:
+      id: "name-field"
+    direction: UP
+- tapOn:
+    id: "name-field"
+- inputText: "Blink"
+- assertVisible: "Привет, Blink!"
+- takeScreenshot: form-a11y
