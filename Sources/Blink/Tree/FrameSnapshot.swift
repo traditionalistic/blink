@@ -22,8 +22,11 @@ public struct FrameSnapshot: Sendable {
     public var paint: Int32
     public var opacity: Float     // произведение opacity по пути от корня
     public var frame: Rect        // абсолютный frame; для clip — область scissor
-    public init(kind: OpKind, node: Int32, paint: Int32, opacity: Float, frame: Rect) {
+    /// Индекс в `transforms` (решение 2 плана 8): преобразование op-пространства, в котором лежит frame; 0 — тождество.
+    public var transform: Int32
+    public init(kind: OpKind, node: Int32, paint: Int32, opacity: Float, frame: Rect, transform: Int32 = 0) {
       self.kind = kind; self.node = node; self.paint = paint; self.opacity = opacity; self.frame = frame
+      self.transform = transform
     }
   }
 
@@ -90,6 +93,8 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var accessibility: ContiguousArray<AccessibilityItem> = []
   /// Острова кадра (решение 7 плана 7): видимые листья .island. Metal их не рисует — main кладёт их UIView сам.
   public internal(set) var islands: ContiguousArray<IslandItem> = []
+  /// Преобразования кадра (решение 2 плана 8): op.transform — индекс сюда; 0 — тождество, есть всегда.
+  public internal(set) var transforms: ContiguousArray<Affine2D> = [.identity]
 
   public init() {}
 
@@ -101,6 +106,8 @@ public struct FrameSnapshot: Sendable {
     hits.removeAll(keepingCapacity: true)
     accessibility.removeAll(keepingCapacity: true)
     islands.removeAll(keepingCapacity: true)
+    transforms.removeAll(keepingCapacity: true)
+    transforms.append(.identity)
   }
 }
 
@@ -115,11 +122,13 @@ public enum SnapshotBuilder {
   /// `accessibility` — собрать записи accessibility (решение 3 плана 7); выключено — ни записей, ни поиска.
   /// Лист .island — запись в `islands`, не op.
   /// `generation` не трогает — её ставит владелец.
+  /// Трансформ ноды (решение 2 плана 8): op'ы ноды и поддерева несут индекс преобразования в `transforms`, frames —
+  /// в прежних координатах; culling, clip, accessibility и острова — по ограничивающему прямоугольнику образа.
   public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, accessibility: Bool = false,
                            into out: inout FrameSnapshot) {
     out.reset()
     out.viewport = viewport
-    visit(tree, root, origin: .zero, opacity: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
+    visit(tree, root, origin: .zero, opacity: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1, xform: 0,
           access: accessibility ? -1 : noAccess, muted: false, into: &out)
   }
 
@@ -129,45 +138,55 @@ public enum SnapshotBuilder {
   private static let noAccess: Int32 = -2
 
   private static func visit(_ tree: RenderTree, _ i: Int32, origin: SIMD2<Float>, opacity: Float, clip: Rect,
-                            scroll: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
+                            scroll: Int32, xform: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     let p = tree.paint[n]
     let a = opacity * p.opacity
     if a <= 0 { return }
     // Смещение ноды (решение 3 плана 6): сдвигает её frame и через origin детей — всё поддерево; layout его не видит.
     let frame = tree.frames[n].offset(by: origin + tree.offsets[n])
-    if p.hitID != 0, !p.hitMask.isEmpty, frame.intersects(clip) {
-      out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame))
+    // Трансформ (решение 2 плана 8): op'ы ноды и поддерева — в прежних координатах плюс индекс преобразования;
+    // culling, clip, accessibility и острова — по ограничивающему прямоугольнику образа (решение 3).
+    var xform = xform
+    let tf = tree.transforms[n]
+    if !tf.isIdentity {
+      let a = out.transforms[Int(xform)].concatenating(tf.affine(in: frame))
+      out.transforms.append(a)
+      xform = Int32(out.transforms.count - 1)
+    }
+    let box = xform == 0 ? frame : out.transforms[Int(xform)].bounds(frame)
+    if p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
+      out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
     }
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
     var muted = muted
     let access = access == noAccess ? noAccess
-      : accessibility(tree, i, frame: frame, clip: clip, scroll: scroll, access: access, muted: &muted, into: &out)
+      : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, muted: &muted, into: &out)
     switch tree.nodes[n].kind {
     case .text:
       // Лист без собственного rect'а: fill — цвет текста (решение 6 плана 4). Culling по frame.
       if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
-         p.fill.a > 0, frame.intersects(clip) {
-        out.ops.append(Op(kind: .text, node: i, paint: Int32(out.texts.count), opacity: a, frame: frame))
+         p.fill.a > 0, box.intersects(clip) {
+        out.ops.append(Op(kind: .text, node: i, paint: Int32(out.texts.count), opacity: a, frame: frame, transform: xform))
         out.texts.append(FrameSnapshot.TextRun(shaped: s, color: p.fill))
       }
       return
     case .image:
       // Квад на весь frame; слот/декод — render thread (решение 8 плана 4). Свой rect не рисует.
-      if tree.nodes[n].payload != RenderTree.none, frame.intersects(clip) {
-        out.ops.append(Op(kind: .image, node: i, paint: tree.nodes[n].payload, opacity: a, frame: frame))
+      if tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
+        out.ops.append(Op(kind: .image, node: i, paint: tree.nodes[n].payload, opacity: a, frame: frame, transform: xform))
       }
       return
     case .island:
       // Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по frame.
-      if tree.nodes[n].payload != RenderTree.none, frame.intersects(clip) {
-        let origin = containerOrigin(frame, scroll < 0 ? nil : out.scrolls[Int(scroll)])
+      if tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
+        let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
         out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: tree.nodes[n].payload), container: scroll,
-                                                    origin: origin, size: frame.size, opacity: a))
+                                                    origin: origin, size: box.size, opacity: a))
         if access == -1 {
           out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .island, node: i, owner: -1, container: scroll,
-                                                                    origin: origin, size: frame.size,
+                                                                    origin: origin, size: box.size,
                                                                     index: tree.nodes[n].payload, props: AccessibilityProps()))
         }
       }
@@ -182,25 +201,27 @@ public enum SnapshotBuilder {
         let bleed = SIMD2(p.shadowBlur + abs(p.shadowOffset.x), p.shadowBlur + abs(p.shadowOffset.y))
         bound = Rect(origin: frame.origin - bleed, size: frame.size + bleed * 2)
       }
+      if xform != 0 { bound = out.transforms[Int(xform)].bounds(bound) }
       if bound.intersects(clip) {
-        out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: a, frame: frame))
+        out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: a, frame: frame, transform: xform))
         out.paint.append(p)
       }
     }
     if tree.nodes[n].kind == .scroll {
-      visitScroll(tree, i, frame: frame, opacity: a, clip: clip, parent: scroll, access: access, muted: muted, into: &out)
+      visitScroll(tree, i, frame: frame, opacity: a, clip: clip, parent: scroll, xform: xform, access: access, muted: muted,
+                  into: &out)
       return
     }
     var childClip = clip
     if p.clipsChildren {
-      childClip = clip.intersection(frame)
+      childClip = clip.intersection(box)
       if childClip.isEmpty { return }
       out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: childClip))
     }
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
-      visit(tree, c, origin: frame.origin, opacity: a, clip: childClip, scroll: scroll, access: access, muted: muted,
-            into: &out)
+      visit(tree, c, origin: frame.origin, opacity: a, clip: childClip, scroll: scroll, xform: xform, access: access,
+            muted: muted, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     if p.clipsChildren { out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: childClip)) }
@@ -256,8 +277,10 @@ public enum SnapshotBuilder {
   /// op-пространстве скролла; culling — по видимой части контента под offset UIActor плюс snapshotOverscan экранов
   /// по main-оси. У List (единственный ребёнок .list) обходятся сразу строки: их frames — от base, он же anchor.
   /// Свободный для accessibility скролл — запись-контейнер .scroll (решение 4 плана 7).
+  /// ponytail: скролл внутри трансформа — clip, culling и зеркало UIScrollView по нетрансформированной рамке
+  /// (решение 3 плана 8); дети рисуются с трансформом.
   private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, opacity a: Float, clip: Rect,
-                                  parent: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
+                                  parent: Int32, xform: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     let viewport = clip.intersection(frame)
     if viewport.isEmpty { return }
@@ -287,8 +310,8 @@ public enum SnapshotBuilder {
     visible.size[m] += 2 * pad
     var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
     while c != RenderTree.none {
-      visit(tree, c, origin: frame.origin, opacity: a, clip: visible, scroll: index, access: access, muted: muted,
-            into: &out)
+      visit(tree, c, origin: frame.origin, opacity: a, clip: visible, scroll: index, xform: xform, access: access,
+            muted: muted, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))

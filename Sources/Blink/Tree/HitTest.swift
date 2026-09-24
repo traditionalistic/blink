@@ -4,6 +4,7 @@ public enum HitTester {
   /// как у DisplayListBuilder; пусто — сдвиги под offset UIActor). Верхняя — последняя в painter's order: из вложенных
   /// целей побеждает внутренняя. ponytail: ноды без целей не заслоняют — кнопка под непрозрачной плашкой без жестов
   /// всё ещё нажимается; заслонение — когда появятся модальные слои. Не горячий путь (раз на жест): стеки — массивы.
+  /// Трансформ цели — обратным преобразованием; вырожденная цель не попадается.
   public static func hit(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>> = [], at p: SIMD2<Float>,
                          mask: GestureMask) -> UInt32? {
     var clips: [Rect] = [], shifts: [SIMD2<Float>] = []
@@ -25,7 +26,13 @@ public enum HitTester {
         t = shifts.removeLast()
       case .hit:
         let h = s.hits[Int(op.paint)]
-        if !h.mask.isDisjoint(with: mask), clip.contains(p), f.contains(p) { found = h.id }
+        guard !h.mask.isDisjoint(with: mask), clip.contains(p) else { break }
+        if op.transform == 0 {
+          if f.contains(p) { found = h.id }
+        } else if let inv = s.transforms[Int(op.transform)].inverted(), op.frame.contains(inv.apply(p + t)) {
+          // Трансформ (решение 5 плана 8): точка экрана плюс сдвиг скроллов — op-пространство, обратное — frame.
+          found = h.id
+        }
       case .rect, .text, .image:
         break
       }
