@@ -67,3 +67,28 @@ private struct Profile: View {
   #expect(calls.count == 2)
   #expect(!scene.commit() && calls.count == 2)               // тихий commit наблюдателя не зовёт
 }
+
+/// Явная подпись заменяет подписи всего внутри своей ноды (решение 2 плана 7), а модификаторы подряд — одна нода:
+/// порядок в цепочке итога не меняет, текст под подписью не читается ни у элемента, ни у части цели тапа.
+@Test @UIActor func explicitLabelReplacesLabelsInsideAndChainedModifiersMerge() {
+  func props<V: View>(_ v: V) -> [AccessibilityProps] {
+    let scene = Scene(viewport: SIMD2(200, 100))
+    scene.enableAccessibility()
+    scene.setContent(v)
+    scene.commit()
+    return resolved(scene)
+  }
+  let chain = Text("5").accessibilityLabel("Five stars").accessibilityHint("rating")
+  #expect(type(of: chain) == _AccessibilityModifier<Text>.self)                // одна нода, не вложенные
+  #expect(chain.props == AccessibilityProps(label: "Five stars", hint: "rating"))
+  let stars = [AccessibilityProps(label: "Five stars", hint: "rating")]
+  #expect(props(Text("5").accessibilityLabel("Five stars").accessibilityHint("rating")) == stars)
+  #expect(props(Text("5").accessibilityHint("rating").accessibilityLabel("Five stars")) == stars)
+  #expect(props(HStack { Text("Delete") }.accessibilityLabel("Remove").onTapGesture {})
+          == [AccessibilityProps(label: "Remove", traits: .button)])
+  #expect(props(Text("Title").accessibilityAddTraits(.header).accessibilityAddTraits(.selected))
+          == [AccessibilityProps(label: "Title", traits: [.header, .selected])])
+  #expect(props(Text("x").accessibilityHidden(false).accessibilityElement())
+          == [AccessibilityProps(label: "x")])                    // прозрачная нода стала элементом
+  #expect(props(Text("x").accessibilityLabel("y").accessibilityHidden(false).accessibilityHidden()).isEmpty)
+}

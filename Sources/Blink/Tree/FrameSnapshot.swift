@@ -120,15 +120,16 @@ public enum SnapshotBuilder {
     out.reset()
     out.viewport = viewport
     visit(tree, root, origin: .zero, opacity: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
-          access: accessibility ? -1 : noAccess, into: &out)
+          access: accessibility ? -1 : noAccess, muted: false, into: &out)
   }
 
   /// `access` у visit: −1 — записи accessibility свободны (элемент верхнего уровня), ≥ 0 — индекс владельца (части),
-  /// noAccess — не писать (accessibility выключена или поддерево скрыто).
+  /// noAccess — не писать (accessibility выключена или поддерево скрыто). `muted` — поддерево ноды со своей подписью
+  /// (решение 2 плана 7): подписи внутри не нужны, тексты не пишутся.
   private static let noAccess: Int32 = -2
 
   private static func visit(_ tree: RenderTree, _ i: Int32, origin: SIMD2<Float>, opacity: Float, clip: Rect,
-                            scroll: Int32, access: Int32, into out: inout FrameSnapshot) {
+                            scroll: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     let p = tree.paint[n]
     let a = opacity * p.opacity
@@ -140,8 +141,9 @@ public enum SnapshotBuilder {
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
     }
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
+    var muted = muted
     let access = access == noAccess ? noAccess
-      : accessibility(tree, i, frame: frame, clip: clip, scroll: scroll, access: access, into: &out)
+      : accessibility(tree, i, frame: frame, clip: clip, scroll: scroll, access: access, muted: &muted, into: &out)
     switch tree.nodes[n].kind {
     case .text:
       // Лист без собственного rect'а: fill — цвет текста (решение 6 плана 4). Culling по frame.
@@ -186,7 +188,7 @@ public enum SnapshotBuilder {
       }
     }
     if tree.nodes[n].kind == .scroll {
-      visitScroll(tree, i, frame: frame, opacity: a, clip: clip, parent: scroll, access: access, into: &out)
+      visitScroll(tree, i, frame: frame, opacity: a, clip: clip, parent: scroll, access: access, muted: muted, into: &out)
       return
     }
     var childClip = clip
@@ -197,7 +199,8 @@ public enum SnapshotBuilder {
     }
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
-      visit(tree, c, origin: frame.origin, opacity: a, clip: childClip, scroll: scroll, access: access, into: &out)
+      visit(tree, c, origin: frame.origin, opacity: a, clip: childClip, scroll: scroll, access: access, muted: muted,
+            into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     if p.clipsChildren { out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: childClip)) }
@@ -206,21 +209,24 @@ public enum SnapshotBuilder {
   /// Запись accessibility ноды i (решение 2 плана 7) → `access` для её детей. Элемент — текст, цель тапа, нода
   /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button`,
   /// модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
+  /// Записанная нода со своей подписью ставит `muted` поддереву: явная подпись заменяет подписи всего внутри — тексты
+  /// не пишутся (кроме подписи им нечего дать), у вложенных модификаторов подпись снята, traits/value/hint остаются.
   /// Culling — как у hit-op: запись только при пересечении frame с clip, иначе дети остаются при прежнем владельце.
   private static func accessibility(_ tree: RenderTree, _ i: Int32, frame: Rect, clip: Rect, scroll: Int32,
-                                    access: Int32, into out: inout FrameSnapshot) -> Int32 {
+                                    access: Int32, muted: inout Bool, into out: inout FrameSnapshot) -> Int32 {
     let n = Int(i)
     let node = tree.nodes[n]
     var props = AccessibilityProps()
     switch node.kind {
     case .text:
-      guard node.payload != RenderTree.none else { return access }
+      guard !muted, node.payload != RenderTree.none else { return access }
       props.label = tree.texts[Int(node.payload)].props.string
       if props.label.isEmpty { return access }
       if access < 0 { props.traits = .staticText }
     case .zstack where node.payload != RenderTree.none:
       props = tree.accessibility[Int(node.payload)]
       if props.hidden { return noAccess }
+      if muted { props.label = "" }
     case .scroll, .list, .island:
       return access
     default:
@@ -234,6 +240,7 @@ public enum SnapshotBuilder {
                                               origin: containerOrigin(frame, scroll < 0 ? nil : out.scrolls[Int(scroll)]),
                                               size: frame.size, index: -1, props: props)
     out.accessibility.append(item)
+    if !props.label.isEmpty { muted = true }
     return access < 0 ? Int32(out.accessibility.count - 1) : access
   }
 
@@ -250,7 +257,7 @@ public enum SnapshotBuilder {
   /// по main-оси. У List (единственный ребёнок .list) обходятся сразу строки: их frames — от base, он же anchor.
   /// Свободный для accessibility скролл — запись-контейнер .scroll (решение 4 плана 7).
   private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, opacity a: Float, clip: Rect,
-                                  parent: Int32, access: Int32, into out: inout FrameSnapshot) {
+                                  parent: Int32, access: Int32, muted: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     let viewport = clip.intersection(frame)
     if viewport.isEmpty { return }
@@ -280,7 +287,8 @@ public enum SnapshotBuilder {
     visible.size[m] += 2 * pad
     var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
     while c != RenderTree.none {
-      visit(tree, c, origin: frame.origin, opacity: a, clip: visible, scroll: index, access: access, into: &out)
+      visit(tree, c, origin: frame.origin, opacity: a, clip: visible, scroll: index, access: access, muted: muted,
+            into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))

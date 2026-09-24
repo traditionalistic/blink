@@ -1,8 +1,9 @@
 /// Модификатор accessibility (решение 1 плана 7): нода .zstack с AccessibilityProps. Не скрытая — элемент, который
-/// собирает поддерево: тексты и цели тапа внутри — его части, подпись из них, если своей нет (решение 2). Несколько
-/// модификаторов подряд — вложенные ноды: внешняя — элемент, внутренние — части, итог тот же, что у одного модификатора
-/// со всеми полями. nil — нода прозрачна для accessibility. Обёртка .zstack — как у opacity/offset: tight-constraints
-/// родителя ребёнку приходят ослабленными, и он встаёт в top-leading угол.
+/// собирает поддерево: тексты и цели тапа внутри — его части, подпись из них, если своей нет (решение 2). Своя
+/// подпись заменяет подписи всего внутри ноды: тексты поддерева в неё не попадают, вложенные цели тапа и модификаторы
+/// дают только traits, value и hint. Модификаторы подряд сливаются в одну ноду (перегрузки ниже возвращают Self):
+/// поля — последнее заданное значение, traits — объединение. nil — нода прозрачна для accessibility. Обёртка .zstack —
+/// как у opacity/offset: tight-constraints родителя ребёнку приходят ослабленными, и он встаёт в top-leading угол.
 public struct _AccessibilityModifier<Content: View>: PrimitiveView {
   let props: AccessibilityProps?
   let content: Content
@@ -37,5 +38,23 @@ extension View {
   /// Поддерево не видно ассистивным технологиям; false — модификатор ничего не делает.
   public func accessibilityHidden(_ hidden: Bool = true) -> _AccessibilityModifier<Self> {
     .init(props: hidden ? AccessibilityProps(hidden: true) : nil, content: self)
+  }
+}
+
+/// Цепочка модификаторов — одна нода: член конкретного типа побеждает расширение View. Иначе внутренняя нода с
+/// подписью стала бы частью, а её текст — ещё одной частью внешней («Five stars, 5»).
+extension _AccessibilityModifier {
+  public func accessibilityLabel(_ label: String) -> Self { merged { $0.label = label } }
+  public func accessibilityValue(_ value: String) -> Self { merged { $0.value = value } }
+  public func accessibilityHint(_ hint: String) -> Self { merged { $0.hint = hint } }
+  public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> Self { merged { $0.traits.formUnion(traits) } }
+  /// Прозрачная нода (`accessibilityHidden(false)`) становится элементом; у остальных поля не меняются.
+  public func accessibilityElement() -> Self { merged { _ in } }
+  public func accessibilityHidden(_ hidden: Bool = true) -> Self { hidden ? merged { $0.hidden = true } : self }
+
+  private func merged(_ change: (inout AccessibilityProps) -> Void) -> Self {
+    var p = props ?? AccessibilityProps()
+    change(&p)
+    return .init(props: p, content: content)
   }
 }

@@ -47,7 +47,8 @@ private func column() -> (tree: RenderTree, root: Int32, hello: Int32, button: I
                                                          AccessibilityProps(label: "OK", traits: .button)])
 }
 
-/// Нода модификатора: явная подпись побеждает части; value и hint — первое непустое; traits объединяются;
+/// Нода модификатора: явная подпись заменяет подписи внутри (текст под ней не пишется); value и hint — первое
+/// непустое; traits объединяются;
 /// скрытая нода гасит поддерево вместе с целями тапа; снятый модификатор делает ноду прозрачной.
 @Test func modifierNodesCombineAndHide() {
   var t = RenderTree()
@@ -64,7 +65,7 @@ private func column() -> (tree: RenderTree, root: Int32, hello: Int32, button: I
   t.appendChild(title, to: root); t.appendChild(inner, to: title); t.appendChild(text, to: inner)
   t.appendChild(hidden, to: root); t.appendChild(secret, to: hidden); t.appendChild(secretText, to: secret)
   let s = snapshot(&t, root)
-  #expect(s.accessibility.map(\.kind) == [.element, .part, .part])
+  #expect(s.accessibility.map(\.kind) == [.element, .part])                // «ignored» — под явной подписью
   let r = Item.resolve(s.accessibility)
   #expect(r.count == 1 && r[0].node == title)
   #expect(r[0].props == AccessibilityProps(label: "Settings", value: "on", hint: "toggles", traits: [.header, .selected]))
