@@ -37,10 +37,16 @@ public struct FrameBatches: Sendable {
 }
 
 public enum BatchBuilder {
-  /// Трансформированный rect — в прозрачный проход: в непрозрачном нет AA (решение 4 плана 8).
-  static func isOpaque(_ r: RectInstance) -> Bool {
-    r.color0.w >= 1 && (r.gradientAxis == 0 || r.color1.w >= 1)
-      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero && r.transform == 0
+  /// Повёрнутый или скошенный rect — в прозрачный проход: в непрозрачном нет AA (решение 4 плана 8). Осевое
+  /// преобразование (масштаб, зеркало: c0.y == 0 && c1.x == 0) остаётся непрозрачным — дробные края без AA там и так
+  /// у нетрансформированных rect'ов, а масштаб листа не должен гнать все его непрозрачные rect'ы в overdraw.
+  /// transforms — `DisplayList.transforms`.
+  static func isOpaque(_ r: RectInstance, _ transforms: ContiguousArray<Affine2D>) -> Bool {
+    guard r.color0.w >= 1 && (r.gradientAxis == 0 || r.color1.w >= 1)
+      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero else { return false }
+    if r.transform == 0 { return true }
+    let a = transforms[Int(r.transform)]
+    return a.c0.y == 0 && a.c1.x == 0
   }
 
   /// Чистая функция: `out` полностью определяется `list`.
@@ -57,7 +63,7 @@ public enum BatchBuilder {
     // k с конца: depth = (n - k) * scale, значит ключи ложатся по возрастанию depth (передние первыми).
     for k in stride(from: n - 1, through: 0, by: -1) {
       let item = list.items[k]
-      if item.kind == .rect, isOpaque(list.rects[Int(item.index)]), !list.clips[Int(item.clip)].isEmpty {
+      if item.kind == .rect, isOpaque(list.rects[Int(item.index)], list.transforms), !list.clips[Int(item.clip)].isEmpty {
         out.opaqueKeys.append(.init(clip: item.clip, depth: Float(n - k) * scale, index: item.index))
       }
     }
@@ -89,7 +95,7 @@ public enum BatchBuilder {
       switch item.kind {
       case .rect:
         var r = list.rects[Int(item.index)]
-        if isOpaque(r) { continue }
+        if isOpaque(r, list.transforms) { continue }
         r.depth = depth
         appendBatch(&out.transparent, kind: .rect, clip: item.clip, at: Int32(out.rects.count))
         out.rects.append(r)

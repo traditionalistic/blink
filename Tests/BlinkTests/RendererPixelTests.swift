@@ -138,7 +138,8 @@ private let blue = SIMD4<Float>(0, 0, 1, 1)
   #expect(near(px[23, 23], 0, 0, 0))                                      // угол исходного квадрата — вне ромба
 }
 
-/// Квадрат 10×10 с центром (32, 32), ×2: образ 22…42, края — AA в локальных точках (не шире пикселя экрана).
+/// Квадрат 10×10 с центром (32, 32), ×2: образ 22…42. Осевое преобразование — непрозрачный проход (BatchBuilder):
+/// преобразование применяет и его вершинный шейдер.
 @Test func scaledRectGrowsAroundItsAnchor() throws {
   let px = try PixelHarness.render(size: (64, 64)) { l in
     let k = l.addTransform(Transform2D(scale: SIMD2(2, 2)).affine(in: Rect(x: 27, y: 27, width: 10, height: 10)))

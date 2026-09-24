@@ -82,16 +82,21 @@ private func rect(_ a: Float = 1, radius: Float = 0) -> RectInstance {
   #expect(out.rects[one].depth < out.rects[one + 1].depth)   // внутри clip: front-to-back
 }
 
-/// Непрозрачный проход рисует без AA: повёрнутый rect там дал бы рваные края (решение 4 плана 8).
-@Test func transformedRectSkipsTheOpaquePass() {
+/// Непрозрачный проход рисует без AA: повёрнутый rect там дал бы рваные края (решение 4 плана 8). Осевое
+/// преобразование (масштаб с зеркалом) остаётся непрозрачным: дробные края без AA там и так у нетрансформированных.
+@Test func rotatedRectSkipsTheOpaquePassScaledStays() {
   var l = DisplayList()
-  let k = l.addTransform(Transform2D(rotation: 0.3).affine(in: Rect(x: 0, y: 0, width: 10, height: 10)))
+  let box = Rect(x: 0, y: 0, width: 10, height: 10)
+  let k = l.addTransform(Transform2D(rotation: 0.3).affine(in: box))
+  let m = l.addTransform(Transform2D(scale: SIMD2(-2, 1.5)).affine(in: box))
   l.addRect(RectInstance(origin: .zero, size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1), transform: k))
   l.addRect(RectInstance(origin: SIMD2(20, 0), size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1)))
+  l.addRect(RectInstance(origin: .zero, size: SIMD2(10, 10), color0: SIMD4(1, 0, 0, 1), transform: m))
   var f = FrameBatches()
   BatchBuilder.build(l, into: &f)
-  #expect(f.opaque.count == 1 && f.transparent.count == 1 && f.transforms.count == 2)
-  #expect(f.rects[Int(f.transparent[0].start)].transform == 1)
+  #expect(f.opaque.count == 1 && f.opaque[0].count == 2 && f.transparent.count == 1 && f.transforms.count == 3)
+  #expect(f.rects[Int(f.transparent[0].start)].transform == k)
+  #expect(f.rects[0..<2].contains { $0.transform == m })
 }
 
 @Test func buildEmptyListProducesEmptyBatches() {

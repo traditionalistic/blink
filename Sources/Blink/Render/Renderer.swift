@@ -104,7 +104,6 @@ public final class Renderer: @unchecked Sendable {
     let uniBuf = uniforms.write(u)
     let xfBuf = affines.write(frame.transforms)
     enc.setVertexBuffer(uniBuf, offset: 0, index: 1)
-    enc.setFragmentBuffer(uniBuf, offset: 0, index: 1)
     enc.setVertexBuffer(xfBuf, offset: 0, index: 3)
     bindTextures(enc)
 
