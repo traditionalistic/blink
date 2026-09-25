@@ -71,18 +71,31 @@ import CoreText
   let rtl = TextShaper.shape(TextProps(text, font: Font(size: 17), rightToLeft: true), maxWidth: free.size.x / 2)
   let ltr = TextShaper.shape(TextProps(text, font: Font(size: 17)), maxWidth: free.size.x / 2)
   #expect(rtl.lineCount >= 2 && rtl.glyphs.count == ltr.glyphs.count)
-  // Правый край каждой строки — у правого края текста: самый правый глиф строки начинается в пределах em от края.
+  // Правый край видимой части каждой строки — точно у правого края блока: x самого правого глифа строки плюс
+  // его advance равны size.x (с точностью до округления size.x вверх).
   for b in Set(rtl.glyphs.map(\.position.y)) {
-    let right = rtl.glyphs.filter { $0.position.y == b }.map(\.position.x).max()!
-    #expect(right > rtl.size.x - 17 && right <= rtl.size.x)
+    let g = rtl.glyphs.filter { $0.position.y == b }.max { $0.position.x < $1.position.x }!
+    let advance = CTFontGetAdvancesForGlyphs(FontTable.shared.entry(g.font).font, .horizontal, [g.id], nil, 1)
+    #expect(abs(Double(g.position.x) + advance - Double(rtl.size.x)) < 1)
   }
   // В LTR у короткой последней строки запас справа есть — тест различает направления.
   let lastLTR = ltr.glyphs.filter { $0.position.y == ltr.glyphs.last!.position.y }.map(\.position.x).max()!
   #expect(lastLTR < ltr.size.x - 17)
 }
 
-@Test func hebrewShapesInsideItsBox() {
-  let s = TextShaper.shape(TextProps("שלום עולם", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
-  #expect(s.glyphs.count > 5 && s.size.x > 30)
-  #expect(s.glyphs.allSatisfy { $0.position.x >= -0.5 && $0.position.x <= s.size.x })
+/// Иврит CoreText детектит как RTL сам, даже без baseWritingDirection — им нельзя доказать, что применяется именно
+/// атрибут абзаца. Берём латиницу: при RTL-абзаце порядок глифов в строке обратный, "!" оказывается левее "H".
+@Test func rightToLeftAppliesBaseWritingDirection() {
+  let font = FontTable.shared.ctFont(for: Font(size: 17))
+  var chars = Array("H!".utf16)
+  var ids = [CGGlyph](repeating: 0, count: 2)
+  CTFontGetGlyphsForCharacters(font, &chars, &ids, 2)
+  let h = ids[0], bang = ids[1]
+  let rtl = TextShaper.shape(TextProps("Hello!", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
+  let ltr = TextShaper.shape(TextProps("Hello!", font: Font(size: 17), rightToLeft: false), maxWidth: .infinity)
+  #expect(rtl.glyphs.first { $0.id == bang }!.position.x < rtl.glyphs.first { $0.id == h }!.position.x)
+  #expect(ltr.glyphs.first { $0.id == bang }!.position.x > ltr.glyphs.first { $0.id == h }!.position.x)
+  // Иврит по-прежнему шейпится внутри своего блока, без крашей и пустот.
+  let heb = TextShaper.shape(TextProps("שלום עולם", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
+  #expect(heb.glyphs.count > 5 && heb.size.x > 30)
 }

@@ -83,10 +83,9 @@ public enum TextShaper {
         line = CTTypesetterCreateLine(ts, CFRange(location: start, length: n))
       }
       var asc: CGFloat = 0, desc: CGFloat = 0, lead: CGFloat = 0
-      let tw = CTLineGetTypographicBounds(line, &asc, &desc, &lead)
-      let w = tw - CTLineGetTrailingWhitespaceWidth(line)
+      let w = CTLineGetTypographicBounds(line, &asc, &desc, &lead) - CTLineGetTrailingWhitespaceWidth(line)
       y += Float(asc)
-      if p.rightToLeft { lines.append((glyphs.count, Float(tw))) }
+      if p.rightToLeft { lines.append((glyphs.count, Float(w))) }
       appendRuns(of: line, baseline: y, into: &glyphs)
       y += Float(desc + lead)
       width = max(width, Float(w))
@@ -98,8 +97,8 @@ public enum TextShaper {
     return ShapedText(size: size, wrapWidth: maxWidth, lineCount: lineCount, glyphs: glyphs)
   }
 
-  /// RTL (решение 3 плана 10): строка сдвигается так, чтобы её правый край встал на правый край текста. Пробелы конца
-  /// строки в RTL-абзаце стоят слева, поэтому сдвиг — от типографской ширины с ними.
+  /// RTL (решение 3 плана 10): видимая часть строки у CoreText — [0, w], пробелы конца строки в RTL-абзаце —
+  /// левее нуля (у них нет чернил); сдвиг на width − w ставит правый край видимого текста на правый край блока.
   private static func alignRight(_ glyphs: inout ContiguousArray<Glyph>, lines: [(glyph: Int, width: Float)], width: Float) {
     var k = 0
     while k < lines.count {
