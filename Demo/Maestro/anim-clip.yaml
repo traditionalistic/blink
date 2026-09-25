@@ -1,0 +1,7 @@
+# Сцена anim (подпроект 11): карточка с полосой, обрезанной скруглением; кадр — для глаза (полоса не выходит за углы).
+# Запуск: MAESTRO anim anim-clip.yaml
+appId: dev.blink.BlinkDemo
+---
+- waitForAnimationToEnd:
+    timeout: 3000
+- takeScreenshot: anim-clip

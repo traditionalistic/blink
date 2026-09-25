@@ -11,7 +11,7 @@ struct ListRowView: View, Equatable {
   let avatar: URL
   var body: some View {
     HStack(spacing: 10) {
-      Image(url: avatar).frame(width: 40, height: 40)
+      Image(url: avatar).frame(width: 40, height: 40).clipShape(.capsule)
       VStack(alignment: .leading, spacing: 2) {
         Text("Row \(index)").font(Font(size: 16, weight: 600))
         Text(ListRowView.detail(index)).lineLimit(2).font(Font(size: 13))
@@ -30,7 +30,7 @@ struct ListRowView: View, Equatable {
 }
 
 /// Шапка под оверлеем и список на остаток экрана; отмеченные строки — состояние экрана, а не строки: строка, ушедшая
-/// из окна List, теряет свой @State, а галочка должна пережить прокрутку.
+/// из окна List, теряет свой @State, а галочка должна пережить прокрутку. Аватар — круг (clipShape, решение 5 плана 11).
 struct ListScreen: View {
   let avatars: [URL]
   @State private var checked: Set<Int> = []
