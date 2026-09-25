@@ -25,9 +25,10 @@ AsyncDisplayKit: main thread не считает ничего. В отличие
 - Accelerate используется только там, где честно помогает: vImage для
   premultiply, конверсии форматов и ресайза картинок.
 
-Что отложено во v2: rounded clip (стенсил), честные opacity-группы
-(render-to-texture), blur/эффекты, ввод текста, macOS, инкрементальные
-GPU-буферы, полный Environment, параллельный layout и shaping.
+Что отложено во v2: честные opacity-группы (render-to-texture), blur/эффекты,
+ввод текста, macOS, инкрементальные GPU-буферы, полный Environment,
+параллельный layout и shaping. Rounded clip — сделан аналитически (SDF, план 11),
+не отложен.
 
 ## 2. Правило чистоты
 
@@ -132,7 +133,8 @@ Layout — чистая функция над `RenderTree` без Metal, тес�
 - **Rect**: bounds, 4 радиуса, fill (цвет или линейный градиент), border,
   shadow. Fragment shader считает SDF rounded rect, антиалиасинг без MSAA.
 - **Textured quad**: bounds, texture slot, uv, tint. Картинки и глифы.
-- **Clip push/pop**: scissor для axis-aligned прямоугольников.
+- **Clip push/pop**: scissor для axis-aligned прямоугольников; скруглённый/повёрнутый clip —
+  аналитическая форма (SDF) в инстансе, план 11.
 
 Порядок отрисовки: непрозрачные rect сначала, front-to-back, с depth write
 (Apple TBDR отбрасывает скрытые фрагменты до fragment shader). Затем

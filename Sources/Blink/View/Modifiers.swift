@@ -80,12 +80,15 @@ extension View {
   public func opacity(_ value: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(opacity: value), content: self) }
   public func clipped() -> _GroupModifier<Self> { .init(paint: PaintProps(clipsChildren: true), content: self) }
 
-  /// Обрезать поддерево по форме (как `.clipShape` у SwiftUI); радиусы анимируются. ponytail: hit-test режет по рамке,
-  /// а не по форме; острова (UIView) формой не режутся.
+  /// Обрезать поддерево по форме (как `.clipShape` у SwiftUI); радиусы анимируются. Углы физические (tl, tr, br, bl,
+  /// как у `Rectangle(radii:)`) — в RTL не зеркалятся (в отличие от `.clipShape(.rect(cornerRadii:))` у SwiftUI).
+  /// Не скругляйте заливку тем же радиусом под формой — AA края перемножится (решение M6 финальной волны плана 11).
+  /// ponytail: hit-test режет по рамке, а не по форме; острова (UIView) формой не режутся.
   public func clipShape(_ s: ClipShape) -> _GroupModifier<Self> {
     .init(paint: PaintProps(radii: s.radii, clipsChildren: true), content: self)
   }
-  /// Скруглить углы поддерева: `.clipShape(.roundedRect(cornerRadius: r))`.
+  /// Скруглить углы поддерева: `.clipShape(.roundedRect(cornerRadius: r))`. См. `clipShape` — физические углы, не
+  /// дублируйте радиус в заливке под формой.
   public func cornerRadius(_ r: Float) -> _GroupModifier<Self> { clipShape(.roundedRect(cornerRadius: r)) }
 
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }

@@ -65,7 +65,7 @@
   public var shadowBlur: Float          // > 0 включает тень
   public var opacity: Float             // умножается на альфу примитивов поддерева (спек §6, v1)
   public var gradientAxis: UInt8        // 0 нет, 1 горизонтально, 2 вертикально
-  public var clipsChildren: Bool        // scissor по собственному frame для поддерева
+  public var clipsChildren: Bool        // clip поддерева по собственному frame и форме radii (скруглённый край — SDF, план 11)
   /// Цель жестов (решение 7): ≠ 0 — snapshot кладёт hit-op с этим id и маской; 0 — нода прозрачна для ввода.
   /// id выдаёт декларативный слой (ElementStore.register), императивное дерево — кто угодно, кроме 0.
   public var hitID: UInt32
