@@ -109,6 +109,9 @@ public struct FrameSnapshot: Sendable {
 
   public var generation: UInt64 = 0
   public var viewport: SIMD2<Float> = .zero
+  /// Нижняя вставка (клавиатура), с которой разложен корень этого кадра (решение 6 плана 10): host по ней понимает,
+  /// что раскладка догнала клавиатуру.
+  public var keyboardInset: Float = 0
   public internal(set) var ops: ContiguousArray<Op> = []
   public internal(set) var paint: ContiguousArray<PaintProps> = []
   public internal(set) var texts: ContiguousArray<TextRun> = []

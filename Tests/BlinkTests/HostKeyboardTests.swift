@@ -40,6 +40,17 @@ private struct Form: View {
   }
 }
 
+/// Скролл фиксированной высоты 300 сверху, под ним пробел: поле (200…244) видно и над клавиатурой; корень
+/// укорачивается за счёт пробела, скролл не сдвигается.
+private struct Card: View {
+  var body: some View {
+    VStack(spacing: 0) {
+      ScrollView { Rectangle(fill: .white).frame(height: 200); Field().frame(height: 44) }.frame(height: 300)
+      Spacer()
+    }
+  }
+}
+
 /// Клавиатура 336 снизу экрана 844 (верх — 508), без анимации.
 @MainActor private func showKeyboard() {
   NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
@@ -104,6 +115,32 @@ private struct Form: View {
     #expect(sv.frame.maxY == 784)
     showKeyboard()
     #expect(await eventuallyOnMain { sv.frame.maxY == 448 && field.convert(field.bounds, to: view).maxY <= sv.frame.maxY })
+  }
+
+  /// Скролл фиксированной высоты над пробелом: поле уже над клавиатурой, усадка корня скролл не двигает — смещение 0
+  /// и сразу по уведомлению, и после раскладки со вставкой.
+  @Test func keyboardLeavesAVisibleFieldInAFixedHeightScrollAlone() async throws {
+    let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Card()) }
+    defer { withExtendedLifetime(scene) {}; loop.stop(); hideKeyboard() }
+    let sv = try #require(view.scrollViews.values.first)
+    #expect(sv.frame.maxY == 300 && view.islandViews.count == 1)
+    showKeyboard()
+    #expect(await eventually { scene.keyboardInset == 336 })
+    view.syncMirror()   // проход после раскладки: геометрия зеркала не сменилась, и сам он мог не прийти
+    #expect(sv.contentOffset.y == 0 && sv.frame.maxY == 300)
+  }
+
+  /// Клавиатура открылась, пока сцены нет: перекрытие host всё равно запомнил — прицепленная сцена сразу укорочена.
+  @Test func sceneAttachedUnderAnOpenKeyboardGetsTheInset() async throws {
+    let view = BlinkHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    defer { hideKeyboard() }
+    showKeyboard()
+    #expect(view.keyboardOverlap == 336)
+    let scene = Scene(viewport: SIMD2(390, 844))
+    await Task { @UIActor in scene.setContent(Rectangle(fill: .white)); scene.commit() }.value
+    let loop = try view.attach(scene: scene)
+    defer { loop.stop() }
+    #expect(await eventually { scene.keyboardInset == 336 })
   }
 
   /// Поле в горизонтальной карусели: едет вертикальный скролл снаружи, карусель по y не сдвигается.

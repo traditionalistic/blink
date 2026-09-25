@@ -47,6 +47,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   private var accessibilityDeferred = false
   /// Сколько точек снизу закрывает клавиатура (решение 6 плана 10); 0 — закрыта.
   private(set) var keyboardOverlap: CGFloat = 0
+  /// Открытие поля ждёт кадра, разложенного с нынешней вставкой (второй проход revealFirstResponder).
+  private var revealPending = false
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -135,6 +137,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     if let old = scene { Task { @UIActor in old.setKeyboardInset(0, duration: 0) } }
     scene?.observeMirror(nil)
     scene = nil
+    revealPending = false
     dragTarget = 0
     // delegate = nil первым (пункт 5 фикс-волны): без этого декелерирующий убранный UIScrollView ещё дописывает
     // офсет через scrollViewDidScroll в (возможно уже чужую) ScrollOffsets — id скроллов не переиспользуются
@@ -162,6 +165,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let s = scene.source.snapshot
     syncScrollViews(s.scrolls)
     syncIslands(s)
+    if revealPending, s.keyboardInset == Float(keyboardOverlap) { revealPending = false; revealFirstResponder() }
     guard scene.isAccessibilityEnabled else { return }
     let wait = accessibilityBuilt + AccessibilityTuning.rebuildInterval - CACurrentMediaTime()
     if wait > 0 {
@@ -230,7 +234,6 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Перекрытие обновляется и без сцены: сцену, прицепленную при открытой клавиатуре, attach(scene:) укорачивает сразу.
   @objc private func keyboardWillChange(_ n: Notification) {
     let info = n.userInfo ?? [:]
-    let applied = keyboardOverlap
     if n.name == UIResponder.keyboardWillHideNotification {
       keyboardOverlap = 0
     } else if let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
@@ -240,23 +243,25 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
     let inset = Float(keyboardOverlap)
     Task { @UIActor in scene.setKeyboardInset(inset, duration: duration) }
-    revealFirstResponder(applied: applied)
+    revealPending = keyboardOverlap > 0
+    revealFirstResponder()
   }
 
-  /// Фокус перешёл в другое поле, пока клавиатура открыта: вставка уже применена.
-  @objc private func editingDidBegin() { revealFirstResponder(applied: keyboardOverlap) }
+  /// Фокус перешёл в другое поле, пока клавиатура открыта.
+  @objc private func editingDidBegin() { revealFirstResponder() }
 
   /// Остров с фокусом ввода внутри UIScrollView зеркала не остаётся под клавиатурой: скролл едет так, чтобы низ поля с
   /// отступом revealMargin оказался над ней (и над низом самого скролла). Корень в это время ещё укорачивается — цель
-  /// может быть дальше нынешнего предела смещения, UIScrollView программное смещение не зажимает. `applied` —
-  /// перекрытие, под которое корень уже уложен: низ скролла поднимется ещё на разницу с нынешним.
-  /// ponytail: низ скролла считаем идущим за низом корня (flex-столбец); скролл, не прижатый к низу, прокрутится чуть
-  /// больше нужного. Апгрейд — повторять открытие из syncScrollViews, когда скролл поля сменил frame.
-  private func revealFirstResponder(applied: CGFloat) {
+  /// может быть дальше нынешнего предела смещения, UIScrollView программное смещение не зажимает. Два прохода: сразу по
+  /// уведомлению — по кадрам до усадки корня (верно для скролла фиксированной высоты и для скролла до низа корня), и
+  /// из syncMirror, когда опубликован кадр, разложенный с нынешней вставкой, — по настоящим кадрам: поле, которое
+  /// закрыла полоса под скроллом, доезжает; видимое не двигается (dy 0). ponytail: второй проход ждёт синхронизации
+  /// зеркала; не сменились на кадре последней вставки ни скроллы, ни острова — он придёт со следующей (безвредно:
+  /// геометрия та же, dy 0).
+  private func revealFirstResponder() {
     guard keyboardOverlap > 0, let (field, sv) = focusedIslandInScroll() else { return }
     let r = field.convert(field.bounds, to: self)
-    let shrink = max(0, keyboardOverlap - applied)
-    let bottom = min(bounds.height - keyboardOverlap, sv.convert(sv.bounds, to: self).maxY - shrink)
+    let bottom = min(bounds.height - keyboardOverlap, sv.convert(sv.bounds, to: self).maxY)
     let dy = BlinkHostView.revealDelta(fieldMaxY: r.maxY, visibleBottom: bottom)
     guard dy > 0 else { return }
     sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: sv.contentOffset.y + dy), animated: true)
@@ -264,6 +269,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   /// Остров, в котором первый ответчик (сам view или потомок), и ближайший вертикальный UIScrollView зеркала над ним:
   /// горизонтальная карусель программное смещение по y не зажимает — её контент уехал бы из clip'а.
+  /// ponytail: едет только ближайший вертикальный скролл, даже если он сам под клавиатурой (вертикальный внутри
+  /// вертикального); апгрейд — открывать в каждом вертикальном предке, внешний последним.
   private func focusedIslandInScroll() -> (UIView, BlinkScrollView)? {
     for (_, slot) in islandViews where slot.view.containsFirstResponder {
       var s = slot.view.superview
@@ -316,6 +323,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         }
       } else if info.rightToLeft != v.rightToLeft && info.axis == .horizontal {
         // Направление живого скролла сменилось: контент отразился — смещение тоже, видна та же его часть.
+        // ponytail: отражаются только живые UIScrollView зеркала — скролл, выпавший по culling'у в момент смены,
+        // вернётся с неотражённым смещением, а живой 1–2 кадра рисуется со старым. Апгрейд — отражать смещение в
+        // ScrollOffsets на стороне UIActor, где у скролла меняется флаг RTL.
         v.contentOffset.x = max(0, cs.width - f.width - v.contentOffset.x)
       }
       v.rightToLeft = info.rightToLeft

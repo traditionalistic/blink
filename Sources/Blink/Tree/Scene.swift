@@ -384,6 +384,7 @@ import Synchronization
       SnapshotBuilder.build(tree, root: root, viewport: viewport, accessibility: accessibility, into: &back)
       generation &+= 1
       back.generation = generation
+      back.keyboardInset = keyboardInset
     }
     publishedPaint = tree.paintGeneration
     publishedAccessibility = accessibility
