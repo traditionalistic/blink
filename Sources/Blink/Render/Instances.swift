@@ -24,17 +24,18 @@ import simd
   public var gradientAxis: Float       // 88  0 none, 1 горизонтально, 2 вертикально
   public var depth: Float              // 92  0 = ближе к зрителю, 1 = дальше
   public var transform: UInt32         // 96  индекс в FrameBatches.transforms (решение 4 плана 8), 0 — тождество
-  public var _pad0: Float = 0          // 100 до stride 112: выравнивание float4 в MSL
+  /// Индекс формы clip'а в FrameBatches.shapes (решение 2 плана 11); 0 — формы нет. Ставит DisplayList.
+  public var shape: UInt32 = 0         // 100
   public var _pad1: Float = 0          // 104
   public var _pad2: Float = 0          // 108
   public init(origin: SIMD2<Float>, size: SIMD2<Float>, radii: SIMD4<Float> = .zero,
               color0: SIMD4<Float>, color1: SIMD4<Float>? = nil, borderColor: SIMD4<Float> = .zero,
               borderWidth: Float = 0, blur: Float = 0, gradientAxis: Float = 0, depth: Float = 0,
-              transform: UInt32 = 0) {
+              transform: UInt32 = 0, shape: UInt32 = 0) {
     self.origin = origin; self.size = size; self.radii = radii
     self.color0 = color0; self.color1 = color1 ?? color0; self.borderColor = borderColor
     self.borderWidth = borderWidth; self.blur = blur; self.gradientAxis = gradientAxis; self.depth = depth
-    self.transform = transform
+    self.transform = transform; self.shape = shape
   }
 }
 
@@ -48,12 +49,37 @@ import simd
   public var slot: UInt32           // 48
   public var depth: Float           // 52
   public var transform: UInt32      // 56  индекс в FrameBatches.transforms (решение 4 плана 8), 0 — тождество
-  public var _pad: Float = 0        // 60
+  /// Индекс формы clip'а в FrameBatches.shapes (решение 2 плана 11); 0 — формы нет. Ставит DisplayList.
+  public var shape: UInt32 = 0      // 60
   public init(origin: SIMD2<Float>, size: SIMD2<Float>, uv0: SIMD2<Float> = .zero, uv1: SIMD2<Float> = SIMD2(1, 1),
-              tint: SIMD4<Float> = SIMD4(1, 1, 1, 1), slot: UInt32, depth: Float = 0, transform: UInt32 = 0) {
+              tint: SIMD4<Float> = SIMD4(1, 1, 1, 1), slot: UInt32, depth: Float = 0, transform: UInt32 = 0,
+              shape: UInt32 = 0) {
     self.origin = origin; self.size = size; self.uv0 = uv0; self.uv1 = uv1
-    self.tint = tint; self.slot = slot; self.depth = depth; self.transform = transform
+    self.tint = tint; self.slot = slot; self.depth = depth; self.transform = transform; self.shape = shape
   }
+}
+
+/// Форма clip'а (решение 1 плана 11): скруглённый прямоугольник size с радиусами radii в своих локальных точках
+/// (origin — (0, 0)) и обратное экранное преобразование — экран (points) → локальные точки. parent — объемлющая форма
+/// (0 — нет). Зеркало `ClipShape` в Shaders.metal, 64 байта. Индекс 0 буфера форм — `.none`, «формы нет».
+@frozen public struct ShapeClip: Sendable {
+  public var inverse: Affine2D          // 0
+  public var size: SIMD2<Float>         // 24
+  public var radii: SIMD4<Float>        // 32  tl, tr, br, bl
+  public var parent: UInt32             // 48
+  public var _pad0: UInt32 = 0          // 52
+  public var _pad1: UInt32 = 0          // 56
+  public var _pad2: UInt32 = 0          // 60
+  public init(inverse: Affine2D, size: SIMD2<Float>, radii: SIMD4<Float>, parent: UInt32) {
+    self.inverse = inverse; self.size = size; self.radii = radii; self.parent = parent
+  }
+  /// Форма рамки frame (точки op-пространства после сдвигов скроллов) под экранным преобразованием screen.
+  /// nil — преобразование вырожденное: обращать нечего (и поддерево под ним невидимо).
+  public init?(frame: Rect, radii: SIMD4<Float>, screen: Affine2D) {
+    guard let inv = screen.inverted() else { return nil }
+    self.init(inverse: Affine2D(c0: inv.c0, c1: inv.c1, t: inv.t - frame.origin), size: frame.size, radii: radii, parent: 0)
+  }
+  public static let none = ShapeClip(inverse: .identity, size: .zero, radii: .zero, parent: 0)
 }
 
 /// 16 байт. viewport в points, scale = pixels per point.

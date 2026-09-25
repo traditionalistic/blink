@@ -8,18 +8,21 @@ struct RectInstance {
   float4 radii;          // tl, tr, br, bl
   float4 color0; float4 color1; float4 borderColor;
   float borderWidth; float blur; float gradientAxis; float depth;
-  uint transform; float pad0; float pad1; float pad2;
+  uint transform; uint shape; float pad1; float pad2;
 };
 
 struct QuadInstance {
   float2 origin; float2 size; float2 uv0; float2 uv1;
-  float4 tint; uint slot; float depth; uint transform; float pad;
+  float4 tint; uint slot; float depth; uint transform; uint shape;
 };
 
 // Преобразование инстанса (решение 4 плана 8): p ↦ c0·p.x + c1·p.y + t. Зеркало Swift Affine2D, 24 байта.
 struct Affine { float2 c0; float2 c1; float2 t; };
 
 static inline float2 apply(constant Affine& a, float2 p) { return a.c0 * p.x + a.c1 * p.y + a.t; }
+
+// Форма clip'а (решение 1 плана 11): зеркало Swift ShapeClip, 64 байта.
+struct ClipShape { Affine inv; float2 size; float4 radii; uint parent; uint pad0; uint pad1; uint pad2; };
 
 // ponytail: 256 слотов; поднять или сделать страницы, когда упрёмся. Обязана совпадать с Swift
 // TextureTable.capacity (там же — комментарий, указывающий обратно на kTextureSlots).
@@ -67,8 +70,27 @@ static inline float sd_rounded_box(float2 p, float2 halfSize, float4 radii) {
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
 }
 
+// Покрытие точки экрана p (points) формами clip'а (решение 1 плана 11): произведение AA-покрытий цепочки, 1 — формы нет.
+// Пиксель — в локальных точках формы: sqrt|det inv| / scale. ponytail: цепочка — до 4 форм; глубже внешние режет
+// только scissor по их рамке. Апгрейд-путь — счётчик глубины в DisplayList и склейка форм, если упрёмся.
+static inline float clip_coverage(constant ClipShape* shapes, uint s, float2 p, float scale) {
+  float cov = 1.0;
+  for (uint k = 0; k < 4u && s != 0u; ++k) {
+    constant ClipShape& c = shapes[s];
+    float2 q = apply(c.inv, p);
+    float2 hs = c.size * 0.5;   // half — зарезервированное имя типа в MSL
+    float d = sd_rounded_box(q - hs, hs, c.radii);
+    float px = sqrt(abs(c.inv.c0.x * c.inv.c1.y - c.inv.c1.x * c.inv.c0.y)) / scale;
+    cov *= saturate(0.5 - d / max(px, 1e-4));
+    s = c.parent;
+  }
+  return cov;
+}
+
 fragment float4 rect_fragment(RectVarying in [[stage_in]],
-                              constant RectInstance* rects [[buffer(0)]]) {
+                              constant RectInstance* rects [[buffer(0)]],
+                              constant Uniforms& u [[buffer(1)]],
+                              constant ClipShape* shapes [[buffer(4)]]) {
   RectInstance r = rects[in.iid];
   float2 halfSize = r.size * 0.5;
   float d = sd_rounded_box(in.local - halfSize, halfSize, r.radii);
@@ -96,6 +118,7 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
     }
   }
   float a = fill.a * alpha;
+  if (r.shape != 0u) a *= clip_coverage(shapes, r.shape, in.position.xy / u.scale, u.scale);
   return float4(fill.rgb * a, a);                 // premultiplied
 }
 
@@ -121,8 +144,11 @@ constexpr sampler quad_sampler(filter::linear, address::clamp_to_edge);
 
 fragment float4 quad_fragment(QuadVarying in [[stage_in]],
                               constant QuadInstance* quads [[buffer(0)]],
-                              constant TextureTable& table [[buffer(2)]]) {
+                              constant Uniforms& u [[buffer(1)]],
+                              constant TextureTable& table [[buffer(2)]],
+                              constant ClipShape* shapes [[buffer(4)]]) {
   QuadInstance q = quads[in.iid];
   float4 t = table.tex[min(q.slot, kTextureSlots - 1u)].sample(quad_sampler, in.uv);   // premultiplied
-  return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a);
+  float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale, u.scale) : 1.0;
+  return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
 }

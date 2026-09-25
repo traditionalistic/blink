@@ -18,6 +18,7 @@ public struct FrameBatches: Sendable {
   public internal(set) var opaque: ContiguousArray<Batch> = []
   public internal(set) var transparent: ContiguousArray<Batch> = []
   public internal(set) var transforms: ContiguousArray<Affine2D> = []
+  public internal(set) var shapes: ContiguousArray<ShapeClip> = []
   var opaqueKeys: ContiguousArray<OpaqueKey> = []     // scratch
   var opaqueSorted: ContiguousArray<OpaqueKey> = []   // scratch
   var clipStarts: ContiguousArray<Int32> = []         // scratch
@@ -31,6 +32,7 @@ public struct FrameBatches: Sendable {
     clips.removeAll(keepingCapacity: true)
     opaque.removeAll(keepingCapacity: true); transparent.removeAll(keepingCapacity: true)
     transforms.removeAll(keepingCapacity: true)
+    shapes.removeAll(keepingCapacity: true)
     opaqueKeys.removeAll(keepingCapacity: true); opaqueSorted.removeAll(keepingCapacity: true)
     clipStarts.removeAll(keepingCapacity: true)
   }
@@ -41,9 +43,10 @@ public enum BatchBuilder {
   /// преобразование (масштаб, зеркало: c0.y == 0 && c1.x == 0) остаётся непрозрачным — дробные края без AA там и так
   /// у нетрансформированных rect'ов, а масштаб листа не должен гнать все его непрозрачные rect'ы в overdraw.
   /// transforms — `DisplayList.transforms`.
+  /// С формой clip'а — в прозрачный проход: край формы сглажен blending'ом (решение 2 плана 11).
   static func isOpaque(_ r: RectInstance, _ transforms: ContiguousArray<Affine2D>) -> Bool {
     guard r.color0.w >= 1 && (r.gradientAxis == 0 || r.color1.w >= 1)
-      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero else { return false }
+      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero && r.shape == 0 else { return false }
     if r.transform == 0 { return true }
     let a = transforms[Int(r.transform)]
     return a.c0.y == 0 && a.c1.x == 0
@@ -56,6 +59,7 @@ public enum BatchBuilder {
     out.reset()
     out.clips.append(contentsOf: list.clips)
     out.transforms.append(contentsOf: list.transforms)
+    out.shapes.append(contentsOf: list.shapes)
     let n = list.items.count
     let scale = 1 / Float(n + 1)
 
