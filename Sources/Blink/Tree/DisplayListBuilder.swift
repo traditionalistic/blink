@@ -25,10 +25,12 @@ public enum DisplayListBuilder {
         // ограничивающему прямоугольнику; осевой прямоугольник режет scissor сам.
         var shape: ShapeClip? = nil
         var bands: (h: Rect, v: Rect)? = nil
+        var axisAligned = false
         if op.paint >= 0 {
           let info = s.clipShapes[Int(op.paint)]
           let screen = list.transforms[Int(info.transform)]
-          if info.radii != .zero || screen.c0.y != 0 || screen.c1.x != 0 {
+          axisAligned = screen.c0.y == 0 && screen.c1.x == 0
+          if info.radii != .zero || !axisAligned {
             shape = ShapeClip(frame: info.frame.offset(by: -list.translation), radii: info.radii, screen: screen)
           }
           // «Крест» (решение 3 плана 11): только у формы без экранного преобразования — рамка на экране совпадает с
@@ -40,7 +42,12 @@ public enum DisplayListBuilder {
                      Rect(x: f.x + r, y: f.y, width: max(0, f.size.x - 2 * r), height: f.size.y))
           }
         }
-        list.pushClip(scissor, shape: shape, bands: bands)
+        // Осевая форма режет сама (SDF) — scissor не сужаем, а держим текущим (решение M2 финальной волны плана 11):
+        // иначе каждый повторяющийся clip (аватарка строки List) заводит новый индекс scissor'а и рвёт батч квадов.
+        // Повёрнутая форма остаётся на bbox-scissor'е (SDF там всё равно точный, сужение экономит фрагменты вне bbox).
+        // ponytail: текст/картинки за краем осевой формы больше не отсекаются scissor'ом заранее — рисуются и режутся
+        // SDF'ом во фрагментном шейдере (чуть больше фрагментов, зато батчи не рвутся).
+        list.pushClip(shape != nil && axisAligned ? list.currentClip : scissor, shape: shape, bands: bands)
       case .popClip: list.popClip()
       case .pushScroll:
         let k = Int(op.paint)

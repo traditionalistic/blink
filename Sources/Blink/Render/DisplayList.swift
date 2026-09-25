@@ -67,8 +67,15 @@ public struct DisplayList: Sendable {
   /// clip c (scissor) и, если есть, форма (решение 1 плана 11): её родитель — текущая форма. bands — «крест» формы
   /// (решение 3), только у форм без родителя.
   public mutating func pushClip(_ c: Rect, shape: ShapeClip? = nil, bands b: (h: Rect, v: Rect)? = nil) {
-    clips.append(currentClip.intersection(c))
-    clipStack.append(Int32(clips.count - 1))
+    let r = currentClip.intersection(c)
+    if r == currentClip {
+      // Тот же scissor, что у родителя (решение M2 финальной волны плана 11): форма (если есть) режет сама SDF'ом —
+      // новый индекс clip'а не заводим, иначе повторяющиеся по значению scissor'ы всё равно рвут батч по индексу.
+      clipStack.append(clipStack[clipStack.count - 1])
+    } else {
+      clips.append(r)
+      clipStack.append(Int32(clips.count - 1))
+    }
     if var s = shape {
       s.parent = currentShape
       bands.append(s.parent == 0 ? (b ?? (.zero, .zero)) : (.zero, .zero))   // у вложенной формы «креста» нет

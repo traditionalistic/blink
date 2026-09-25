@@ -189,3 +189,39 @@ private struct RotatedScroll: View {
   #expect(p[26, 72].r < 10 && p[74, 72].r < 10)   // bbox-углы вне ромба viewport'а — фон, не overscan-строка
   #expect(p[50, 50].r > 245)                      // центр — внутри viewport'а, строки списка белые
 }
+
+// MARK: - M2 (финальная волна плана 11): осевая форма не должна рвать батч квадов.
+
+/// N строк: «аватар» (Text в осевой скруглённой capsule-форме) + «подпись» (Text вне неё), как в ListRowView.
+/// До фикса каждый pushClip аватара заводил новый scissor — квады рвались на ~2 батча на строку (аватар/подпись).
+private struct QuadRow: View {
+  let i: Int
+  var body: some View {
+    HStack(spacing: 4) {
+      Text("A").frame(width: 20, height: 20).clipShape(.capsule)
+      Text("Row \(i)")
+    }
+  }
+}
+private struct QuadRows: View {
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(0..<8) { QuadRow(i: $0) }
+    }
+  }
+}
+
+@Test @UIActor func axisAlignedShapedClipKeepsQuadBatchesMerged() throws {
+  let ctx = try MetalContext.make()
+  let atlas = GlyphAtlas(device: ctx.device, textures: TextureTable(device: ctx.device))
+  let s = Scene(viewport: SIMD2(200, 300))
+  s.setContent(QuadRows())
+  s.commit()
+  var list = DisplayList()
+  DisplayListBuilder.build(s.source.snapshot, glyphs: atlas, into: &list)
+  var frame = FrameBatches()
+  BatchBuilder.build(list, into: &frame)
+  let quadBatches = frame.transparent.filter { $0.kind == .quad }
+  #expect(!list.quads.isEmpty)
+  #expect(quadBatches.count <= 2, "аватар/подпись квады по строкам должны сливаться в один прогон батча")
+}
