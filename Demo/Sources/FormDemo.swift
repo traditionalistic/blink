@@ -64,19 +64,21 @@ struct TextFieldIsland: UIViewRepresentable {
 }
 
 /// Шапка под оверлеем, под ней ScrollView: заголовок (trait header), поле имени, приветствие, дюжина строк «название +
-/// переключатель», счётчик включённых. Острова едут вместе с контентом скролла — лежат в его UIScrollView.
+/// переключатель», счётчик включённых и поле «Комментарий» внизу (клавиатура). Острова едут вместе с контентом
+/// скролла — лежат в его UIScrollView. Заголовок — стиль .title: растёт с Dynamic Type; в RTL переключатели слева.
 struct FormScreen: View {
   static let titles = ["Уведомления", "Звук", "Тёмная тема", "Геолокация", "Автообновление", "Сотовые данные",
                        "Bluetooth", "Синхронизация", "Резервная копия", "Аналитика", "Подсказки", "Жесты"]
   @State private var enabled: Set<Int> = [0]
   @State private var name = ""
+  @State private var comment = ""
 
   var body: some View {
     VStack(spacing: 0) {
       Rectangle(fill: RGBA(r: 0.12, g: 0.12, b: 0.16)).frame(height: 170)
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          Text("Настройки").font(Font(size: 28, weight: 700)).accessibilityAddTraits(.header)
+          Text("Настройки").font(.system(.title, weight: 700)).accessibilityAddTraits(.header)
           TextFieldIsland(text: name, placeholder: "Имя", id: "name-field") { name = $0 }.frame(height: 44)
           Text(name.isEmpty ? "Имя не задано" : "Привет, \(name)!")
           ForEach(0..<FormScreen.titles.count) { i in
@@ -90,6 +92,8 @@ struct FormScreen: View {
             .frame(height: 52)
           }
           Text("Включено: \(enabled.count)")
+          // Поле в самом низу формы (решение 6 плана 10): клавиатура его не закрывает — скролл выезжает, корень укорачивается.
+          TextFieldIsland(text: comment, placeholder: "Комментарий", id: "comment-field") { comment = $0 }.frame(height: 44)
         }
         .padding(16)
       }

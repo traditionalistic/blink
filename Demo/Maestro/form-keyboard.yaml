@@ -1,0 +1,18 @@
+# Сцена form (подпроект 10, решение 6): поле «Комментарий» в самом низу формы — после фокуса оно над клавиатурой.
+# Запуск: MAESTRO form form-keyboard.yaml. Нужна программная клавиатура симулятора: если подключена аппаратная
+# (I/O → Keyboard → Connect Hardware Keyboard), клавиатура не выезжает и проверять нечего.
+# assertVisible не доказывает, что поле не закрыто (элемент под клавиатурой тоже «visible») — смотреть скриншот.
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Настройки"
+    timeout: 10000
+- scrollUntilVisible:
+    element:
+      id: "comment-field"
+- tapOn:
+    id: "comment-field"
+- inputText: "Проверка"
+- assertVisible:
+    id: "comment-field"
+- takeScreenshot: form-keyboard

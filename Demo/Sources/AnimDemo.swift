@@ -14,8 +14,8 @@ struct AnimTile: View, Equatable {
 }
 
 /// Шапка меняет высоту и радиус, 192 плитки — всё по фазе (кривая easings.net из AnimDemo); тап переключает плитку пружиной;
-/// карточку тянут пальцем — она наклоняется за ним и чуть увеличивается, отпущенная возвращается пружиной. Цель жеста
-/// внутри трансформов: хит следует за наклоном.
+/// карточку тянут пальцем по прогнозу касания (predictedTouches) — она не отстаёт на кадр, наклоняется за ним и чуть
+/// увеличивается, отпущенная возвращается пружиной. Цель жеста внутри трансформов: хит следует за наклоном.
 struct AnimScreen: View {
   var phase: Bool
   @State private var flipped: Set<Int> = []
@@ -43,7 +43,7 @@ struct AnimScreen: View {
         .frame(width: 160, height: 90)
         .onDrag(changed: { value in
                   if !dragging { withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { dragging = true } }
-                  drag = value.translation
+                  drag = value.predictedTranslation
                 },
                 ended: { _ in
                   withAnimation(.spring(response: 0.45, dampingFraction: 0.5)) { drag = .zero; dragging = false }

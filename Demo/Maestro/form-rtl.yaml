@@ -1,0 +1,12 @@
+# Сцена form в RTL (подпроект 10, решение 2): переключатель строки — слева от подписи.
+# Запуск: MAESTRO form form-rtl.yaml -AppleTextDirection YES -NSForceRightToLeftWritingDirection YES
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Настройки"
+    timeout: 10000
+- assertVisible:
+    id: "switch-0"
+    leftOf:
+      text: "Уведомления"
+- takeScreenshot: form-rtl

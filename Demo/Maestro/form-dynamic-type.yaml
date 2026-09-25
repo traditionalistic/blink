@@ -1,0 +1,10 @@
+# Сцена form с крупным текстом (подпроект 10, решение 4). До запуска: xcrun simctl ui $SIM content_size
+# accessibility-extra-extra-large; после — xcrun simctl ui $SIM content_size large (иначе размер остаётся у симулятора
+# для остальных флоу и тестов). Запуск: MAESTRO form form-dynamic-type.yaml
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Настройки"
+    timeout: 10000
+- assertVisible: "Уведомления"
+- takeScreenshot: form-dynamic-type
