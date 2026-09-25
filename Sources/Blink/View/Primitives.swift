@@ -76,7 +76,7 @@ public struct Spacer: PrimitiveView, Equatable {
   }
 }
 
-/// Текстовый лист (нода .text). Шрифт и цвет — из окружения (.font/.foregroundColor), лимит строк — свой.
+/// Текстовый лист (нода .text). Шрифт (разрешённый по Dynamic Type) и цвет — из окружения (.font/.foregroundColor), лимит строк — свой.
 /// Equatable: при пересборке родителя равные Text не трогают ноду (setText сравнивает props).
 public struct Text: PrimitiveView, Equatable {
   public var string: String
@@ -86,7 +86,7 @@ public struct Text: PrimitiveView, Equatable {
   public nonisolated func lineLimit(_ n: Int) -> Text { var t = self; t.maxLines = Int32(n); return t }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let env = r.store.environments[Int(r.env)]
-    r.text(Self.self, TextProps(view.string, font: env.font, maxLines: view.maxLines,
+    r.text(Self.self, TextProps(view.string, font: env.font.resolved(for: env.dynamicTypeSize), maxLines: view.maxLines,
                                 rightToLeft: env.layoutDirection == .rightToLeft), color: env.foregroundColor)
   }
 }

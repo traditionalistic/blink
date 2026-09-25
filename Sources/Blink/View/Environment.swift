@@ -11,7 +11,7 @@ public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
 /// Окружение (спек §8). Слот 0 в ElementStore.environments — окружение корня: значения по умолчанию, поверх которых
 /// host пишет направление, Dynamic Type и Reduce Motion (Scene.updateEnvironment, решение 1 плана 10).
 public struct EnvironmentValues: Equatable, Sendable {
-  public var font = Font()
+  public var font = Font.body
   public var foregroundColor = RGBA.white
   /// Направление раскладки (решение 2 плана 10): в .rightToLeft стеки, выравнивания и отступы зеркальны, текст — справа.
   public var layoutDirection = LayoutDirection.leftToRight

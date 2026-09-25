@@ -2,13 +2,62 @@ import CoreText
 import Foundation
 import Synchronization
 
-/// Шрифт v1: размер и вес 100…900 (как CSS). Hashable — ключ кэшей шейпинга и FontTable.
+/// Шрифт v1: размер и вес 100…900 (как CSS). Hashable — ключ кэшей шейпинга и FontTable. textStyle ≠ nil — размер
+/// следует Dynamic Type (решение 4 плана 10): `size` — при `.large`, настоящий даёт `resolved(for:)`; в TextProps и
+/// FontTable идут только разрешённые (textStyle nil).
 public struct Font: Hashable, Sendable {
+  /// Текстовые стили iOS (HIG Typography).
+  public enum TextStyle: UInt8, CaseIterable, Sendable {
+    case largeTitle, title, title2, title3, headline, body, callout, subheadline, footnote, caption, caption2
+  }
   public var size: Float
   public var weight: Float
-  public init(size: Float = 17, weight: Float = 400) { self.size = size; self.weight = weight }
-  public static let body = Font()
+  public var textStyle: TextStyle?
+  /// Фиксированный размер (как `.system(size:)` у SwiftUI) или, с relativeTo, свой размер, масштабируемый как стиль.
+  public init(size: Float = 17, weight: Float = 400, relativeTo style: TextStyle? = nil) {
+    self.size = size; self.weight = weight; self.textStyle = style
+  }
   public static func system(size: Float, weight: Float = 400) -> Font { Font(size: size, weight: weight) }
+  /// Системный шрифт стиля: размер стиля при `.large`, вес стиля (headline — 600) или свой; масштабируется Dynamic Type.
+  public static func system(_ style: TextStyle, weight: Float? = nil) -> Font {
+    Font(size: sizes[Int(style.rawValue) * 12 + Int(DynamicTypeSize.large.rawValue)],
+         weight: weight ?? (style == .headline ? 600 : 400), relativeTo: style)
+  }
+  public static let largeTitle = system(.largeTitle)
+  public static let title = system(.title)
+  public static let title2 = system(.title2)
+  public static let title3 = system(.title3)
+  public static let headline = system(.headline)
+  public static let body = system(.body)
+  public static let callout = system(.callout)
+  public static let subheadline = system(.subheadline)
+  public static let footnote = system(.footnote)
+  public static let caption = system(.caption)
+  public static let caption2 = system(.caption2)
+
+  /// Шрифт под настройку размера: стиль масштабирует size отношением «размер стиля при d / при .large» (body при
+  /// .accessibility5 — 53 / 17); без стиля — как есть. Результат фиксированный (textStyle nil).
+  public func resolved(for d: DynamicTypeSize) -> Font {
+    guard let style = textStyle else { return self }
+    let row = Int(style.rawValue) * 12
+    return Font(size: size * Font.sizes[row + Int(d.rawValue)] / Font.sizes[row + Int(DynamicTypeSize.large.rawValue)],
+                weight: weight)
+  }
+
+  /// Размеры стилей (HIG, iOS): по 12 на стиль в порядке TextStyle, внутри — xSmall … accessibility5.
+  static let sizes: [Float] = [
+    31, 32, 33, 34, 36, 38, 40, 44, 48, 52, 56, 60,   // largeTitle
+    25, 26, 27, 28, 30, 32, 34, 38, 43, 48, 53, 58,   // title
+    19, 20, 21, 22, 24, 26, 28, 34, 39, 44, 50, 56,   // title2
+    17, 18, 19, 20, 22, 24, 26, 31, 37, 43, 49, 55,   // title3
+    14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53,   // headline
+    14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53,   // body
+    13, 14, 15, 16, 18, 20, 22, 26, 32, 38, 44, 51,   // callout
+    12, 13, 14, 15, 17, 19, 21, 25, 30, 36, 42, 49,   // subheadline
+    12, 12, 12, 13, 15, 17, 19, 23, 27, 33, 38, 44,   // footnote
+    11, 11, 11, 12, 14, 16, 18, 22, 26, 32, 37, 43,   // caption
+    11, 11, 11, 11, 13, 15, 17, 20, 24, 29, 34, 40,   // caption2
+  ]
 }
 
 /// Процесс-глобальная таблица шрифтов: слот UInt16 ↔ CTFont. UIActor регистрирует при шейпинге (и шрифты

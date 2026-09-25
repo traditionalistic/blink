@@ -22,7 +22,8 @@ private struct Screen: View {
 
 @Test @UIActor func defaultsAreSane() {
   let e = EnvironmentValues()
-  #expect(e.font == Font(size: 17, weight: 400) && e.foregroundColor == .white && e.layoutDirection == .leftToRight)
+  #expect(e.font == .body && e.font.textStyle == .body && e.font.size == 17 && e.foregroundColor == .white)
+  #expect(e.layoutDirection == .leftToRight && e.dynamicTypeSize == .large && !e.accessibilityReduceMotion)
 }
 
 @Test @UIActor func modifierScopesValuesToSubtreeAndRebuildReusesSlot() {
