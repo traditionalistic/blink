@@ -314,7 +314,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
           // RTL (решение 2 плана 10): контент отражён — начало у правого края, туда и встаёт свежий скролл.
           v.contentOffset = CGPoint(x: max(0, cs.width - f.width), y: 0)
         }
+      } else if info.rightToLeft != v.rightToLeft && info.axis == .horizontal {
+        // Направление живого скролла сменилось: контент отразился — смещение тоже, видна та же его часть.
+        v.contentOffset.x = max(0, cs.width - f.width - v.contentOffset.x)
       }
+      v.rightToLeft = info.rightToLeft
       alive.insert(info.id)
     }
     for (id, v) in scrollViews where !alive.contains(id) {
@@ -466,8 +470,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 /// Смещение уходит в ScrollOffsets через делегата (BlinkHostView).
 public final class BlinkScrollView: UIScrollView {
   public let id: UInt32
-  /// Ось скролла из последнего snapshot'а (syncScrollViews).
+  /// Ось и направление скролла из последнего snapshot'а (syncScrollViews).
   var axis = Axis.vertical
+  var rightToLeft = false
 
   init(id: UInt32) {
     self.id = id

@@ -35,4 +35,23 @@ private struct RightToLeftStrip: View {
   let sv = try #require(view.scrollViews.values.first)
   #expect(sv.contentSize.width == 300 && sv.contentOffset.x == 200)
 }
+
+private struct Strip: View {
+  var body: some View { ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 300) } }
+}
+
+/// Направление живого горизонтального скролла сменилось: смещение отражается — видна та же часть контента.
+@MainActor
+@Test func liveHorizontalScrollMirrorsItsOffsetWhenDirectionFlips() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Strip()) }
+  defer { withExtendedLifetime(scene) {}; loop.stop() }   // host держит сцену слабо
+  let sv = try #require(view.scrollViews.values.first)
+  sv.contentOffset = CGPoint(x: 30, y: 0)
+  view.traitOverrides.layoutDirection = .rightToLeft
+  view.updateTraitsIfNeeded()
+  #expect(await eventuallyOnMain { sv.contentOffset.x == 170 })       // 300 − 100 − 30
+  view.traitOverrides.layoutDirection = .leftToRight
+  view.updateTraitsIfNeeded()
+  #expect(await eventuallyOnMain { sv.contentOffset.x == 30 })
+}
 #endif
