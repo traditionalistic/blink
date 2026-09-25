@@ -33,6 +33,7 @@ extension RenderTree {
     }
     assert(size.x.isFinite && size.y.isFinite, "layout дал не-конечный размер у ноды \(i)")   // NaN/inf ломают clip и culling
     frames[n].size = size
+    if nodes[n].flags.contains(.rightToLeft) { mirrorChildren(n, size) }
     layoutCache[n] = c
     nodes[n].flags.subtract(.dirty)
     nodes[n].flags.insert(.laidOut)
@@ -46,6 +47,20 @@ extension RenderTree {
     var c = c
     while c != RenderTree.none && nodes[Int(c)].flags.contains(.ghost) { c = nodes[Int(c)].nextSibling }
     return c
+  }
+
+  /// RTL (решение 2 плана 10): дети уже расставлены слева направо — отразить их по ширине ноды (у скролла — по ширине
+  /// контента, если он шире: первый ребёнок горизонтального — у правого края контента). Порядок стека, выравнивания,
+  /// leading/trailing отступов и верхний левый угол обёрток зеркалятся этим одним шагом.
+  private mutating func mirrorChildren(_ n: Int, _ size: SIMD2<Float>) {
+    var w = size.x
+    if nodes[n].kind == .scroll { w = max(w, scrolls[Int(nodes[n].payload)].contentSize.x) }
+    var c = live(nodes[n].firstChild)
+    while c != RenderTree.none {
+      let k = Int(c)
+      frames[k].origin.x = w - frames[k].origin.x - frames[k].size.x
+      c = live(nodes[k].nextSibling)
+    }
   }
 
   /// Intrinsic size текста под maxWidth = c.max.x, зажатый в constraints. Быстрый путь: у ноды уже есть shaped,

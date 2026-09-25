@@ -47,6 +47,8 @@ public struct FrameSnapshot: Sendable {
     public var anchor: SIMD2<Double>
     /// Смещение, под которое UIActor делал culling (render thread без свежего смещения берёт его).
     public var offset: SIMD2<Double>
+    /// Скролл в RTL (решение 2 плана 10): свежий горизонтальный UIScrollView встаёт в конец контента.
+    public var rightToLeft = false
 
     /// Сдвиг op-пространства при смещении o: экран = op − delta. Разность в Double — и o, и anchor бывают ~10^6.
     public func delta(_ o: SIMD2<Double>) -> SIMD2<Float> { SIMD2<Float>(o - anchor) }
@@ -55,7 +57,7 @@ public struct FrameSnapshot: Sendable {
     /// кадре прокрутки, и main не должен дёргаться от них.
     public func sameGeometry(_ o: ScrollInfo) -> Bool {
       id == o.id && axis == o.axis && parent == o.parent && origin == o.origin && frame.size == o.frame.size
-        && contentSize == o.contentSize
+        && contentSize == o.contentSize && rightToLeft == o.rightToLeft
     }
 
     public static func sameGeometry(_ a: ContiguousArray<ScrollInfo>, _ b: ContiguousArray<ScrollInfo>) -> Bool {
@@ -392,7 +394,8 @@ public enum SnapshotBuilder {
     let origin = containerOrigin(frame, parent < 0 ? nil : out.scrolls[Int(parent)])
     let index = Int32(out.scrolls.count)
     out.scrolls.append(FrameSnapshot.ScrollInfo(id: sp.id, axis: sp.axis, parent: parent, frame: frame, origin: origin,
-                                                contentSize: sp.contentSize, anchor: anchor, offset: sp.offset))
+                                                contentSize: sp.contentSize, anchor: anchor, offset: sp.offset,
+                                                rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft)))
     if access == -1 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,
                                                                 origin: origin, size: frame.size, index: index,

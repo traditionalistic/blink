@@ -126,6 +126,7 @@ import Synchronization
     body(&e)
     guard e != elements.environments[0] else { return }
     elements.environments[0] = e
+    tree.setRightToLeft(root, e.layoutDirection == .rightToLeft)   // корень создан не match'ем
     pendingStreak = 0
     if let reroot { measure(.build) { withReconciler(time: animationStartTime(), animation: nil, reroot) } }
     schedule()

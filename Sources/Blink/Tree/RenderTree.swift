@@ -32,6 +32,8 @@
   /// бывает, так что layout туда не ходит). Апгрейд — раскладывать призрака по его последним constraints, если уходу
   /// понадобится анимировать размер.
   public static let ghost              = NodeFlags(rawValue: 16)
+  /// Зеркальная раскладка детей (решение 2 плана 10): layout ставит их слева направо и отражает по ширине ноды.
+  public static let rightToLeft        = NodeFlags(rawValue: 32)
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 
@@ -223,6 +225,13 @@ public struct RenderTree: Sendable {
     guard nodes[Int(i)].payload != p else { return }
     nodes[Int(i)].payload = p
     paintGeneration &+= 1
+  }
+
+  /// Направление раскладки детей ноды (решение 2 плана 10). Сменилось — перераскладка.
+  public mutating func setRightToLeft(_ i: Int32, _ on: Bool) {
+    guard nodes[Int(i)].flags.contains(.rightToLeft) != on else { return }
+    if on { nodes[Int(i)].flags.insert(.rightToLeft) } else { nodes[Int(i)].flags.remove(.rightToLeft) }
+    markNeedsLayout(i)
   }
 
   /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.

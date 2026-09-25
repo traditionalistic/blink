@@ -20,4 +20,19 @@ import UIKit
   view.updateTraitsIfNeeded()
   #expect(await eventually { scene.environment.dynamicTypeSize == .accessibility5 && scene.environment.layoutDirection == .rightToLeft })
 }
+
+private struct RightToLeftStrip: View {
+  var body: some View {
+    ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 300) }
+      .environment(\.layoutDirection, .rightToLeft)
+  }
+}
+
+@MainActor
+@Test func freshRightToLeftHorizontalScrollStartsAtItsEnd() async throws {
+  let (view, _, loop) = try await host { $0.setContent(RightToLeftStrip()) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(sv.contentSize.width == 300 && sv.contentOffset.x == 200)
+}
 #endif

@@ -74,11 +74,13 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
       if store.elements[Int(e)].typeID == id {
         prevElement = e
         store.elements[Int(e)].env = env
+        syncDirection(store.elements[Int(e)].node)
         return (e, false)
       }
       removeElement(e)
     }
     let n = kind.map { tree.makeNode($0) } ?? RenderTree.none
+    syncDirection(n)
     let e = store.make(typeID: id, node: n, box: box(), env: env)
     // Слот мог достаться от удалённого элемента вместе с его транзакцией — в том числе от потомка, которого
     // ElementStore.free освободил пачкой, минуя removeElement. Новому элементу чужая анимация не положена.
@@ -86,6 +88,14 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     store.insertChild(e, into: parentElement, after: prevElement)
     prevElement = e
     return (e, true)
+  }
+
+  /// Направление окружения → флаг ноды (решение 2 плана 10); совпадает — ноду не трогаем. Флаг есть у всех нод, и у
+  /// обёрток: их верхний левый угол в RTL — верхний правый.
+  @inline(__always) mutating func syncDirection(_ n: Int32) {
+    guard n != RenderTree.none else { return }
+    let rtl = store.environments[Int(env)].layoutDirection == .rightToLeft
+    if tree.nodes[Int(n)].flags.contains(.rightToLeft) != rtl { tree.setRightToLeft(n, rtl) }
   }
 
   /// Ставит ноду n под parentNode сразу после prevNode; переносит, только если она не там. Призраки уходящих нод

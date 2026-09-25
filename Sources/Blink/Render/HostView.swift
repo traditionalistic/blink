@@ -227,7 +227,14 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       // Палец, дошедший при прокрутке до клавиатуры, дальше тянет её вниз и закрывает (вверх — отмена), как в Сообщениях.
       // Только вертикальный: горизонтальная карусель под полем ввода клавиатуру не трогает.
       v.keyboardDismissMode = info.axis == .vertical ? .interactive : .none
-      if fresh, let o = scene.scrollOffsets.offset(info.id) { v.contentOffset = CGPoint(x: o.x, y: o.y) }
+      if fresh {
+        if let o = scene.scrollOffsets.offset(info.id) {
+          v.contentOffset = CGPoint(x: o.x, y: o.y)
+        } else if info.rightToLeft && info.axis == .horizontal {
+          // RTL (решение 2 плана 10): контент отражён — начало у правого края, туда и встаёт свежий скролл.
+          v.contentOffset = CGPoint(x: max(0, cs.width - f.width), y: 0)
+        }
+      }
       alive.insert(info.id)
     }
     for (id, v) in scrollViews where !alive.contains(id) {

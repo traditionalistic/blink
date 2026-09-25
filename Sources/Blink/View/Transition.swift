@@ -62,6 +62,19 @@ public struct AnyTransition: Equatable, Sendable {
   }
 }
 
+extension AnyTransition {
+  /// Переход под окружение элемента (решения 2, 5 плана 10). RTL: края leading/trailing смысловые — сдвиг в долях
+  /// frame по x зеркалится (`.move(edge:)`, `.slide`); смещение в точках (`.offset`) остаётся экранным, как `.offset`
+  /// у view.
+  func resolved(in env: EnvironmentValues) -> AnyTransition {
+    guard env.layoutDirection == .rightToLeft else { return self }
+    var t = self
+    t.insertion.shift.x = -t.insertion.shift.x
+    t.removal.shift.x = -t.removal.shift.x
+    return t
+  }
+}
+
 /// Бокс элемента перехода: переход последнего прохода — его состояние ухода нужно, когда элемент удаляют.
 final class TransitionBox: ElementBox {
   var transition = AnyTransition.identity
@@ -78,9 +91,9 @@ public struct _TransitionModifier<Content: View>: PrimitiveView {
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, created) = r.match(Self.self, node: .zstack) { TransitionBox() }
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: TransitionBox.self)
-    box.transition = view.transition
+    box.transition = view.transition.resolved(in: r.store.environments[Int(r.env)])
     let n = r.store.elements[Int(e)].node
-    let insertion = view.transition.insertion
+    let insertion = box.transition.insertion
     // ponytail: «родитель разложен» — это родитель обёртки, поэтому .transition срабатывает, только если он внешний
     // модификатор вставляемой view: `.transition(.opacity).padding()` приходит сразу (как и уходит). Протягивать
     // переход через внешние модификаторы, как trait у SwiftUI, — если понадобится.
