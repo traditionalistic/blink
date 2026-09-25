@@ -115,12 +115,24 @@ private struct Swatch: View, Equatable {
   #expect(s.tree.paint[swatchRect(s)].fill == .white && s.tree.frames[swatchRect(s)].size == SIMD2(12, 20))
 }
 
+@UIActor private final class BodyLog { var calls = 0 }
+
+/// Equatable-лист, считающий вызовы body (явный return — без result builder'а).
+private struct Counted: View, Equatable {
+  let log: BodyLog
+  nonisolated static func == (a: Self, b: Self) -> Bool { true }
+  var body: some View { log.calls += 1; return Rectangle(fill: .white) }
+}
+
 @Test @UIActor func unchangedEnvironmentIsQuiet() {
+  let log = BodyLog()
   let s = Scene(viewport: SIMD2(100, 100))
-  s.setContent(VStack { Swatch() })
+  s.setContent(VStack { Counted(log: log) })
   s.commit()
-  s.updateEnvironment { $0.layoutDirection = .leftToRight }
-  #expect(s.commitTask == nil && s.commit() == false)
+  s.updateEnvironment { $0.layoutDirection = .leftToRight }            // то же значение — ничего
+  #expect(log.calls == 1 && s.commit() == false)
+  s.updateEnvironment { $0.dynamicTypeSize = .xLarge }                 // другое — пересборка без Equatable-пропуска
+  #expect(log.calls == 2)
 }
 
 @Test @UIActor func environmentBeforeContentAppliesToFirstBuild() {
