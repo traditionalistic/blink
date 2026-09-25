@@ -28,7 +28,7 @@
 
 1. **Окружение корня.** `EnvironmentValues` получает `dynamicTypeSize: DynamicTypeSize = .large` и `accessibilityReduceMotion = false` (`layoutDirection` уже есть). `Scene.environment` читает слот 0, `Scene.updateEnvironment { … }` меняет его: изменилось — корень реконсилируется заново последним значением `setContent` с `envChanged` (Equatable-пропуск запрещён во всём дереве: `@Environment` перепривязываются, листья переставляются), и планируется commit; не изменилось — ничего. Host: `syncEnvironment()` на `attach(scene:)`, на смену traits (`registerForTraitChanges` — `UITraitLayoutDirection`, `UITraitPreferredContentSizeCategory`) и на `UIAccessibility.reduceMotionStatusDidChangeNotification` — прыжком на UIActor.
 2. **RTL-раскладка.** `NodeFlags.rightToLeft` ставит `Reconciler.match` каждой ноде из направления её окружения (корню — `updateEnvironment`). Layout расставляет детей как в LTR и, если флаг есть, отражает их по ширине ноды: `x' = w − x − width` (у скролла `w` — ширина контента, если он шире). Так зеркалятся порядок стека, выравнивания, leading/trailing отступов и верхний левый угол обёрток. `ScrollInfo.rightToLeft`: свежий горизонтальный UIScrollView зеркала в RTL встаёт в конец контента (первый ребёнок — у правого края). Переходы: края `.move(edge:)`/`.slide` смысловые — сдвиг в долях frame по x зеркалится; `.offset(x:)`, трансформы, якоря `UnitPoint`, координаты жестов остаются экранными (ponytail).
-3. **RTL-текст.** `TextProps.rightToLeft`: абзац с базовым направлением RTL (`kCTParagraphStyleSpecifierBaseWritingDirection`), каждая строка прижата к правому краю текста (сдвиг на `ширина текста − типографская ширина строки`, пробелы конца строки в RTL-абзаце слева). `Text` берёт флаг из окружения.
+3. **RTL-текст.** `TextProps.rightToLeft`: абзац с базовым направлением RTL (`kCTParagraphStyleSpecifierBaseWritingDirection`), каждая строка прижата к правому краю текста (сдвиг на `ширина текста − видимая ширина строки`: видимая часть строки у CoreText — [0, w], пробелы конца строки в RTL-абзаце — левее нуля). `Text` берёт флаг из окружения.
 4. **Dynamic Type.** `Font.TextStyle` (largeTitle, title, title2, title3, headline, body, callout, subheadline, footnote, caption, caption2) и таблица размеров HIG iOS по 12 значениям `DynamicTypeSize`. `Font.system(_ style:weight:)` и пресеты `.body`, `.headline` … масштабируются; `Font.system(size:)`/`Font(size:weight:)` — фиксированные (как у SwiftUI); `Font(size:weight:relativeTo:)` — свой размер, масштабируемый как стиль (`size × стиль(d) / стиль(.large)`). Шрифт окружения по умолчанию — `.body`. `Text` разрешает шрифт при реконсиляции (`resolved(for:)`) — в `TextProps` и кэши уходит фиксированный.
 5. **Reduce Motion.** Переходы под `accessibilityReduceMotion` растворяются: состояние перехода оставляет только opacity, а переход без неё становится `.opacity` (HIG: движение → растворение). FLIP выключен (`place`/`freeNodes` не записывают родителей) — соседи встают на места сразу. Явные анимации свойств (`withAnimation`) не трогаются — как у SwiftUI; код приложения читает `@Environment(\.accessibilityReduceMotion)`.
 6. **Клавиатура.** `Scene.setKeyboardInset(_:duration:)`: корень раскладывается в `viewport − (0, inset)` — прижатые к низу view поднимаются, ScrollView укорачиваются (как safe area клавиатуры у SwiftUI); вставка едет к новому значению за `duration` кривой клавиатуры (Безье (0.38, 0.7, 0.125, 1), ponytail), пока едет — сцена просит кадры. Host слушает `keyboardWillChangeFrame`/`keyboardWillHide`, считает перекрытие своих bounds и открывает поле: остров с фокусом ввода внутри UIScrollView зеркала выезжает `setContentOffset(animated:)` так, чтобы его низ с отступом 16 pt оказался над клавиатурой (и при смене поля, пока клавиатура открыта, — `textDidBeginEditing`).
@@ -716,10 +716,9 @@ public struct TextProps: Hashable, Sendable {
 в цикле строку ширины заменить на:
 
 ```swift
-      let tw = CTLineGetTypographicBounds(line, &asc, &desc, &lead)
-      let w = tw - CTLineGetTrailingWhitespaceWidth(line)
+      let w = CTLineGetTypographicBounds(line, &asc, &desc, &lead) - CTLineGetTrailingWhitespaceWidth(line)
       y += Float(asc)
-      if p.rightToLeft { lines.append((glyphs.count, Float(tw))) }
+      if p.rightToLeft { lines.append((glyphs.count, Float(w))) }
 ```
 
 (прежние `let w = …` и `y += Float(asc)` удаляются; переменная счётчика строк `lines: Int32` переименовывается в `lineCount` во всём `shape`), и конец:
@@ -730,8 +729,8 @@ public struct TextProps: Hashable, Sendable {
     return ShapedText(size: size, wrapWidth: maxWidth, lineCount: lineCount, glyphs: glyphs)
   }
 
-  /// RTL (решение 3 плана 10): строка сдвигается так, чтобы её правый край встал на правый край текста. Пробелы конца
-  /// строки в RTL-абзаце стоят слева, поэтому сдвиг — от типографской ширины с ними.
+  /// RTL (решение 3 плана 10): строка сдвигается так, чтобы правый край её видимой части встал на правый край текста.
+  /// Видимая часть строки у CoreText — [0, w]; пробелы конца строки в RTL-абзаце — левее нуля (у них нет чернил).
   private static func alignRight(_ glyphs: inout ContiguousArray<Glyph>, lines: [(glyph: Int, width: Float)], width: Float) {
     var k = 0
     while k < lines.count {
