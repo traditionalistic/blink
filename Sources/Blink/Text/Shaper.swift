@@ -1,12 +1,12 @@
 import CoreText
 import Foundation
 
-/// Текст ноды: строка, шрифт, лимит строк (0 — без лимита), направление абзаца. Цвет — paint.fill ноды (решение 6).
+/// Текст ноды: строка, шрифт, лимит строк (0 — без лимита), RTL-раскладка. Цвет — paint.fill ноды (решение 6).
 public struct TextProps: Hashable, Sendable {
   public var string: String
   public var font: Font
   public var maxLines: Int32
-  /// Абзац справа налево (решение 3 плана 10): базовое направление RTL, строки прижаты к правому краю текста.
+  /// Прижать строки вправо (RTL-раскладка); направление абзаца — из самого текста, как natural у UIKit.
   public var rightToLeft: Bool
   public init(_ string: String, font: Font = Font(), maxLines: Int32 = 0, rightToLeft: Bool = false) {
     self.string = string; self.font = font; self.maxLines = maxLines; self.rightToLeft = rightToLeft
@@ -53,11 +53,11 @@ public enum TextShaper {
   /// (fallback-шрифты регистрируются в FontTable). Ширина — максимум типографских ширин строк без trailing
   /// whitespace, высота — сумма ascent + descent + leading по строкам; обе округлены вверх до points.
   /// maxLines > 0: последняя разрешённая строка усекается с «…» (CTLineCreateTruncatedLine).
-  /// RTL (решение 3 плана 10): базовое направление абзаца RTL, строки прижаты вправо; center/trailing — отложено.
+  /// RTL-раскладка (решение 3 плана 10): строки прижаты вправо; направление абзаца — natural (из текста, Unicode P2/P3),
+  /// как у UIKit. center/trailing — отложено.
   public static func shape(_ p: TextProps, maxWidth: Float) -> ShapedText {
     let font = FontTable.shared.ctFont(for: p.font)
-    var attrs: [NSAttributedString.Key: Any] = [kCTFontAttributeName as NSAttributedString.Key: font]
-    if p.rightToLeft { attrs[kCTParagraphStyleAttributeName as NSAttributedString.Key] = rightToLeftParagraph() }
+    let attrs: [NSAttributedString.Key: Any] = [kCTFontAttributeName as NSAttributedString.Key: font]
     let length = p.string.utf16.count
     if length == 0 {
       let h = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
@@ -97,8 +97,9 @@ public enum TextShaper {
     return ShapedText(size: size, wrapWidth: maxWidth, lineCount: lineCount, glyphs: glyphs)
   }
 
-  /// RTL (решение 3 плана 10): видимая часть строки у CoreText — [0, w], пробелы конца строки в RTL-абзаце —
-  /// левее нуля (у них нет чернил); сдвиг на width − w ставит правый край видимого текста на правый край блока.
+  /// RTL (решение 3 плана 10): видимая часть строки у CoreText — [0, w] в абзаце любого направления; пробелы конца
+  /// строки (без чернил) — правее w в LTR-абзаце и левее нуля в RTL. Сдвиг на width − w ставит правый край видимого
+  /// текста на правый край блока.
   private static func alignRight(_ glyphs: inout ContiguousArray<Glyph>, lines: [(glyph: Int, width: Float)], width: Float) {
     var k = 0
     while k < lines.count {
@@ -107,17 +108,6 @@ public enum TextShaper {
       var i = lines[k].glyph
       while i < end { glyphs[i].position.x += dx; i += 1 }
       k += 1
-    }
-  }
-
-  /// Абзац с базовым направлением справа налево. Создаётся на каждый шейпинг RTL-текста: это промах кэша, редкий путь,
-  /// а статический CTParagraphStyle не Sendable.
-  private static func rightToLeftParagraph() -> CTParagraphStyle {
-    var dir = CTWritingDirection.rightToLeft
-    return withUnsafeBytes(of: &dir) { raw in
-      var setting = CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size,
-                                            value: raw.baseAddress!)
-      return CTParagraphStyleCreate(&setting, 1)
     }
   }
 

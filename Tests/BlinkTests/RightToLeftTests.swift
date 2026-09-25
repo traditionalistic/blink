@@ -108,3 +108,17 @@ private struct Mover: View {
   #expect(!r.tree.texts[Int(r.tree.nodes[Int(texts[0])].payload)].props.rightToLeft)
   #expect(r.tree.texts[Int(r.tree.nodes[Int(texts[1])].payload)].props.rightToLeft)
 }
+
+/// Строка настроек в RTL (финальное ревью I1): подпись с flexGrow шире своего текста — блок глифов у правого края рамки,
+/// а не у левого (рядом с контролом).
+@Test @UIActor func rightToLeftTextHugsTheRightEdgeOfAWiderFrame() {
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.updateEnvironment { $0.layoutDirection = .rightToLeft }
+  s.setContent(HStack(spacing: 0) { Text("Звук").flexGrow(1); Rectangle(fill: .white).frame(width: 50) }.frame(width: 300))
+  s.commit()
+  let snap = s.source.snapshot
+  let op = snap.ops.first { $0.kind == .text }!
+  let shaped = snap.texts[Int(op.paint)].shaped
+  #expect(shaped.size.x < 100)                                     // рамка текста — 250 (300 − 50), текст уже
+  #expect(abs(op.frame.origin.x + shaped.size.x - 300) <= 1)       // правый край текста — правый край рамки
+}

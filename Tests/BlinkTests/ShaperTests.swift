@@ -72,9 +72,10 @@ import CoreText
   let ltr = TextShaper.shape(TextProps(text, font: Font(size: 17)), maxWidth: free.size.x / 2)
   #expect(rtl.lineCount >= 2 && rtl.glyphs.count == ltr.glyphs.count)
   // Правый край видимой части каждой строки — точно у правого края блока: x самого правого глифа строки плюс
-  // его advance равны size.x (с точностью до округления size.x вверх).
+  // его advance равны size.x (с точностью до округления size.x вверх). Пробел конца строки не в счёт: абзац латиницы —
+  // LTR (natural), и CoreText ставит его правее видимой части; чернил у него нет.
   for b in Set(rtl.glyphs.map(\.position.y)) {
-    let g = rtl.glyphs.filter { $0.position.y == b }.max { $0.position.x < $1.position.x }!
+    let g = rtl.glyphs.filter { $0.position.y == b && $0.id != glyph(" ", font: $0.font) }.max { $0.position.x < $1.position.x }!
     let advance = CTFontGetAdvancesForGlyphs(FontTable.shared.entry(g.font).font, .horizontal, [g.id], nil, 1)
     #expect(abs(Double(g.position.x) + advance - Double(rtl.size.x)) < 1)
   }
@@ -83,19 +84,21 @@ import CoreText
   #expect(lastLTR < ltr.size.x - 17)
 }
 
-/// Иврит CoreText детектит как RTL сам, даже без baseWritingDirection — им нельзя доказать, что применяется именно
-/// атрибут абзаца. Берём латиницу: при RTL-абзаце порядок глифов в строке обратный, "!" оказывается левее "H".
-@Test func rightToLeftAppliesBaseWritingDirection() {
-  let font = FontTable.shared.ctFont(for: Font(size: 17))
-  var chars = Array("H!".utf16)
-  var ids = [CGGlyph](repeating: 0, count: 2)
-  CTFontGetGlyphsForCharacters(font, &chars, &ids, 2)
-  let h = ids[0], bang = ids[1]
-  let rtl = TextShaper.shape(TextProps("Hello!", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
-  let ltr = TextShaper.shape(TextProps("Hello!", font: Font(size: 17), rightToLeft: false), maxWidth: .infinity)
-  #expect(rtl.glyphs.first { $0.id == bang }!.position.x < rtl.glyphs.first { $0.id == h }!.position.x)
-  #expect(ltr.glyphs.first { $0.id == bang }!.position.x > ltr.glyphs.first { $0.id == h }!.position.x)
-  // Иврит по-прежнему шейпится внутри своего блока, без крашей и пустот.
-  let heb = TextShaper.shape(TextProps("שלום עולם", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
-  #expect(heb.glyphs.count > 5 && heb.size.x > 30)
+/// id глифа символа c в шрифте slot FontTable.
+private func glyph(_ c: Character, font slot: UInt16) -> CGGlyph {
+  var u = Array(String(c).utf16), id = CGGlyph(0)
+  CTFontGetGlyphsForCharacters(FontTable.shared.entry(slot).font, &u, &id, 1)
+  return id
+}
+
+/// x глифа символа c: id сверяется в шрифте самого глифа — иврит (и "!" рядом с ним) может прийти fallback-шрифтом.
+private func x(of c: Character, in t: ShapedText) -> Float? { t.glyphs.first { $0.id == glyph(c, font: $0.font) }?.position.x }
+
+/// Направление абзаца — из самого текста (natural, как у UIKit): RTL-раскладка только прижимает строки вправо.
+/// Латиница остаётся LTR — "!" правее "H"; иврит — RTL: "!" в конце встаёт левее его букв.
+@Test func rightToLeftKeepsNaturalParagraphDirection() {
+  let latin = TextShaper.shape(TextProps("Hello!", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
+  #expect(x(of: "!", in: latin)! > x(of: "H", in: latin)!)
+  let heb = TextShaper.shape(TextProps("שלום!", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
+  #expect(x(of: "!", in: heb)! < x(of: "ם", in: heb)! && x(of: "ם", in: heb)! < x(of: "ש", in: heb)!)
 }

@@ -238,6 +238,11 @@ public enum SnapshotBuilder {
       // текущего скролла.
       if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
          p.fill.a > 0, box.intersects(clip) {
+        // RTL: блок глифов — у правого (ведущего) края рамки, когда она шире текста (flexGrow, .frame(width:)).
+        var frame = frame
+        if tree.texts[Int(tree.nodes[n].payload)].props.rightToLeft, frame.size.x > s.size.x {
+          frame.origin.x += frame.size.x - s.size.x
+        }
         out.ops.append(Op(kind: .text, node: i, paint: Int32(out.texts.count), opacity: a, frame: frame, transform: xform))
         out.texts.append(FrameSnapshot.TextRun(shaped: s, color: p.fill))
       }
