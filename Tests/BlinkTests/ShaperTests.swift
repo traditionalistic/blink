@@ -64,3 +64,25 @@ import CoreText
   #expect(abs((second - first) - s.size.y / 2) <= 1)            // ровно на одну строку
   #expect(s.glyphs[s.glyphs.count - 1].position.x < s.size.x)   // и начинается заново слева
 }
+
+@Test func rightToLeftParagraphAlignsLinesRight() {
+  let text = "one two three four five six"
+  let free = TextShaper.shape(TextProps(text, font: Font(size: 17)), maxWidth: .infinity)
+  let rtl = TextShaper.shape(TextProps(text, font: Font(size: 17), rightToLeft: true), maxWidth: free.size.x / 2)
+  let ltr = TextShaper.shape(TextProps(text, font: Font(size: 17)), maxWidth: free.size.x / 2)
+  #expect(rtl.lineCount >= 2 && rtl.glyphs.count == ltr.glyphs.count)
+  // Правый край каждой строки — у правого края текста: самый правый глиф строки начинается в пределах em от края.
+  for b in Set(rtl.glyphs.map(\.position.y)) {
+    let right = rtl.glyphs.filter { $0.position.y == b }.map(\.position.x).max()!
+    #expect(right > rtl.size.x - 17 && right <= rtl.size.x)
+  }
+  // В LTR у короткой последней строки запас справа есть — тест различает направления.
+  let lastLTR = ltr.glyphs.filter { $0.position.y == ltr.glyphs.last!.position.y }.map(\.position.x).max()!
+  #expect(lastLTR < ltr.size.x - 17)
+}
+
+@Test func hebrewShapesInsideItsBox() {
+  let s = TextShaper.shape(TextProps("שלום עולם", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
+  #expect(s.glyphs.count > 5 && s.size.x > 30)
+  #expect(s.glyphs.allSatisfy { $0.position.x >= -0.5 && $0.position.x <= s.size.x })
+}

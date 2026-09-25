@@ -99,3 +99,12 @@ private struct Mover: View {
   let zstack = s.tree.children(of: s.tree.children(of: s.root)[0])[0]
   #expect(s.tree.transforms[Int(s.tree.children(of: zstack)[0])].translation == SIMD2(1, 0))
 }
+
+@Test @UIActor func textTakesDirectionFromEnvironment() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(VStack { Text("a"); Text("שלום").environment(\.layoutDirection, .rightToLeft) }, under: root)
+  let texts = r.tree.children(of: r.tree.children(of: root)[0])
+  #expect(!r.tree.texts[Int(r.tree.nodes[Int(texts[0])].payload)].props.rightToLeft)
+  #expect(r.tree.texts[Int(r.tree.nodes[Int(texts[1])].payload)].props.rightToLeft)
+}

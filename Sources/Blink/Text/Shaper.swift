@@ -1,13 +1,15 @@
 import CoreText
 import Foundation
 
-/// Текст ноды: строка, шрифт, лимит строк (0 — без лимита). Цвет — paint.fill ноды (решение 6).
+/// Текст ноды: строка, шрифт, лимит строк (0 — без лимита), направление абзаца. Цвет — paint.fill ноды (решение 6).
 public struct TextProps: Hashable, Sendable {
   public var string: String
   public var font: Font
   public var maxLines: Int32
-  public init(_ string: String, font: Font = Font(), maxLines: Int32 = 0) {
-    self.string = string; self.font = font; self.maxLines = maxLines
+  /// Абзац справа налево (решение 3 плана 10): базовое направление RTL, строки прижаты к правому краю текста.
+  public var rightToLeft: Bool
+  public init(_ string: String, font: Font = Font(), maxLines: Int32 = 0, rightToLeft: Bool = false) {
+    self.string = string; self.font = font; self.maxLines = maxLines; self.rightToLeft = rightToLeft
   }
 }
 
@@ -51,10 +53,11 @@ public enum TextShaper {
   /// (fallback-шрифты регистрируются в FontTable). Ширина — максимум типографских ширин строк без trailing
   /// whitespace, высота — сумма ascent + descent + leading по строкам; обе округлены вверх до points.
   /// maxLines > 0: последняя разрешённая строка усекается с «…» (CTLineCreateTruncatedLine).
-  /// Выравнивание только leading (отложено).
+  /// RTL (решение 3 плана 10): базовое направление абзаца RTL, строки прижаты вправо; center/trailing — отложено.
   public static func shape(_ p: TextProps, maxWidth: Float) -> ShapedText {
     let font = FontTable.shared.ctFont(for: p.font)
-    let attrs = [kCTFontAttributeName as NSAttributedString.Key: font]
+    var attrs: [NSAttributedString.Key: Any] = [kCTFontAttributeName as NSAttributedString.Key: font]
+    if p.rightToLeft { attrs[kCTParagraphStyleAttributeName as NSAttributedString.Key] = rightToLeftParagraph() }
     let length = p.string.utf16.count
     if length == 0 {
       let h = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
@@ -64,12 +67,13 @@ public enum TextShaper {
     let ts = CTTypesetterCreateWithAttributedString(attr)
     let limit = Double(maxWidth.isFinite ? maxWidth : Float.greatestFiniteMagnitude)
     var glyphs = ContiguousArray<Glyph>()
-    var start = 0, lines: Int32 = 0
+    var start = 0, lineCount: Int32 = 0
     var y: Float = 0, width: Float = 0
+    var lines: [(glyph: Int, width: Float)] = []   // RTL: первый глиф строки и её ширина с пробелами конца
     repeat {
       var n = max(1, CTTypesetterSuggestLineBreak(ts, start, limit))
       var line: CTLine
-      if p.maxLines > 0, lines == p.maxLines - 1, start + n < length {
+      if p.maxLines > 0, lineCount == p.maxLines - 1, start + n < length {
         // Остаток не влезает в лимит строк: вся оставшаяся строка, усечённая с «…» под limit.
         line = CTTypesetterCreateLine(ts, CFRange(location: start, length: length - start))
         let token = CTLineCreateWithAttributedString(NSAttributedString(string: "\u{2026}", attributes: attrs))
@@ -79,15 +83,43 @@ public enum TextShaper {
         line = CTTypesetterCreateLine(ts, CFRange(location: start, length: n))
       }
       var asc: CGFloat = 0, desc: CGFloat = 0, lead: CGFloat = 0
-      let w = CTLineGetTypographicBounds(line, &asc, &desc, &lead) - CTLineGetTrailingWhitespaceWidth(line)
+      let tw = CTLineGetTypographicBounds(line, &asc, &desc, &lead)
+      let w = tw - CTLineGetTrailingWhitespaceWidth(line)
       y += Float(asc)
+      if p.rightToLeft { lines.append((glyphs.count, Float(tw))) }
       appendRuns(of: line, baseline: y, into: &glyphs)
       y += Float(desc + lead)
       width = max(width, Float(w))
-      lines += 1
+      lineCount += 1
       start += n
     } while start < length
-    return ShapedText(size: SIMD2(width.rounded(.up), y.rounded(.up)), wrapWidth: maxWidth, lineCount: lines, glyphs: glyphs)
+    let size = SIMD2(width.rounded(.up), y.rounded(.up))
+    if p.rightToLeft { alignRight(&glyphs, lines: lines, width: size.x) }
+    return ShapedText(size: size, wrapWidth: maxWidth, lineCount: lineCount, glyphs: glyphs)
+  }
+
+  /// RTL (решение 3 плана 10): строка сдвигается так, чтобы её правый край встал на правый край текста. Пробелы конца
+  /// строки в RTL-абзаце стоят слева, поэтому сдвиг — от типографской ширины с ними.
+  private static func alignRight(_ glyphs: inout ContiguousArray<Glyph>, lines: [(glyph: Int, width: Float)], width: Float) {
+    var k = 0
+    while k < lines.count {
+      let end = k + 1 < lines.count ? lines[k + 1].glyph : glyphs.count
+      let dx = width - lines[k].width
+      var i = lines[k].glyph
+      while i < end { glyphs[i].position.x += dx; i += 1 }
+      k += 1
+    }
+  }
+
+  /// Абзац с базовым направлением справа налево. Создаётся на каждый шейпинг RTL-текста: это промах кэша, редкий путь,
+  /// а статический CTParagraphStyle не Sendable.
+  private static func rightToLeftParagraph() -> CTParagraphStyle {
+    var dir = CTWritingDirection.rightToLeft
+    return withUnsafeBytes(of: &dir) { raw in
+      var setting = CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size,
+                                            value: raw.baseAddress!)
+      return CTParagraphStyleCreate(&setting, 1)
+    }
   }
 
   private static func appendRuns(of line: CTLine, baseline: Float, into glyphs: inout ContiguousArray<Glyph>) {
