@@ -166,3 +166,26 @@ private struct ScrolledMiddleBand: View {
   let white = list.rects.first { $0.color0 == SIMD4(1, 1, 1, 1) }!, blue = list.rects.first { $0.color0 == SIMD4(0, 0, 1, 1) }!
   #expect(white.shape == 1 && blue.shape == 0)
 }
+
+// MARK: - M1 (финальная волна плана 11): повёрнутый ScrollView/List — overscan вне viewport'а.
+
+/// E6: повёрнутый на 45° ScrollView 40×40 со сдвигом (30, 30) — viewport по факту ромб, но раньше резался только
+/// bbox-scissor'ом, и overscan-контент списка (ниже видимой области) был виден в bbox-углах, вне ромба. Контент —
+/// один прямоугольник (не строки List встык): так у центра нет шва между соседними AA-краями под поворотом.
+private struct RotatedScroll: View {
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      ScrollView {
+        Rectangle(fill: .white).frame(width: 40, height: 500)
+      }
+      .frame(width: 40, height: 40).rotationEffect(.degrees(45)).offset(x: 30, y: 30)
+    }
+  }
+}
+
+@Test @UIActor func rotatedScrollViewportIsCutByShapeNotJustBoundingBox() throws {
+  let s = snapshot(RotatedScroll())
+  let p = try PixelHarness.render(size: (100, 100)) { DisplayListBuilder.build(s, into: &$0) }
+  #expect(p[26, 72].r < 10 && p[74, 72].r < 10)   // bbox-углы вне ромба viewport'а — фон, не overscan-строка
+  #expect(p[50, 50].r > 245)                      // центр — внутри viewport'а, строки списка белые
+}

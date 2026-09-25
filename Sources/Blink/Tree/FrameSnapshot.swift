@@ -389,10 +389,17 @@ public enum SnapshotBuilder {
                                   opacity a: Float, clip: Rect, parent: Int32, xform: Int32, clipXform: Int32, access: Int32,
                                   muted: Bool, live: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
-    // ponytail: повёрнутый ScrollView/List режет scissor по ограничивающему прямоугольнику образа — в его углах видны
-    // строки overscan, и hit-test принимает там тапы (рисование и hit согласованы). Апгрейд-путь — стенсил-clip (v2).
+    // Повёрнутый/трансформированный ScrollView/List (решение M1 финальной волны плана 11): viewport режется не
+    // только scissor'ом по bbox образа, но и формой (ClipShapeInfo, радиусы 0, полный xform) — overscan-строки в
+    // углах bbox больше не видны. hit-test по-прежнему принимает тапы в bbox-углах (как у clipShape/.clipped(),
+    // см. E5) — рисование и hit намеренно разошлись, апгрейд не нужен.
     let viewport = clip.intersection(box)
     if viewport.isEmpty { return }
+    var shape: Int32 = -1
+    if xform != 0 {
+      shape = Int32(out.clipShapes.count)
+      out.clipShapes.append(FrameSnapshot.ClipShapeInfo(frame: frame, radii: .zero, transform: xform))
+    }
     let sp = tree.scrolls[Int(tree.nodes[n].payload)]
     let m = Int(sp.axis.rawValue)
     let first = tree.nodes[n].firstChild
@@ -402,7 +409,7 @@ public enum SnapshotBuilder {
     // Призрак (решение 2 плана 9) — не цель прокрутки: в `scrolls` его нет, зеркало UIScrollView снимается. Контент
     // рисуется в op-пространстве объемлющего контекста под смещением, которое видел UIActor.
     guard live else {
-      out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
+      out.ops.append(Op(kind: .pushClip, node: i, paint: shape, opacity: a, frame: viewport, transform: clipXform))
       let shifted = frame.origin - SIMD2<Float>(sp.offset - anchor)
       var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
       while c != RenderTree.none {
@@ -426,7 +433,7 @@ public enum SnapshotBuilder {
                                                                 origin: origin, size: frame.size, index: index,
                                                                 props: AccessibilityProps()))
     }
-    out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
+    out.ops.append(Op(kind: .pushClip, node: i, paint: shape, opacity: a, frame: viewport, transform: clipXform))
     out.ops.append(Op(kind: .pushScroll, node: i, paint: index, opacity: a, frame: frame))
     var visible = (transformedHere ? frame : viewport).offset(by: SIMD2<Float>(sp.offset - anchor))
     let pad = frame.size[m] * ScrollTuning.snapshotOverscan
