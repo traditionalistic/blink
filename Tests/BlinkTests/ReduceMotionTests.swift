@@ -54,3 +54,17 @@ private struct Cards: View {
     #expect(reduce ? scale == SIMD2(1, 1) : scale.x < 1)                       // под Reduce Motion призрак только гаснет
   }
 }
+
+/// Чистая перестановка — без вставок и удалений FLIP записывает только place(): его гейт Reduce Motion.
+@Test @UIActor func reduceMotionSkipsFlipOnReorder() {
+  for reduce in [false, true] {
+    let clock = Clock()
+    let s = scene(reduceMotion: reduce, clock)
+    s.setContent(Cards(ids: [0, 1, 2])); s.commit()
+    withAnimation(.linear(duration: 1)) { s.setContent(Cards(ids: [2, 0, 1])) }
+    s.commit()
+    let offsets = s.tree.children(of: stack(s)).map { s.tree.offsets[Int($0)] }   // [2, 0, 1] на t = 0
+    // Без Reduce Motion третья едет наверх со старого места (y 40 → 0), с ним — все стоят на новых местах сразу.
+    #expect(reduce ? offsets.allSatisfy { $0 == .zero } : offsets[0] == SIMD2(0, 40))
+  }
+}
