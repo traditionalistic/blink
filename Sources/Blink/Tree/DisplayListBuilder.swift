@@ -20,9 +20,18 @@ public enum DisplayListBuilder {
       let frame = op.frame.offset(by: -list.translation)
       switch op.kind {
       case .pushClip:
-        // ponytail: clip под поворотом — scissor по ограничивающему прямоугольнику образа, углы не режутся.
-        // Апгрейд-путь — стенсил-clip (v2).
-        list.pushClip(op.transform == 0 ? frame : list.transforms[Int(op.transform)].bounds(frame))
+        let scissor = op.transform == 0 ? frame : list.transforms[Int(op.transform)].bounds(frame)
+        // Форма (решение 4 плана 11): скругление или неосевое экранное преобразование — край режет SDF, scissor — по
+        // ограничивающему прямоугольнику; осевой прямоугольник режет scissor сам.
+        var shape: ShapeClip? = nil
+        if op.paint >= 0 {
+          let info = s.clipShapes[Int(op.paint)]
+          let screen = list.transforms[Int(info.transform)]
+          if info.radii != .zero || screen.c0.y != 0 || screen.c1.x != 0 {
+            shape = ShapeClip(frame: info.frame.offset(by: -list.translation), radii: info.radii, screen: screen)
+          }
+        }
+        list.pushClip(scissor, shape: shape)
       case .popClip: list.popClip()
       case .pushScroll:
         let k = Int(op.paint)

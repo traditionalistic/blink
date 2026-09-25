@@ -18,7 +18,7 @@ public struct FrameSnapshot: Sendable {
     /// PaintProps.hitID, а не по node.
     public var node: Int32
     /// .rect: индекс в paint; .text: индекс в texts; .image: payload ноды (ImageID | fit); .pushScroll/.popScroll:
-    /// индекс в scrolls; .hit: индекс в hits; иначе -1
+    /// индекс в scrolls; .hit: индекс в hits; .pushClip — индекс в clipShapes или −1 (решение 4 плана 11); иначе -1
     public var paint: Int32
     public var opacity: Float     // произведение opacity по пути от корня
     public var frame: Rect        // абсолютный frame; для clip — область scissor
@@ -87,6 +87,15 @@ public struct FrameSnapshot: Sendable {
     public var opacity: Float
   }
 
+  /// Форма clip'а кадра (решение 4 плана 11): рамка ноды в op-пространстве её скролла, радиусы и ПОЛНЫЙ индекс её
+  /// преобразования (у op'а clip'а — только внешняя часть цепочки). Render thread строит по ней ShapeClip под сдвиги
+  /// скроллов. `pushClip.paint` — индекс сюда; −1 — формы нет (хватает scissor'а).
+  public struct ClipShapeInfo: Equatable, Sendable {
+    public var frame: Rect
+    public var radii: SIMD4<Float>
+    public var transform: Int32
+  }
+
   /// Преобразование кадра (решение 2 плана 8): своё преобразование ноды в op-пространстве её скролла, запись предка и
   /// скролл, в чьём op-пространстве лежит нода. Экранное преобразование зависит от сдвигов скроллов и считается на
   /// render thread и в hit-test'е (`screenTransforms`); статическую композицию через границу скролла не собрать — сдвиг
@@ -121,6 +130,8 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var accessibility: ContiguousArray<AccessibilityItem> = []
   /// Острова кадра (решение 7 плана 7): видимые листья .island. Metal их не рисует — main кладёт их UIView сам.
   public internal(set) var islands: ContiguousArray<IslandItem> = []
+  /// Формы clip'ов кадра (решение 4 плана 11): `Op.pushClip.paint` — индекс сюда, −1 — формы нет.
+  public internal(set) var clipShapes: ContiguousArray<ClipShapeInfo> = []
   /// Преобразования кадра (решение 2 плана 8) — дерево: op.transform — индекс сюда; 0 — тождество (`.root`), есть всегда.
   public internal(set) var transforms: ContiguousArray<Transform> = [.root]
 
@@ -134,6 +145,7 @@ public struct FrameSnapshot: Sendable {
     hits.removeAll(keepingCapacity: true)
     accessibility.removeAll(keepingCapacity: true)
     islands.removeAll(keepingCapacity: true)
+    clipShapes.removeAll(keepingCapacity: true)
     transforms.removeAll(keepingCapacity: true)
     transforms.append(.root)
   }
@@ -297,11 +309,16 @@ public enum SnapshotBuilder {
     }
     var childClip = clip
     if p.clipsChildren {
-      // ponytail: под поворотом clip — ограничивающий прямоугольник образа: в его углах видно поддерево за краем
-      // повёрнутой рамки, и hit-test принимает там тапы (рисование и hit согласованы). Апгрейд-путь — стенсил-clip (v2).
+      // ponytail: clip под поворотом и со скруглением режет форма (решение 4 плана 11); scissor — по ограничивающему
+      // прямоугольнику образа; hit-test — по нему же (ponytail решения 5).
       childClip = clip.intersection(box)
       if childClip.isEmpty { return }
-      out.ops.append(Op(kind: .pushClip, node: i, paint: -1, opacity: a, frame: childClip, transform: clipXform))
+      var shape: Int32 = -1
+      if p.radii != .zero || xform != 0 {
+        shape = Int32(out.clipShapes.count)
+        out.clipShapes.append(FrameSnapshot.ClipShapeInfo(frame: frame, radii: p.radii, transform: xform))
+      }
+      out.ops.append(Op(kind: .pushClip, node: i, paint: shape, opacity: a, frame: childClip, transform: clipXform))
     }
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {

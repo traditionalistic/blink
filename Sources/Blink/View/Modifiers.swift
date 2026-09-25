@@ -42,6 +42,24 @@ public struct _OffsetModifier<Content: View>: PrimitiveView {
   }
 }
 
+/// Форма clip'а (решение 5 плана 11): край режется со сглаживанием, в том числе под поворотом.
+public enum ClipShape: Equatable, Sendable {
+  case rect
+  /// Радиусы углов: tl, tr, br, bl.
+  case roundedRect(radii: SIMD4<Float>)
+  /// Радиус — половина меньшей стороны: пилюля; в квадратной рамке — круг. ponytail: радиус 1e5 (SDF зажимает) —
+  /// анимация к конечному радиусу идёт с рывком; апгрейд — флаг «половина стороны» в форме.
+  case capsule
+  public static func roundedRect(cornerRadius r: Float) -> ClipShape { .roundedRect(radii: SIMD4(repeating: r)) }
+  var radii: SIMD4<Float> {
+    switch self {
+    case .rect: .zero
+    case .roundedRect(let r): r
+    case .capsule: SIMD4(repeating: 1e5)
+    }
+  }
+}
+
 extension View {
   public func padding(_ insets: Insets) -> _PaddingModifier<Self> { .init(insets: insets, content: self) }
   public func padding(_ all: Float = 16) -> _PaddingModifier<Self> { padding(Insets(all: all)) }
@@ -61,6 +79,14 @@ extension View {
 
   public func opacity(_ value: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(opacity: value), content: self) }
   public func clipped() -> _GroupModifier<Self> { .init(paint: PaintProps(clipsChildren: true), content: self) }
+
+  /// Обрезать поддерево по форме (как `.clipShape` у SwiftUI); радиусы анимируются. ponytail: hit-test режет по рамке,
+  /// а не по форме; острова (UIView) формой не режутся.
+  public func clipShape(_ s: ClipShape) -> _GroupModifier<Self> {
+    .init(paint: PaintProps(radii: s.radii, clipsChildren: true), content: self)
+  }
+  /// Скруглить углы поддерева: `.clipShape(.roundedRect(cornerRadius: r))`.
+  public func cornerRadius(_ r: Float) -> _GroupModifier<Self> { clipShape(.roundedRect(cornerRadius: r)) }
 
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
   public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }
