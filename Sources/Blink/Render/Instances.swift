@@ -62,7 +62,8 @@ import simd
 
 /// Форма clip'а (решение 1 плана 11): скруглённый прямоугольник size с радиусами radii в своих локальных точках
 /// (origin — (0, 0)) и обратное экранное преобразование — экран (points) → локальные точки. parent — объемлющая форма
-/// (0 — нет). Зеркало `ClipShape` в Shaders.metal, 64 байта. Индекс 0 буфера форм — `.none`, «формы нет».
+/// (0 — нет). Зеркало `ShapeClip` в Shaders.metal (решение M5 финальной волны плана 11: имена совпадают — раньше MSL
+/// структура называлась `ClipShape`, как и публичный API-enum). 64 байта. Индекс 0 буфера форм — `.none`, «формы нет».
 @frozen public struct ShapeClip: Sendable {
   public var inverse: Affine2D          // 0
   public var size: SIMD2<Float>         // 24
