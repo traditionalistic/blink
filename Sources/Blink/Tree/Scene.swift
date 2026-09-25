@@ -34,6 +34,9 @@ import Synchronization
   /// бесконечную пересборку. Сбрасывается любой инвалидацией извне прохода.
   private var pendingStreak = 0
   /// Корневая реконсиляция последним значением setContent со сменившимся окружением (решение 1 плана 10).
+  /// ponytail: контекст замыкания выделяется на каждый setContent (declarative 2k: 83 → 84 аллокации на пересборку), и
+  /// последнее значение корня живёт до следующего setContent. Апгрейд, если одно из двух станет заметно: заводить
+  /// замыкание, только когда сменился тип корня, / держать значение в ViewBox корня.
   private var reroot: ((inout Reconciler) -> Void)?
 
   // ponytail: два snapshot'а по очереди — Mutex в source всегда держит другой, запись идёт в уникальный буфер
@@ -124,6 +127,9 @@ import Synchronization
   /// Меняет окружение корня (host: направление, Dynamic Type, Reduce Motion). Изменилось — дерево пересобирается целиком
   /// без Equatable-пропусков (@Environment перепривязываются, листья переставляются с новыми props) и планируется commit;
   /// не изменилось — ничего. До setContent — просто запоминается: первая сборка возьмёт его.
+  /// layoutDirection, dynamicTypeSize и accessibilityReduceMotion корня принадлежат host'у: BlinkHostView.syncEnvironment
+  /// переписывает все три при любой смене traits или Reduce Motion. Приложение переопределяет их `.environment(…)` на
+  /// корневой view, а не здесь.
   public func updateEnvironment(_ body: (inout EnvironmentValues) -> Void) {
     precondition(!committing, "окружение меняют во время реконсиляции: store выменян в Reconciler")
     var e = elements.environments[0]

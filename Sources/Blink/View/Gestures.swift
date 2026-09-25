@@ -29,7 +29,8 @@ public struct GestureEvent: Equatable, Sendable {
 public struct DragValue: Equatable, Sendable {
   public var location: SIMD2<Float>
   public var translation: SIMD2<Float>
-  /// Без прогноза (конец жеста, UIKit не дал) — location.
+  /// Прогноз касания на один кадр (predictedTouches UIKit) — против задержки; не `predictedEndLocation` SwiftUI
+  /// (баллистический конец броска): для fling-to-dismiss не годится. Без прогноза (конец жеста, UIKit не дал) — location.
   public var predictedLocation: SIMD2<Float>
   public var predictedTranslation: SIMD2<Float> { translation + predictedLocation - location }
   public init(location: SIMD2<Float>, translation: SIMD2<Float>, predictedLocation: SIMD2<Float>? = nil) {

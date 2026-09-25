@@ -349,6 +349,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// (`s.islands` — pre-order): k-й остров верхнего уровня этого прохода переезжает на индекс `base + k`, где base —
   /// число ведущих UIScrollView; переезд — только если он ещё не там. ponytail: острова внутри одного скролла держат
   /// порядок первого появления (addSubview) — не порядок отрисовки; апгрейд — тот же insertSubview по индексу.
+  /// ponytail: направление Blink UIKit-view острова не получает (semanticContentAttribute) — только traits host'а: под
+  /// `.environment(\.layoutDirection, …)` рамка острова отражена, а плейсхолдер поля и UISwitch — нет. Апгрейд — нести
+  /// RTL-флаг ноды в IslandItem и ставить semanticContentAttribute.
   func syncIslands(_ s: FrameSnapshot) {
     guard let scene else { return }
     var seen = Set<UInt32>()
@@ -486,7 +489,8 @@ public final class BlinkScrollView: UIScrollView {
 }
 
 /// Pan host'а с прогнозом касания (спек §7, решение 7 плана 10): UIKit досчитывает, где палец будет к показу кадра, —
-/// drag рисуется там, а не на кадр позади. ponytail: прогноз первого касания, не центроида многопальцевого pan.
+/// drag рисуется там, а не на кадр позади. ponytail: прогноз первого касания, не центроида многопальцевого pan;
+/// апгрейд — центроид касаний, если понадобится многопальцевый drag.
 final class BlinkPanGestureRecognizer: UIPanGestureRecognizer {
   /// Последний прогноз в координатах view; nil — прогноза нет (начало жеста, UIKit не дал).
   private(set) var predicted: CGPoint?
