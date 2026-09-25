@@ -28,14 +28,15 @@ import simd
   public var shape: UInt32 = 0         // 100
   public var _pad1: Float = 0          // 104
   public var _pad2: Float = 0          // 108
+  /// `shape` не параметр: DisplayList.addRect всегда его переопределяет (решение M4 финальной волны плана 11).
   public init(origin: SIMD2<Float>, size: SIMD2<Float>, radii: SIMD4<Float> = .zero,
               color0: SIMD4<Float>, color1: SIMD4<Float>? = nil, borderColor: SIMD4<Float> = .zero,
               borderWidth: Float = 0, blur: Float = 0, gradientAxis: Float = 0, depth: Float = 0,
-              transform: UInt32 = 0, shape: UInt32 = 0) {
+              transform: UInt32 = 0) {
     self.origin = origin; self.size = size; self.radii = radii
     self.color0 = color0; self.color1 = color1 ?? color0; self.borderColor = borderColor
     self.borderWidth = borderWidth; self.blur = blur; self.gradientAxis = gradientAxis; self.depth = depth
-    self.transform = transform; self.shape = shape
+    self.transform = transform
   }
 }
 
@@ -51,11 +52,11 @@ import simd
   public var transform: UInt32      // 56  индекс в FrameBatches.transforms (решение 4 плана 8), 0 — тождество
   /// Индекс формы clip'а в FrameBatches.shapes (решение 2 плана 11); 0 — формы нет. Ставит DisplayList.
   public var shape: UInt32 = 0      // 60
+  /// `shape` не параметр: DisplayList.addQuad всегда его переопределяет (решение M4 финальной волны плана 11).
   public init(origin: SIMD2<Float>, size: SIMD2<Float>, uv0: SIMD2<Float> = .zero, uv1: SIMD2<Float> = SIMD2(1, 1),
-              tint: SIMD4<Float> = SIMD4(1, 1, 1, 1), slot: UInt32, depth: Float = 0, transform: UInt32 = 0,
-              shape: UInt32 = 0) {
+              tint: SIMD4<Float> = SIMD4(1, 1, 1, 1), slot: UInt32, depth: Float = 0, transform: UInt32 = 0) {
     self.origin = origin; self.size = size; self.uv0 = uv0; self.uv1 = uv1
-    self.tint = tint; self.slot = slot; self.depth = depth; self.transform = transform; self.shape = shape
+    self.tint = tint; self.slot = slot; self.depth = depth; self.transform = transform
   }
 }
 

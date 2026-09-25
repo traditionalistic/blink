@@ -24,7 +24,6 @@ public enum DisplayListBuilder {
         // Форма (решение 4 плана 11): скругление или неосевое экранное преобразование — край режет SDF, scissor — по
         // ограничивающему прямоугольнику; осевой прямоугольник режет scissor сам.
         var shape: ShapeClip? = nil
-        var bands: (h: Rect, v: Rect)? = nil
         var axisAligned = false
         if op.paint >= 0 {
           let info = s.clipShapes[Int(op.paint)]
@@ -33,21 +32,14 @@ public enum DisplayListBuilder {
           if info.radii != .zero || !axisAligned {
             shape = ShapeClip(frame: info.frame.offset(by: -list.translation), radii: info.radii, screen: screen)
           }
-          // «Крест» (решение 3 плана 11): только у формы без экранного преобразования — рамка на экране совпадает с
-          // op-пространством с точностью до сдвига скролла, уже вычтенного из frame.
-          if shape != nil, info.transform == 0 {
-            let f = info.frame.offset(by: -list.translation)
-            let r = min(info.radii.max(), min(f.size.x, f.size.y) / 2) + 1   // + 1 pt: AA-ramp инстанса не заходит в угол
-            bands = (Rect(x: f.x, y: f.y + r, width: f.size.x, height: max(0, f.size.y - 2 * r)),
-                     Rect(x: f.x + r, y: f.y, width: max(0, f.size.x - 2 * r), height: f.size.y))
-          }
         }
         // Осевая форма режет сама (SDF) — scissor не сужаем, а держим текущим (решение M2 финальной волны плана 11):
         // иначе каждый повторяющийся clip (аватарка строки List) заводит новый индекс scissor'а и рвёт батч квадов.
         // Повёрнутая форма остаётся на bbox-scissor'е (SDF там всё равно точный, сужение экономит фрагменты вне bbox).
         // ponytail: текст/картинки за краем осевой формы больше не отсекаются scissor'ом заранее — рисуются и режутся
-        // SDF'ом во фрагментном шейдере (чуть больше фрагментов, зато батчи не рвутся).
-        list.pushClip(shape != nil && axisAligned ? list.currentClip : scissor, shape: shape, bands: bands)
+        // SDF'ом во фрагментном шейдере (чуть больше фрагментов, зато батчи не рвутся). «Крест» — derived внутри
+        // DisplayList.pushClip (решение M4).
+        list.pushClip(shape != nil && axisAligned ? list.currentClip : scissor, shape: shape)
       case .popClip: list.popClip()
       case .pushScroll:
         let k = Int(op.paint)

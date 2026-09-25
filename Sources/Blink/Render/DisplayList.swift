@@ -20,8 +20,9 @@ public struct DisplayList: Sendable {
   /// Текущая форма на каждом уровне стека clip'ов: clip без формы наследует форму родителя.
   private var shapeStack: ContiguousArray<UInt32> = [0]
   public var currentShape: UInt32 { shapeStack[shapeStack.count - 1] }
-  /// «Крест» формы (решение 3 плана 11): горизонтальная и вертикальная полосы рамки формы без угловых областей, на
-  /// экране; параллельно `shapes`. Пустые — форма под поворотом или вложенная: не проверять.
+  /// «Крест» формы (решение 3 плана 11, деривация внутри pushClip — M4 финальной волны): горизонтальная и
+  /// вертикальная полосы рамки формы без угловых областей, на экране; параллельно `shapes`. Пустые — форма под
+  /// поворотом/масштабом или вложенная: не проверять.
   private var bands: ContiguousArray<(h: Rect, v: Rect)> = [(.zero, .zero)]
 
   /// Сдвиг op-пространства текущего скролла (решение 3): экран = op − translation. Стек — вложенные скроллы.
@@ -64,9 +65,9 @@ public struct DisplayList: Sendable {
     quads.append(q)
   }
 
-  /// clip c (scissor) и, если есть, форма (решение 1 плана 11): её родитель — текущая форма. bands — «крест» формы
-  /// (решение 3), только у форм без родителя.
-  public mutating func pushClip(_ c: Rect, shape: ShapeClip? = nil, bands b: (h: Rect, v: Rect)? = nil) {
+  /// clip c (scissor) и, если есть, форма (решение 1 плана 11): её родитель — текущая форма. «Крест» — derived
+  /// изнутри, из самой формы (решение M4 финальной волны плана 11): звать `bands:` больше не нужно.
+  public mutating func pushClip(_ c: Rect, shape: ShapeClip? = nil) {
     let r = currentClip.intersection(c)
     if r == currentClip {
       // Тот же scissor, что у родителя (решение M2 финальной волны плана 11): форма (если есть) режет сама SDF'ом —
@@ -78,12 +79,26 @@ public struct DisplayList: Sendable {
     }
     if var s = shape {
       s.parent = currentShape
-      bands.append(s.parent == 0 ? (b ?? (.zero, .zero)) : (.zero, .zero))   // у вложенной формы «креста» нет
+      bands.append(Self.crossBands(s))
       shapes.append(s)
       shapeStack.append(UInt32(shapes.count - 1))
     } else {
       shapeStack.append(currentShape)
     }
+  }
+
+  /// «Крест» формы s (решение 3 плана 11, деривация — M4 финальной волны): полосы рамки без угловых областей —
+  /// только когда преобразование формы в экран — чистый сдвиг (инверсия без поворота/масштаба: c0 == (1,0),
+  /// c1 == (0,1)) и у формы нет родителя (frame origin = −inverse.t).
+  private static func crossBands(_ s: ShapeClip) -> (h: Rect, v: Rect) {
+    // ponytail (решение W7 финальной волны плана 11): вложенная форма «креста» не получает вовсе — перф-обрыв под
+    // глубоко вложенным clipShape (все инстансы внутри всегда идут через SDF). Апгрейд-путь: пересекать с полосой
+    // родителя вместо (.zero, .zero).
+    guard s.parent == 0, s.inverse.c0 == SIMD2(1, 0), s.inverse.c1 == SIMD2(0, 1) else { return (.zero, .zero) }
+    let origin = -s.inverse.t
+    let r = min(s.radii.max(), min(s.size.x, s.size.y) / 2) + 1   // + 1 pt: AA-ramp инстанса не заходит в угол
+    return (Rect(x: origin.x, y: origin.y + r, width: s.size.x, height: max(0, s.size.y - 2 * r)),
+            Rect(x: origin.x + r, y: origin.y, width: max(0, s.size.x - 2 * r), height: s.size.y))
   }
 
   /// Форма для инстанса с экранным прямоугольником r (без преобразования и тени): внутри «креста» — 0.
