@@ -79,3 +79,90 @@ private struct Padded: View {
   BatchBuilder.build(list, into: &frame)
   #expect(frame.opaque.reduce(0) { $0 + Int($1.count) } == 1)   // синий — в непрозрачном проходе, белый — в прозрачном
 }
+
+// MARK: - I1 (финальная волна плана 11): форма clip'а под сдвигом скролла и при scale ≠ 1.
+// Три сценария reviewer'а (E1, E4, E17): доказано мутацией — дроп `-list.translation` у shape frame/bands
+// (DisplayListBuilder.swift) и `/ u.scale` у обоих фрагментов (Shaders.metal) ломает именно эти тесты.
+
+/// E1: скруглённая карточка внутри ScrollView, сдвинутого на 20 на render thread.
+private struct ScrolledCard: View {
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 0) {
+        Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0)).frame(width: 100, height: 30)
+        Rectangle(fill: .white).frame(width: 40, height: 40).cornerRadius(20)
+        Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0)).frame(width: 100, height: 300)
+      }
+    }
+    .frame(width: 100, height: 100)
+  }
+}
+
+@Test @UIActor func shapeFollowsScrollDelta() throws {
+  let s = snapshot(ScrolledCard())
+  let p = try PixelHarness.render(size: (100, 100)) { DisplayListBuilder.build(s, scrollDeltas: [SIMD2(0, 20)], into: &$0) }
+  // карточка на экране: (30, 10, 40, 40), круг r 20
+  #expect(p[31, 11].r < 10 && p[68, 48].r < 10)
+  #expect(p[50, 30].r > 245 && p[50, 11].r > 200 && p[31, 30].r > 200)
+}
+
+/// E4: рендер при scale 2 — фрагмент делит экранную позицию на `u.scale`.
+@Test @UIActor func shapeCutsCorrectlyAtScale2() throws {
+  let v = ZStack { Rectangle(fill: .white).frame(width: 40, height: 40) }.frame(width: 40, height: 40).cornerRadius(20).offset(x: 10, y: 10)
+  let s = snapshot(ZStack(alignment: .topLeading) { v }.frame(width: 100, height: 100))
+  let p = try PixelHarness.render(size: (200, 200), scale: 2) { DisplayListBuilder.build(s, scale: 2, into: &$0) }
+  #expect(p[22, 22].r < 10 && p[60, 60].r > 245 && p[60, 22].r > 200 && p[98, 98].r < 10)
+}
+
+/// E17: форма внутри скролла, который сам стоит под повёрнутым контейнером — цепочка `ClipShapeInfo.transform`
+/// (полная) плюс сдвиг скролла на render thread обязаны совпасть.
+private struct RotatedScrollCard: View {
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 0) {
+        Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0)).frame(width: 100, height: 30)
+        Rectangle(fill: .white).frame(width: 40, height: 40).cornerRadius(20)
+        Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0)).frame(width: 100, height: 300)
+      }
+    }
+    .frame(width: 100, height: 100).rotationEffect(.degrees(90))
+  }
+}
+
+@Test @UIActor func shapeInScrollUnderRotationTracksTheFullChain() throws {
+  let s = snapshot(RotatedScrollCard())
+  let p = try PixelHarness.render(size: (100, 100)) { DisplayListBuilder.build(s, scrollDeltas: [SIMD2(0, 20)], into: &$0) }
+  #expect(p[70, 50].r > 245 && p[88, 50].r > 200 && p[52, 50].r > 200)
+  #expect(p[52, 32].r < 10 && p[88, 68].r < 10)
+}
+
+/// I1 (структурный assert для сдвига «креста»): карточка со скруглением внутри скролла со сдвигом — средняя
+/// full-width полоса (вдали от углов только по Y — классифицируется исключительно h-band'ом, у которого Y полностью
+/// зависит от сдвинутой позиции карточки) обязана остаться непрозрачной (shape 0) на СДВИНУТОЙ позиции. Полоса во
+/// всю ширину — намеренно: v-band (не сужен по Y) замаскировал бы ошибку сдвига по Y, если бы полоса была узкой
+/// по X (как в `Padded`) — E2 этого тоже не проверяет: там форма стоит вне скролла.
+private struct ScrolledMiddleBand: View {
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 0) {
+        Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0)).frame(width: 100, height: 20)
+        VStack(spacing: 0) {
+          Rectangle(fill: .white).frame(width: 100, height: 20)              // верх, касается верхних углов
+          Rectangle(fill: RGBA(r: 0, g: 0, b: 1)).frame(width: 100, height: 20)   // середина, вся ширина, вдали от углов по Y
+          Rectangle(fill: RGBA(r: 0, g: 1, b: 0)).frame(width: 100, height: 20)   // низ, касается нижних углов
+        }
+        .frame(width: 100, height: 60)
+        .cornerRadius(12)
+        Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0)).frame(width: 100, height: 300)
+      }
+    }
+    .frame(width: 100, height: 100)
+  }
+}
+
+@Test @UIActor func bandShiftsWithScrollSoInteriorRectStaysOpaque() {
+  var list = DisplayList()
+  DisplayListBuilder.build(snapshot(ScrolledMiddleBand()), scrollDeltas: [SIMD2(0, 20)], into: &list)
+  let white = list.rects.first { $0.color0 == SIMD4(1, 1, 1, 1) }!, blue = list.rects.first { $0.color0 == SIMD4(0, 0, 1, 1) }!
+  #expect(white.shape == 1 && blue.shape == 0)
+}
