@@ -12,21 +12,109 @@ import UIKit
   #expect(BlinkHostView.revealDelta(fieldMaxY: 400, visibleBottom: 508) == 0)
 }
 
-/// Высота 844 — больше, чем у host'ов других тестов (≤ 400): уведомление, дошедшее до них, их не задевает.
-@MainActor
-@Test func keyboardNotificationsDriveSceneInset() async throws {
-  let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Rectangle(fill: .white)) }
-  defer { loop.stop() }
+/// View острова, считающий себя первым ответчиком: фокус ввода без окна и клавиатуры.
+private final class FocusedView: UIView { override var isFirstResponder: Bool { true } }
+
+private struct Field: UIViewRepresentable {
+  @MainActor func makeUIView() -> FocusedView { FocusedView() }
+  @MainActor func updateUIView(_ v: FocusedView) {}
+}
+
+/// Форма 390 × 844: скролл, поле 44 внизу его контента (700…744); carousel — поле шириной 200 в горизонтальной
+/// карусели; bar > 0 — полоса такой высоты под скроллом.
+private struct Form: View {
+  var bar: Float = 0
+  var carousel = false
+  var body: some View {
+    VStack(spacing: 0) {
+      ScrollView {
+        Rectangle(fill: .white).frame(height: 700)
+        if carousel {
+          ScrollView(.horizontal) { Field().frame(width: 200, height: 44) }.frame(height: 44)
+        } else {
+          Field().frame(height: 44)
+        }
+      }
+      if bar > 0 { Rectangle(fill: .white).frame(height: bar) }
+    }
+  }
+}
+
+/// Клавиатура 336 снизу экрана 844 (верх — 508), без анимации.
+@MainActor private func showKeyboard() {
   NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
     UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 508, width: 390, height: 336)),
     UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.0),
   ])
-  #expect(view.keyboardOverlap == 336)
-  #expect(await eventually { scene.keyboardInset == 336 })
+}
+
+@MainActor private func hideKeyboard() {
   NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil, userInfo: [
     UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.0),
   ])
-  #expect(view.keyboardOverlap == 0)
-  #expect(await eventually { scene.keyboardInset == 0 })
+}
+
+/// Уведомления клавиатуры глобальны: host'ы здесь высотой 844 — больше, чем у host'ов других тестов (≤ 400), и
+/// уведомление, дошедшее до тех, их не задевает; между собой тесты идут по очереди, каждый кончается keyboardWillHide.
+@Suite(.serialized) @MainActor struct HostKeyboardTests {
+  @Test func keyboardNotificationsDriveSceneInset() async throws {
+    let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Rectangle(fill: .white)) }
+    defer { loop.stop() }
+    showKeyboard()
+    #expect(view.keyboardOverlap == 336)
+    #expect(await eventually { scene.keyboardInset == 336 })
+    hideKeyboard()
+    #expect(view.keyboardOverlap == 0)
+    #expect(await eventually { scene.keyboardInset == 0 })
+  }
+
+  /// Смена сцены при открытой клавиатуре: отцепленная отдаёт вставку, прицепленная сразу её получает.
+  @Test func keyboardInsetFollowsTheAttachedScene() async throws {
+    let (view, a, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Rectangle(fill: .white)) }
+    defer { hideKeyboard() }
+    showKeyboard()
+    #expect(await eventually { a.keyboardInset == 336 })
+    let b = Scene(viewport: SIMD2(390, 844))
+    await Task { @UIActor in b.setContent(Rectangle(fill: .white)); b.commit() }.value
+    loop.stop()
+    let loop2 = try view.attach(scene: b)
+    defer { loop2.stop() }
+    #expect(await eventually { a.keyboardInset == 0 && b.keyboardInset == 336 })
+    hideKeyboard()
+    #expect(await eventually { b.keyboardInset == 0 })
+  }
+
+  /// Путь открытия поля целиком: остров с фокусом в скролле у низа host'а, клавиатура его закрывает — скролл едет.
+  @Test func keyboardRevealsTheFocusedIsland() async throws {
+    let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Form()) }
+    defer { withExtendedLifetime(scene) {}; loop.stop(); hideKeyboard() }   // host держит сцену слабо
+    let sv = try #require(view.scrollViews.values.first)
+    #expect(view.islandViews.count == 1 && sv.frame.maxY == 844)
+    showKeyboard()
+    #expect(await eventuallyOnMain { sv.contentOffset.y > 0 })
+  }
+
+  /// Полоса под скроллом: низ скролла поднимается на всю вставку — после открытия и усадки вставки поле над низом
+  /// скролла, а не под полосой.
+  @Test func keyboardRevealTargetsTheShrunkScroll() async throws {
+    let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Form(bar: 60)) }
+    defer { withExtendedLifetime(scene) {}; loop.stop(); hideKeyboard() }   // host держит сцену слабо
+    let sv = try #require(view.scrollViews.values.first)
+    let field = try #require(view.islandViews.values.first?.view)
+    #expect(sv.frame.maxY == 784)
+    showKeyboard()
+    #expect(await eventuallyOnMain { sv.frame.maxY == 448 && field.convert(field.bounds, to: view).maxY <= sv.frame.maxY })
+  }
+
+  /// Поле в горизонтальной карусели: едет вертикальный скролл снаружи, карусель по y не сдвигается.
+  @Test func keyboardRevealScrollsTheNearestVerticalScroll() async throws {
+    let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Form(carousel: true)) }
+    defer { withExtendedLifetime(scene) {}; loop.stop(); hideKeyboard() }   // host держит сцену слабо
+    let outer = try #require(view.scrollViews.values.first { $0.superview === view })
+    let carousel = try #require(view.scrollViews.values.first { $0.superview === outer })
+    showKeyboard()
+    #expect(await eventuallyOnMain { outer.contentOffset.y > 0 })
+    #expect(carousel.contentOffset.y == 0)
+  }
 }
 #endif
