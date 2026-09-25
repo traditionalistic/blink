@@ -65,13 +65,21 @@ public struct AnyTransition: Equatable, Sendable {
 extension AnyTransition {
   /// Переход под окружение элемента (решения 2, 5 плана 10). RTL: края leading/trailing смысловые — сдвиг в долях
   /// frame по x зеркалится (`.move(edge:)`, `.slide`); смещение в точках (`.offset`) остаётся экранным, как `.offset`
-  /// у view.
+  /// у view. Reduce Motion: движение заменяется растворением — остаётся только opacity, а переход без неё — `.opacity`.
   func resolved(in env: EnvironmentValues) -> AnyTransition {
+    if env.accessibilityReduceMotion {
+      return AnyTransition(insertion: AnyTransition.dissolve(insertion), removal: AnyTransition.dissolve(removal))
+    }
     guard env.layoutDirection == .rightToLeft else { return self }
     var t = self
     t.insertion.shift.x = -t.insertion.shift.x
     t.removal.shift.x = -t.removal.shift.x
     return t
+  }
+
+  /// Reduce Motion: из состояния остаётся opacity; тождество остаётся тождеством.
+  private static func dissolve(_ s: TransitionState) -> TransitionState {
+    s.isIdentity ? s : TransitionState(opacity: s.opacity < 1 ? s.opacity : 0)
   }
 }
 
