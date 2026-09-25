@@ -65,23 +65,36 @@ import CoreText
   #expect(s.glyphs[s.glyphs.count - 1].position.x < s.size.x)   // и начинается заново слева
 }
 
+/// Правый край видимой части каждой строки — точно у правого края блока: x самого правого глифа строки плюс его
+/// advance равны size.x (с точностью до округления size.x вверх). Пробел конца строки (без чернил) не в счёт: в
+/// LTR-абзаце CoreText ставит его правее видимой части, в RTL — левее нуля.
+private func expectLinesFlushRight(_ t: ShapedText) {
+  for b in Set(t.glyphs.map(\.position.y)) {
+    let g = t.glyphs.filter { $0.position.y == b && $0.id != glyph(" ", font: $0.font) }.max { $0.position.x < $1.position.x }!
+    let advance = CTFontGetAdvancesForGlyphs(FontTable.shared.entry(g.font).font, .horizontal, [g.id], nil, 1)
+    #expect(abs(Double(g.position.x) + advance - Double(t.size.x)) < 1)
+  }
+}
+
 @Test func rightToLeftParagraphAlignsLinesRight() {
   let text = "one two three four five six"
   let free = TextShaper.shape(TextProps(text, font: Font(size: 17)), maxWidth: .infinity)
   let rtl = TextShaper.shape(TextProps(text, font: Font(size: 17), rightToLeft: true), maxWidth: free.size.x / 2)
   let ltr = TextShaper.shape(TextProps(text, font: Font(size: 17)), maxWidth: free.size.x / 2)
   #expect(rtl.lineCount >= 2 && rtl.glyphs.count == ltr.glyphs.count)
-  // Правый край видимой части каждой строки — точно у правого края блока: x самого правого глифа строки плюс
-  // его advance равны size.x (с точностью до округления size.x вверх). Пробел конца строки не в счёт: абзац латиницы —
-  // LTR (natural), и CoreText ставит его правее видимой части; чернил у него нет.
-  for b in Set(rtl.glyphs.map(\.position.y)) {
-    let g = rtl.glyphs.filter { $0.position.y == b && $0.id != glyph(" ", font: $0.font) }.max { $0.position.x < $1.position.x }!
-    let advance = CTFontGetAdvancesForGlyphs(FontTable.shared.entry(g.font).font, .horizontal, [g.id], nil, 1)
-    #expect(abs(Double(g.position.x) + advance - Double(rtl.size.x)) < 1)
-  }
+  expectLinesFlushRight(rtl)
   // В LTR у короткой последней строки запас справа есть — тест различает направления.
   let lastLTR = ltr.glyphs.filter { $0.position.y == ltr.glyphs.last!.position.y }.map(\.position.x).max()!
   #expect(lastLTR < ltr.size.x - 17)
+}
+
+/// Иврит — RTL-абзац (natural): пробелы конца строки левее нуля, видимая часть [0, w] — тот же сдвиг width − w.
+@Test func rightToLeftHebrewParagraphAlignsLinesRight() {
+  let text = "שלום עולם, זהו טקסט ארוך בעברית"
+  let free = TextShaper.shape(TextProps(text, font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
+  let rtl = TextShaper.shape(TextProps(text, font: Font(size: 17), rightToLeft: true), maxWidth: free.size.x / 2)
+  #expect(rtl.lineCount >= 2)
+  expectLinesFlushRight(rtl)
 }
 
 /// id глифа символа c в шрифте slot FontTable.
