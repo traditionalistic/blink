@@ -45,12 +45,12 @@ private struct Cards: View {
     s.setContent(Cards(ids: [0, 1, 2])); s.commit()
     withAnimation(.linear(duration: 1)) { s.setContent(Cards(ids: [1, 2])) }   // первая уходит
     s.commit()
-    let kids = s.tree.children(of: stack(s))                                     // [призрак 0, 1, 2]
-    #expect(s.tree.nodes[Int(kids[0])].flags.contains(.ghost) && s.tree.frames[Int(kids[1])].origin.y == 0)
+    let kids = s.tree.children(of: stack(s))                                     // [1, 2, призрак 0]: ForEach ставит живых до удаления
+    #expect(s.tree.nodes[Int(kids[2])].flags.contains(.ghost) && s.tree.frames[Int(kids[0])].origin.y == 0)
     // Без Reduce Motion вторая едет со старого места (FLIP), с ним — стоит на новом сразу.
-    #expect(s.tree.offsets[Int(kids[1])] == (reduce ? .zero : SIMD2(0, 20)))
+    #expect(s.tree.offsets[Int(kids[0])] == (reduce ? .zero : SIMD2(0, 20)))
     clock.now = 0.5; s.commit()
-    let scale = s.tree.transforms[Int(kids[0])].scale                          // уход стартует от тождества
+    let scale = s.tree.transforms[Int(kids[2])].scale                          // уход стартует от тождества
     #expect(reduce ? scale == SIMD2(1, 1) : scale.x < 1)                       // под Reduce Motion призрак только гаснет
   }
 }
