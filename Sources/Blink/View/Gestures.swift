@@ -15,15 +15,26 @@ public struct GestureEvent: Equatable, Sendable {
   public var target: UInt32
   public var location: SIMD2<Float>
   public var translation: SIMD2<Float>     // drag: от начала жеста; иначе 0
-  public init(kind: Kind, target: UInt32, location: SIMD2<Float>, translation: SIMD2<Float> = .zero) {
+  /// drag: прогноз точки пальца к показу кадра (predictedTouches, решение 7 плана 10); без прогноза — location.
+  public var predicted: SIMD2<Float>
+  public init(kind: Kind, target: UInt32, location: SIMD2<Float>, translation: SIMD2<Float> = .zero,
+              predicted: SIMD2<Float>? = nil) {
     self.kind = kind; self.target = target; self.location = location; self.translation = translation
+    self.predicted = predicted ?? location
   }
 }
 
-/// Значение перетаскивания для onDrag: точка пальца (координаты сцены) и сдвиг от начала жеста.
+/// Значение перетаскивания для onDrag: точка пальца (координаты сцены), сдвиг от начала жеста и прогноз точки к показу
+/// кадра (predictedTouches, решение 7 плана 10) — перетаскиваемое, нарисованное по прогнозу, не отстаёт на кадр.
 public struct DragValue: Equatable, Sendable {
   public var location: SIMD2<Float>
   public var translation: SIMD2<Float>
+  /// Без прогноза (конец жеста, UIKit не дал) — location.
+  public var predictedLocation: SIMD2<Float>
+  public var predictedTranslation: SIMD2<Float> { translation + predictedLocation - location }
+  public init(location: SIMD2<Float>, translation: SIMD2<Float>, predictedLocation: SIMD2<Float>? = nil) {
+    self.location = location; self.translation = translation; self.predictedLocation = predictedLocation ?? location
+  }
 }
 
 /// Бокс элемента-модификатора жеста: обработчики из последнего rebuild и id цели (ElementStore.register).
@@ -35,7 +46,7 @@ final class GestureBox: ElementBox {
   var dragEnded: (@UIActor (DragValue) -> Void)?
 
   func handle(_ e: GestureEvent) {
-    let v = DragValue(location: e.location, translation: e.translation)
+    let v = DragValue(location: e.location, translation: e.translation, predictedLocation: e.predicted)
     switch e.kind {
     case .tap: tap?()
     case .longPress: longPress?()

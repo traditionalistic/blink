@@ -72,6 +72,18 @@ private struct Draggable: View {
   #expect(log.ended == [DragValue(location: SIMD2(25, 5), translation: SIMD2(20, 0))])
 }
 
+@Test @UIActor func dragCarriesPredictedTouch() {
+  let log = DragLog()
+  let scene = Scene(viewport: SIMD2(100, 100))
+  scene.setContent(Draggable(log: log))
+  scene.commit()
+  let id = scene.source.hitTest(SIMD2(5, 5), mask: .drag)!
+  scene.handle(GestureEvent(kind: .dragChanged, target: id, location: SIMD2(15, 5), translation: SIMD2(10, 0),
+                            predicted: SIMD2(19, 6)))
+  #expect(log.changed.first?.predictedLocation == SIMD2(19, 6) && log.changed.first?.predictedTranslation == SIMD2(14, 1))
+  #expect(GestureEvent(kind: .tap, target: 1, location: SIMD2(3, 4)).predicted == SIMD2(3, 4))   // без прогноза — точка
+}
+
 private struct PickList: View {
   @State fileprivate var picked = -1
   var body: some View {

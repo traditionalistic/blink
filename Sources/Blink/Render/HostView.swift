@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import QuartzCore
 import Synchronization
 
@@ -21,8 +22,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Цель текущего drag (0 — нет): берётся в точке касания, держится до конца жеста.
   private var dragTarget: UInt32 = 0
   private var gesturesInstalled = false
-  private lazy var pan: UIPanGestureRecognizer = {
-    let p = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+  private lazy var pan: BlinkPanGestureRecognizer = {
+    let p = BlinkPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
     p.delegate = self
     return p
   }()
@@ -441,8 +442,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     default: return
     }
     let p = g.location(in: self), t = g.translation(in: self)
+    let q = kind == .dragChanged ? (pan.predicted ?? p) : p
     scene.dispatch(GestureEvent(kind: kind, target: dragTarget, location: SIMD2(Float(p.x), Float(p.y)),
-                                translation: SIMD2(Float(t.x), Float(t.y))))
+                                translation: SIMD2(Float(t.x), Float(t.y)), predicted: SIMD2(Float(q.x), Float(q.y))))
     if kind == .dragEnded { dragTarget = 0 }
   }
 }
@@ -461,6 +463,23 @@ public final class BlinkScrollView: UIScrollView {
   }
 
   required init?(coder: NSCoder) { fatalError("BlinkScrollView: только программно") }
+}
+
+/// Pan host'а с прогнозом касания (спек §7, решение 7 плана 10): UIKit досчитывает, где палец будет к показу кадра, —
+/// drag рисуется там, а не на кадр позади. ponytail: прогноз первого касания, не центроида многопальцевого pan.
+final class BlinkPanGestureRecognizer: UIPanGestureRecognizer {
+  /// Последний прогноз в координатах view; nil — прогноза нет (начало жеста, UIKit не дал).
+  private(set) var predicted: CGPoint?
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    predicted = nil
+    super.touchesBegan(touches, with: event)
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    predicted = touches.first.flatMap { event.predictedTouches(for: $0)?.last?.location(in: view) }
+    super.touchesMoved(touches, with: event)
+  }
 }
 
 /// Флаг «прыжок на main заведён» (решение 6 плана 7): отдельный объект, чтобы наблюдатель на UIActor держал только его и
