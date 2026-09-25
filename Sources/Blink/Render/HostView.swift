@@ -44,6 +44,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// CACurrentMediaTime последней пересборки accessibility и флаг отложенной (throttle, решение 5 плана 7).
   private var accessibilityBuilt = -Double.infinity
   private var accessibilityDeferred = false
+  /// Сколько точек снизу закрывает клавиатура (решение 6 плана 10); 0 — закрыта.
+  private(set) var keyboardOverlap: CGFloat = 0
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -58,6 +60,12 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
                                 action: #selector(environmentChanged))
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
                                            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+    // Клавиатура (решение 6 плана 10): вставка сцены и открытие поля; селекторные наблюдатели снимаются сами.
+    let nc = NotificationCenter.default
+    nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
+    nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextField.textDidBeginEditingNotification, object: nil)
+    nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextView.textDidBeginEditingNotification, object: nil)
   }
 
   public required init?(coder: NSCoder) { fatalError("BlinkHostView: только программно") }
@@ -194,6 +202,64 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         e.accessibilityReduceMotion = reduceMotion
       }
     }
+  }
+
+  // MARK: - Клавиатура (решение 6 плана 10)
+
+  /// Отступ низа поля над клавиатурой.
+  static let revealMargin: CGFloat = 16
+
+  /// Перекрытие bounds клавиатурой (end — в координатах host'а): низ bounds минус её верх; не пересекает — 0.
+  static func overlap(ofKeyboard end: CGRect, in bounds: CGRect) -> CGFloat {
+    end.intersects(bounds) ? max(0, bounds.maxY - end.minY) : 0
+  }
+
+  /// На сколько прокрутить вниз, чтобы низ поля с отступом оказался над visibleBottom; уже над ним — 0.
+  static func revealDelta(fieldMaxY: CGFloat, visibleBottom: CGFloat) -> CGFloat {
+    max(0, fieldMaxY + revealMargin - visibleBottom)
+  }
+
+  /// ponytail: кадр клавиатуры — в координатах экрана, переводим как из окна (host во весь экран); iPad со сценой не на
+  /// весь экран и плавающая клавиатура — отложено.
+  @objc private func keyboardWillChange(_ n: Notification) {
+    guard let scene else { return }
+    let info = n.userInfo ?? [:]
+    let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
+    if n.name == UIResponder.keyboardWillHideNotification {
+      keyboardOverlap = 0
+    } else if let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
+      keyboardOverlap = BlinkHostView.overlap(ofKeyboard: convert(end, from: nil), in: bounds)
+    }
+    let inset = Float(keyboardOverlap)
+    Task { @UIActor in scene.setKeyboardInset(inset, duration: duration) }
+    revealFirstResponder()
+  }
+
+  /// Фокус перешёл в другое поле, пока клавиатура открыта.
+  @objc private func editingDidBegin() { revealFirstResponder() }
+
+  /// Остров с фокусом ввода внутри UIScrollView зеркала не остаётся под клавиатурой: скролл едет так, чтобы низ поля с
+  /// отступом revealMargin оказался над ней (и над низом самого скролла). Корень в это время ещё укорачивается — цель
+  /// может быть дальше нынешнего предела смещения, UIScrollView программное смещение не зажимает. internal: тесты.
+  func revealFirstResponder() {
+    guard keyboardOverlap > 0, let (field, sv) = focusedIslandInScroll() else { return }
+    let r = field.convert(field.bounds, to: self)
+    let bottom = min(bounds.height - keyboardOverlap, sv.convert(sv.bounds, to: self).maxY)
+    let dy = BlinkHostView.revealDelta(fieldMaxY: r.maxY, visibleBottom: bottom)
+    guard dy > 0 else { return }
+    sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: sv.contentOffset.y + dy), animated: true)
+  }
+
+  /// Остров, в котором первый ответчик (сам view или потомок), и ближайший UIScrollView зеркала над ним.
+  private func focusedIslandInScroll() -> (UIView, BlinkScrollView)? {
+    for (_, slot) in islandViews where slot.view.containsFirstResponder {
+      var s = slot.view.superview
+      while let v = s, v !== self {
+        if let sv = v as? BlinkScrollView { return (slot.view, sv) }
+        s = v.superview
+      }
+    }
+    return nil
   }
 
   // MARK: - Скроллы (решение 9)
@@ -424,5 +490,9 @@ extension DynamicTypeSize {
     default: self = .large
     }
   }
+}
+
+private extension UIView {
+  var containsFirstResponder: Bool { isFirstResponder || subviews.contains { $0.containsFirstResponder } }
 }
 #endif

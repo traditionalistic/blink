@@ -74,6 +74,10 @@ import Synchronization
   /// Время последнего tick'а. Время анимаций не идёт назад: presentation в дереве посчитан на lastTick, и tick или старт
   /// раньше него откатил бы кадр (commit по clock() после vsync-кадра, чьё время впереди часов).
   private var lastTick = -Double.infinity
+  /// Клавиатура (решение 6 плана 10): откуда и куда едет нижняя вставка, когда начала и за сколько.
+  private var keyboard = (from: Float(0), to: Float(0), start: 0.0, duration: 0.0)
+  /// Нижняя вставка, в которую корень не заходит (клавиатура), — значение на время последнего commit'а.
+  public private(set) var keyboardInset: Float = 0
   /// Последнее время vsync (биты Double) и флаг «Task с commit'ом по vsync уже заведён» — как у scrollDidChange.
   private nonisolated let vsyncTime = Atomic<UInt64>(0)
   private nonisolated let frameCommitPending = Atomic<Bool>(false)
@@ -247,6 +251,25 @@ import Synchronization
   /// следующего кадра) — анимация стартовала бы в прошлом и прыгнула на первом кадре.
   public func animationStartTime() -> Double { max(clock(), lastTick) }
 
+  /// Host (main → UIActor): клавиатура закрывает снизу inset точек. Корень раскладывается в viewport без них — прижатые
+  /// к низу view поднимаются над клавиатурой, ScrollView укорачиваются (как safe area клавиатуры у SwiftUI).
+  /// duration > 0 — вставка едет за это время кривой клавиатуры, 0 — сразу.
+  public func setKeyboardInset(_ inset: Float, duration: Double) {
+    let inset = max(0, inset)
+    guard inset != keyboard.to else { return }
+    keyboard = (keyboardInset, inset, animationStartTime(), duration)
+    schedule()
+  }
+
+  /// Вставка на время t. ponytail: кривая клавиатуры UIKit (curve 7) приближена Безье (0.38, 0.7, 0.125, 1) на
+  /// длительности из уведомления; разойдётся с клавиатурой на устройстве — подобрать точки.
+  private func keyboardValue(at t: Double) -> Float {
+    let k = keyboard
+    let x = k.duration > 0 ? (t - k.start) / k.duration : 1
+    if x >= 1 { return k.to }
+    return k.from + (k.to - k.from) * Float(Animation.bezier(0.38, 0.7, 0.125, 1, at: max(0, x)))
+  }
+
   /// ScrollOffsets → payload'ы дерева (culling, окно List). Версия не менялась — ничего; без аллокаций.
   private func syncScrolls() {
     let v = scrollOffsets.version
@@ -303,7 +326,7 @@ import Synchronization
   /// которое пересобирает snapshot без layout.
   @discardableResult
   public func commit() -> Bool {
-    defer { source.setAnimating(tree.isAnimating) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
+    defer { source.setAnimating(tree.isAnimating || keyboardInset != keyboard.to) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
     let accessibility = accessibilityWanted.load(ordering: .relaxed)
     let previous = lastTick
     let now = max(frameTime ?? clock(), previous)
@@ -314,6 +337,11 @@ import Synchronization
     // этого прохода — перенаправлять анимации от свежего presentation. Время не сдвинулось — tick переписал бы те же
     // значения и поднял paintGeneration: commit опубликовал бы тот же snapshot вместо того, чтобы остаться тихим.
     if tree.isAnimating && now > previous { measure(.animate) { tree.tickAnimations(at: now) } }
+    // Клавиатура (решение 6 плана 10): вставка на время кадра; сдвинулась — корень перераскладывается.
+    if keyboardInset != keyboard.to {
+      let v = keyboardValue(at: now)
+      if v != keyboardInset { keyboardInset = v; tree.markNeedsLayout(root) }
+    }
     // Проходы build → layout, пока окна List не сойдутся с нужными: окно считается по размеру скролла и высотам
     // строк, а их знает только layout. Маунт — 2+ прохода (окно неизвестно до первого layout); чистый скролл — 2.
     var laidOut = false, built = false
@@ -325,7 +353,7 @@ import Synchronization
         built = true
       }
       if tree.isDirty(root) {
-        layoutTime += timed(.layout) { tree.layout(root: root, constraints: .tight(viewport)) }
+        layoutTime += timed(.layout) { tree.layout(root: root, constraints: .tight(SIMD2(viewport.x, max(0, viewport.y - keyboardInset)))) }
         laidOut = true
       }
       pass += 1

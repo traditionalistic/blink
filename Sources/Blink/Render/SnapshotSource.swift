@@ -58,6 +58,9 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// UIActor (Scene.commit): идут ли анимации.
   func setAnimating(_ on: Bool) { animating.store(on, ordering: .relaxed) }
 
+  /// Просит ли сцена кадры (тесты).
+  var isAnimating: Bool { animating.load(ordering: .relaxed) }
+
   public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
     // Сначала snapshot, потом хук: commit, который хук заводит, считает кадр под время следующего vsync'а. Успей он
     // опубликовать до чтения latest, этот кадр показал бы содержимое на кадр раньше срока, а следующий — то же ещё раз.
