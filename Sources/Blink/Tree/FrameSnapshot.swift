@@ -391,8 +391,9 @@ public enum SnapshotBuilder {
     let n = Int(i)
     // Повёрнутый/трансформированный ScrollView/List (решение M1 финальной волны плана 11): viewport режется не
     // только scissor'ом по bbox образа, но и формой (ClipShapeInfo, радиусы 0, полный xform) — overscan-строки в
-    // углах bbox больше не видны. hit-test по-прежнему принимает тапы в bbox-углах (как у clipShape/.clipped(),
-    // см. E5) — рисование и hit намеренно разошлись, апгрейд не нужен.
+    // углах bbox больше не видны. ponytail: hit-test по-прежнему режет по bbox — тап в пустом углу повёрнутого List
+    // попадает в overscan-строку, которой не видно (UIScrollView под трансформом так не делает). Апгрейд — точная
+    // проверка через обратное преобразование для трансформированных clip'ов в HitTester.
     let viewport = clip.intersection(box)
     if viewport.isEmpty { return }
     var shape: Int32 = -1

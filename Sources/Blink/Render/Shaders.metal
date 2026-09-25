@@ -71,8 +71,9 @@ static inline float sd_rounded_box(float2 p, float2 halfSize, float4 radii) {
 }
 
 // Покрытие точки экрана p (points) формами clip'а (решение 1 плана 11): произведение AA-покрытий цепочки, 1 — формы нет.
-// Пиксель — в локальных точках формы: sqrt|det inv| / scale. ponytail: цепочка — до 4 форм; глубже внешние режет
-// только scissor по их рамке. Апгрейд-путь — счётчик глубины в DisplayList и склейка форм, если упрёмся.
+// Пиксель — в локальных точках формы: sqrt|det inv| / scale. ponytail: цепочка — до 4 форм; глубже внешние не
+// применяются, а осевая форма своего scissor'а не заводит (батчи квадов, план 11) — поддерево 5+ вложенных осевых форм
+// может выйти за внешнюю. Апгрейд-путь — при глубине ≥ 5 scissor по рамкам выпавших внешних форм в DisplayListBuilder.
 static inline float clip_coverage(constant ShapeClip* shapes, uint s, float2 p, float scale) {
   float cov = 1.0;
   for (uint k = 0; k < 4u && s != 0u; ++k) {
