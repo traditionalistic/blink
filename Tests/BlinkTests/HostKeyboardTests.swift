@@ -3,6 +3,7 @@ import Testing
 import UIKit
 @testable import Blink
 
+@MainActor
 @Test func keyboardOverlapAndRevealArithmetic() {
   let b = CGRect(x: 0, y: 0, width: 390, height: 844)
   #expect(BlinkHostView.overlap(ofKeyboard: CGRect(x: 0, y: 508, width: 390, height: 336), in: b) == 336)
