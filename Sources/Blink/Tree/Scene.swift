@@ -33,6 +33,8 @@ import Synchronization
   /// Сколько commit'ов подряд запланировано из pending: body, пишущая своё состояние без условия, даёт
   /// бесконечную пересборку. Сбрасывается любой инвалидацией извне прохода.
   private var pendingStreak = 0
+  /// Корневая реконсиляция последним значением setContent со сменившимся окружением (решение 1 плана 10).
+  private var reroot: ((inout Reconciler) -> Void)?
 
   // ponytail: два snapshot'а по очереди — Mutex в source всегда держит другой, запись идёт в уникальный буфер
   // без COW. Если render thread ещё держит свою копию (nextFrame дольше кадра UIActor), будет одна COW-копия, не гонка.
@@ -103,7 +105,29 @@ import Synchronization
   /// записываем здесь: иначе полная пересборка не попадала бы в статистику вообще, и оверлей показывал бы 0.
   public func setContent<V: View>(_ v: V) {
     pendingStreak = 0
+    let root = root
+    reroot = { $0.setRoot(v, under: root, environmentChanged: true) }
     measure(.build) { withReconciler(time: animationStartTime(), animation: Transaction.animation) { $0.setRoot(v, under: root) } }
+    schedule()
+  }
+
+  /// Окружение корня (решение 1 плана 10): значения по умолчанию для всего дерева.
+  public var environment: EnvironmentValues {
+    precondition(!committing, "окружение читают во время реконсиляции: store выменян в Reconciler")
+    return elements.environments[0]
+  }
+
+  /// Меняет окружение корня (host: направление, Dynamic Type, Reduce Motion). Изменилось — дерево пересобирается целиком
+  /// без Equatable-пропусков (@Environment перепривязываются, листья переставляются с новыми props) и планируется commit;
+  /// не изменилось — ничего. До setContent — просто запоминается: первая сборка возьмёт его.
+  public func updateEnvironment(_ body: (inout EnvironmentValues) -> Void) {
+    precondition(!committing, "окружение меняют во время реконсиляции: store выменян в Reconciler")
+    var e = elements.environments[0]
+    body(&e)
+    guard e != elements.environments[0] else { return }
+    elements.environments[0] = e
+    pendingStreak = 0
+    if let reroot { measure(.build) { withReconciler(time: animationStartTime(), animation: nil, reroot) } }
     schedule()
   }
 

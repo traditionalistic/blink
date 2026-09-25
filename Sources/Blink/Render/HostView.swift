@@ -53,6 +53,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     metalLayer.framebufferOnly = true
     metalLayer.maximumDrawableCount = 3
     metalLayer.presentsWithTransaction = false
+    // Окружение корня (решение 1 плана 10): направление и Dynamic Type — traits, Reduce Motion — уведомление.
+    _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self],
+                                action: #selector(environmentChanged))
+    NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
+                                           name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
   }
 
   public required init?(coder: NSCoder) { fatalError("BlinkHostView: только программно") }
@@ -103,6 +108,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
     installGestures()
     syncMirror()
+    syncEnvironment()
     if UIAccessibility.isVoiceOverRunning { scene.enableAccessibility() }
     return loop
   }
@@ -168,6 +174,26 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       return hostElements
     }
     set { super.accessibilityElements = newValue }
+  }
+
+  // MARK: - Окружение (решение 1 плана 10)
+
+  @objc private func environmentChanged() { syncEnvironment() }
+
+  /// Main: направление, Dynamic Type и Reduce Motion из UIKit → окружение корня сцены (прыжком на UIActor; не
+  /// изменилось — сцена ничего не делает). internal: тесты зовут напрямую.
+  func syncEnvironment() {
+    guard let scene else { return }
+    let direction: LayoutDirection = traitCollection.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+    let size = DynamicTypeSize(traitCollection.preferredContentSizeCategory)
+    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+    Task { @UIActor in
+      scene.updateEnvironment { e in
+        e.layoutDirection = direction
+        e.dynamicTypeSize = size
+        e.accessibilityReduceMotion = reduceMotion
+      }
+    }
   }
 
   // MARK: - Скроллы (решение 9)
@@ -371,5 +397,25 @@ public final class BlinkScrollView: UIScrollView {
 /// как у `Scene.vsync`.
 private final class MirrorFlag: Sendable {
   let pending = Atomic<Bool>(false)
+}
+
+extension DynamicTypeSize {
+  /// Настройка UIKit → шкала Blink; .unspecified (view без окна) — .large, как у системы по умолчанию.
+  init(_ c: UIContentSizeCategory) {
+    switch c {
+    case .extraSmall: self = .xSmall
+    case .small: self = .small
+    case .medium: self = .medium
+    case .extraLarge: self = .xLarge
+    case .extraExtraLarge: self = .xxLarge
+    case .extraExtraExtraLarge: self = .xxxLarge
+    case .accessibilityMedium: self = .accessibility1
+    case .accessibilityLarge: self = .accessibility2
+    case .accessibilityExtraLarge: self = .accessibility3
+    case .accessibilityExtraExtraLarge: self = .accessibility4
+    case .accessibilityExtraExtraExtraLarge: self = .accessibility5
+    default: self = .large
+    }
+  }
 }
 #endif

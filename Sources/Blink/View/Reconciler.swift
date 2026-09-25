@@ -38,11 +38,14 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   // MARK: - Вход
 
   /// Ставит/обновляет корневую view под render-нодой node. Тот же тип → обновление значения; другой → замена.
-  public mutating func setRoot<V: View>(_ v: V, under node: Int32) {
+  /// environmentChanged — окружение корня сменилось (Scene.updateEnvironment): Equatable-пропуск запрещён во всём дереве.
+  public mutating func setRoot<V: View>(_ v: V, under node: Int32, environmentChanged: Bool = false) {
     rootNode = node
     parentElement = ElementStore.none; prevElement = ElementStore.none; cursor = rootElement
     parentNode = node; prevNode = RenderTree.none; env = 0
+    envChanged = environmentChanged ? 1 : 0
     child(v)
+    envChanged = 0
     rootElement = prevElement
     removeLeftovers()
   }

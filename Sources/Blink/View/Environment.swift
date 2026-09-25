@@ -1,11 +1,24 @@
 public enum LayoutDirection: UInt8, Sendable { case leftToRight, rightToLeft }
 
-/// Окружение (спек §8, v1). Слот 0 в ElementStore.environments — значения по умолчанию.
-/// ponytail: layoutDirection только переносится; зеркалирование layout — подпроекты 5/7.
+/// Размер текста по настройке системы (Dynamic Type, решение 4 плана 10) — шкала UIContentSizeCategory.
+public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
+  case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
+  case accessibility1, accessibility2, accessibility3, accessibility4, accessibility5
+  public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+  public var isAccessibilitySize: Bool { self >= .accessibility1 }
+}
+
+/// Окружение (спек §8). Слот 0 в ElementStore.environments — окружение корня: значения по умолчанию, поверх которых
+/// host пишет направление, Dynamic Type и Reduce Motion (Scene.updateEnvironment, решение 1 плана 10).
 public struct EnvironmentValues: Equatable, Sendable {
   public var font = Font()
   public var foregroundColor = RGBA.white
+  /// Направление раскладки (решение 2 плана 10): в .rightToLeft стеки, выравнивания и отступы зеркальны, текст — справа.
   public var layoutDirection = LayoutDirection.leftToRight
+  /// Dynamic Type (решение 4 плана 10): шрифты с текстовым стилем масштабируются по нему.
+  public var dynamicTypeSize = DynamicTypeSize.large
+  /// Reduce Motion (решение 5 плана 10): переходы растворяются вместо движения, соседи не съезжают (FLIP выключен).
+  public var accessibilityReduceMotion = false
   public nonisolated init() {}
 }
 
