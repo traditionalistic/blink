@@ -57,3 +57,25 @@ private struct Card: View {
   let p = try PixelHarness.render(size: (100, 100)) { DisplayListBuilder.build(snap, into: &$0) }
   #expect(p[11, 11].r < 10 && p[30, 30].r > 245 && p[30, 11].r > 200)   // угол срезан, центр и середина стороны — белые
 }
+
+/// Карточка 100×60 со скруглением 12 и отступом 16 внутри: полоса 68×28 вдали от углов, полоса во всю ширину — в углах.
+private struct Padded: View {
+  var body: some View {
+    VStack(spacing: 0) {
+      Rectangle(fill: .white).frame(height: 30)                  // касается верхних углов
+      Rectangle(fill: RGBA(r: 0, g: 0, b: 1)).frame(height: 30).padding(Insets(leading: 16, trailing: 16))   // вдали от углов
+    }
+    .frame(width: 100, height: 60)
+    .cornerRadius(12)
+  }
+}
+
+@Test @UIActor func rectsAwayFromTheCornersKeepNoShapeAndStayOpaque() {
+  var list = DisplayList()
+  DisplayListBuilder.build(snapshot(Padded()), into: &list)
+  let white = list.rects.first { $0.color0 == SIMD4(1, 1, 1, 1) }!, blue = list.rects.first { $0.color0 == SIMD4(0, 0, 1, 1) }!
+  #expect(white.shape == 1 && blue.shape == 0)
+  var frame = FrameBatches()
+  BatchBuilder.build(list, into: &frame)
+  #expect(frame.opaque.reduce(0) { $0 + Int($1.count) } == 1)   // синий — в непрозрачном проходе, белый — в прозрачном
+}

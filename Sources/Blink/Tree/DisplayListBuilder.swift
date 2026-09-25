@@ -24,14 +24,23 @@ public enum DisplayListBuilder {
         // Форма (решение 4 плана 11): скругление или неосевое экранное преобразование — край режет SDF, scissor — по
         // ограничивающему прямоугольнику; осевой прямоугольник режет scissor сам.
         var shape: ShapeClip? = nil
+        var bands: (h: Rect, v: Rect)? = nil
         if op.paint >= 0 {
           let info = s.clipShapes[Int(op.paint)]
           let screen = list.transforms[Int(info.transform)]
           if info.radii != .zero || screen.c0.y != 0 || screen.c1.x != 0 {
             shape = ShapeClip(frame: info.frame.offset(by: -list.translation), radii: info.radii, screen: screen)
           }
+          // «Крест» (решение 3 плана 11): только у формы без экранного преобразования — рамка на экране совпадает с
+          // op-пространством с точностью до сдвига скролла, уже вычтенного из frame.
+          if shape != nil, info.transform == 0 {
+            let f = info.frame.offset(by: -list.translation)
+            let r = min(info.radii.max(), min(f.size.x, f.size.y) / 2) + 1   // + 1 pt: AA-ramp инстанса не заходит в угол
+            bands = (Rect(x: f.x, y: f.y + r, width: f.size.x, height: max(0, f.size.y - 2 * r)),
+                     Rect(x: f.x + r, y: f.y, width: max(0, f.size.x - 2 * r), height: f.size.y))
+          }
         }
-        list.pushClip(scissor, shape: shape)
+        list.pushClip(scissor, shape: shape, bands: bands)
       case .popClip: list.popClip()
       case .pushScroll:
         let k = Int(op.paint)
