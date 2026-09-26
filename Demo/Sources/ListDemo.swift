@@ -31,17 +31,32 @@ struct ListRowView: View, Equatable {
 
 /// Шапка под оверлеем и список на остаток экрана; отмеченные строки — состояние экрана, а не строки: строка, ушедшая
 /// из окна List, теряет свой @State, а галочка должна пережить прокрутку. Аватар — круг (clipShape, решение 5 плана 11).
+/// Снизу — композер с материалом над списком (подложка, план 12).
 struct ListScreen: View {
   let avatars: [URL]
   @State private var checked: Set<Int> = []
   var body: some View {
-    VStack(spacing: 0) {
-      Rectangle(fill: RGBA(r: 0.12, g: 0.12, b: 0.16)).frame(height: 170)
-      List(0..<100_000, estimatedRowHeight: 64) { i in
-        ListRowView(index: i, checked: checked.contains(i), avatar: avatars[i % avatars.count])
-          .onTapGesture { if checked.contains(i) { checked.remove(i) } else { checked.insert(i) } }
-          .accessibilityAddTraits(checked.contains(i) ? .selected : [])
+    ZStack(alignment: .bottom) {
+      VStack(spacing: 0) {
+        Rectangle(fill: RGBA(r: 0.12, g: 0.12, b: 0.16)).frame(height: 170)
+        List(0..<100_000, estimatedRowHeight: 64) { i in
+          ListRowView(index: i, checked: checked.contains(i), avatar: avatars[i % avatars.count])
+            .onTapGesture { if checked.contains(i) { checked.remove(i) } else { checked.insert(i) } }
+            .accessibilityAddTraits(checked.contains(i) ? .selected : [])
+        }
       }
+      // Композер чата (план 12): строки уходят под бар с материалом — подложка размыта на лету при прокрутке.
+      HStack(spacing: 10) {
+        ZStack(alignment: .leading) {
+          Rectangle(fill: RGBA(r: 1, g: 1, b: 1, a: 0.12), radius: 18)
+          Text("Сообщение").foregroundColor(RGBA(r: 0.7, g: 0.7, b: 0.75)).padding(Insets(leading: 14))
+        }
+        .frame(height: 36)
+        .flexGrow(1)
+        Rectangle(fill: RGBA(r: 0.3, g: 0.55, b: 1), radius: 18).frame(width: 36, height: 36)
+      }
+      .padding(Insets(top: 10, leading: 12, bottom: 34, trailing: 12))
+      .background(Material(radius: 20, tint: RGBA(r: 0.1, g: 0.1, b: 0.12, a: 0.6)))
     }
     .foregroundColor(RGBA(r: 0.92, g: 0.92, b: 0.95))
   }

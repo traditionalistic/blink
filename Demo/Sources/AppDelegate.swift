@@ -13,11 +13,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
   }
 }
 
-/// Восемь сцен по тапу двумя пальцами (одиночный тап принадлежит сцене): дерево 2k нод (императивно), та же сетка
+/// Девять сцен по тапу двумя пальцами (одиночный тап принадлежит сцене): дерево 2k нод (императивно), та же сетка
 /// через View (4081 нод), 2k текстовых лейблов, список 100k строк, анимации (192 плитки, тап, drag), форма с островами
-/// UIKit (UITextField, UISwitch) и accessibility, переходы (вставка, удаление, сдвиг соседей), 20k rect в DisplayList.
+/// UIKit (UITextField, UISwitch) и accessibility, переходы (вставка, удаление, сдвиг соседей), эффекты (compositingGroup,
+/// blur, материал подложки), 20k rect в DisplayList.
 final class DemoViewController: UIViewController {
-  private enum Mode: String, CaseIterable { case tree, declarative, text, list, anim, form, transitions, stress }
+  private enum Mode: String, CaseIterable { case tree, declarative, text, list, anim, form, transitions, effects, stress }
   private var loop: FrameLoop?
   private var overlayTimer: Timer?
   private let stress = StressScene(count: 20_000)
@@ -28,6 +29,7 @@ final class DemoViewController: UIViewController {
   private let anim = AnimDemo(viewport: SIMD2(393, 852))
   private let form = FormDemo(viewport: SIMD2(393, 852))
   private let transitions = TransitionsDemo(viewport: SIMD2(393, 852))
+  private let effects = EffectsDemo(viewport: SIMD2(393, 852))
   /// Стартовая сцена — аргумент запуска `-BlinkScene list` (UserDefaults читает его сам): профилирование и
   /// UI-автоматизация (Maestro не умеет тап двумя пальцами). Без аргумента — tree.
   private var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "BlinkScene") ?? "") ?? .tree
@@ -35,8 +37,8 @@ final class DemoViewController: UIViewController {
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
-    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions
-    Task { @UIActor in tree.stop(); decl.stop(); text.stop(); list.stop(); anim.stop(); form.stop(); transitions.stop() }
+    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects
+    Task { @UIActor in tree.stop(); decl.stop(); text.stop(); list.stop(); anim.stop(); form.stop(); transitions.stop(); effects.stop() }
   }
 
   override func loadView() { view = BlinkHostView(frame: .zero) }
@@ -70,10 +72,10 @@ final class DemoViewController: UIViewController {
     label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + 8, width: 270, height: 106)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
-    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions
+    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects
     Task { @UIActor in
       tree.scene.viewport = vp; decl.scene.viewport = vp; text.scene.viewport = vp; list.scene.viewport = vp
-      anim.scene.viewport = vp; form.scene.viewport = vp; transitions.scene.viewport = vp
+      anim.scene.viewport = vp; form.scene.viewport = vp; transitions.scene.viewport = vp; effects.scene.viewport = vp
     }
   }
 
@@ -87,7 +89,7 @@ final class DemoViewController: UIViewController {
   /// подключаются с вводом (скрытые UIScrollView, жесты, острова, accessibility), остальные сцены — только рендер.
   private func attachScene() {
     loop?.stop()
-    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, mode = mode
+    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, mode = mode
     Task { @UIActor in
       if mode == .tree { tree.start() } else { tree.stop() }
       if mode == .declarative { decl.start() } else { decl.stop() }
@@ -96,6 +98,7 @@ final class DemoViewController: UIViewController {
       if mode == .anim { anim.start() } else { anim.stop() }
       if mode == .form { form.start() }
       if mode == .transitions { transitions.start() }
+      if mode == .effects { effects.start() }
     }
     let host = view as! BlinkHostView
     switch mode {
@@ -106,6 +109,7 @@ final class DemoViewController: UIViewController {
     case .anim: loop = try! host.attach(scene: anim.scene)
     case .form: loop = try! host.attach(scene: form.scene)
     case .transitions: loop = try! host.attach(scene: transitions.scene)
+    case .effects: loop = try! host.attach(scene: effects.scene)
     case .stress: loop = try! host.attach(stress)
     }
   }
@@ -157,6 +161,12 @@ final class DemoViewController: UIViewController {
     case .transitions:
       let u = transitions.scene.stats
       label.text = String(format: " transitions  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
+                          ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
+                          ms(r.average(.encode)), ms(r.p99(.encode)))
+    case .effects:
+      let u = effects.scene.stats
+      label.text = String(format: " effects  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
                           r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
                           ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))

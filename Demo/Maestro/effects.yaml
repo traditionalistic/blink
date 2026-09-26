@@ -1,0 +1,17 @@
+# Сцена effects (подпроект 12): пары с группой и без, размытие по тапу, панель с материалом над полосами.
+# Запуск: MAESTRO effects effects.yaml
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Размыть"
+    timeout: 10000
+- takeScreenshot: effects-initial
+- tapOn: "Размыть"
+- waitForAnimationToEnd:
+    timeout: 3000
+- takeScreenshot: effects-blurred
+- swipe:
+    start: 48%, 63%
+    end: 48%, 35%
+    duration: 800
+- takeScreenshot: effects-dragged
