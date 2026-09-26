@@ -156,6 +156,12 @@ extension View {
     .init(material: material, radius: cornerRadius, content: self)
   }
 
+  /// Заливка под содержимым по его рамке (как `.background(color, in: RoundedRectangle(cornerRadius:))` у SwiftUI):
+  /// пузырь по тексту, плашка по кнопке. Решение 6 плана 13.
+  public func background(_ color: RGBA, cornerRadius: Float = 0) -> _GroupModifier<Self> {
+    .init(paint: PaintProps(fill: color, radii: SIMD4(repeating: cornerRadius)), content: self)
+  }
+
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
   public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }
 

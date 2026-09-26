@@ -13,12 +13,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
   }
 }
 
-/// Девять сцен по тапу двумя пальцами (одиночный тап принадлежит сцене): дерево 2k нод (императивно), та же сетка
+/// Десять сцен по тапу двумя пальцами (одиночный тап принадлежит сцене): дерево 2k нод (императивно), та же сетка
 /// через View (4081 нод), 2k текстовых лейблов, список 100k строк, анимации (192 плитки, тап, drag), форма с островами
 /// UIKit (UITextField, UISwitch) и accessibility, переходы (вставка, удаление, сдвиг соседей), эффекты (compositingGroup,
-/// blur, материал подложки), 20k rect в DisplayList.
+/// blur, материал подложки), чат (лента прижата к низу, подгрузка старых, входящие, «↓», композер-остров), 20k rect в
+/// DisplayList.
 final class DemoViewController: UIViewController {
-  private enum Mode: String, CaseIterable { case tree, declarative, text, list, anim, form, transitions, effects, stress }
+  private enum Mode: String, CaseIterable { case tree, declarative, text, list, anim, form, transitions, effects, chat, stress }
   private var loop: FrameLoop?
   private var overlayTimer: Timer?
   private let stress = StressScene(count: 20_000)
@@ -30,6 +31,7 @@ final class DemoViewController: UIViewController {
   private let form = FormDemo(viewport: SIMD2(393, 852))
   private let transitions = TransitionsDemo(viewport: SIMD2(393, 852))
   private let effects = EffectsDemo(viewport: SIMD2(393, 852))
+  private let chat = ChatDemo(viewport: SIMD2(393, 852))
   /// Стартовая сцена — аргумент запуска `-BlinkScene list` (UserDefaults читает его сам): профилирование и
   /// UI-автоматизация (Maestro не умеет тап двумя пальцами). Без аргумента — tree.
   private var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "BlinkScene") ?? "") ?? .tree
@@ -37,8 +39,8 @@ final class DemoViewController: UIViewController {
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
-    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects
-    Task { @UIActor in tree.stop(); decl.stop(); text.stop(); list.stop(); anim.stop(); form.stop(); transitions.stop(); effects.stop() }
+    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, chat = chat
+    Task { @UIActor in tree.stop(); decl.stop(); text.stop(); list.stop(); anim.stop(); form.stop(); transitions.stop(); effects.stop(); chat.stop() }
   }
 
   override func loadView() { view = BlinkHostView(frame: .zero) }
@@ -72,10 +74,11 @@ final class DemoViewController: UIViewController {
     label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + 8, width: 270, height: 106)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
-    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects
+    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, chat = chat
     Task { @UIActor in
       tree.scene.viewport = vp; decl.scene.viewport = vp; text.scene.viewport = vp; list.scene.viewport = vp
       anim.scene.viewport = vp; form.scene.viewport = vp; transitions.scene.viewport = vp; effects.scene.viewport = vp
+      chat.scene.viewport = vp
     }
   }
 
@@ -85,11 +88,12 @@ final class DemoViewController: UIViewController {
     attachScene()
   }
 
-  /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop(). list, anim, form, transitions
-  /// и effects подключаются с вводом (скрытые UIScrollView, жесты, острова, accessibility), остальные сцены — только рендер.
+  /// Новый FrameLoop на каждое переключение: FrameLoop не умеет start() после stop(). list, anim, form, transitions,
+  /// effects и chat подключаются с вводом (скрытые UIScrollView, жесты, острова, accessibility), остальные сцены —
+  /// только рендер.
   private func attachScene() {
     loop?.stop()
-    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, mode = mode
+    let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, chat = chat, mode = mode
     Task { @UIActor in
       if mode == .tree { tree.start() } else { tree.stop() }
       if mode == .declarative { decl.start() } else { decl.stop() }
@@ -99,6 +103,7 @@ final class DemoViewController: UIViewController {
       if mode == .form { form.start() }
       if mode == .transitions { transitions.start() }
       if mode == .effects { effects.start() }
+      if mode == .chat { chat.start() }
     }
     let host = view as! BlinkHostView
     switch mode {
@@ -110,6 +115,7 @@ final class DemoViewController: UIViewController {
     case .form: loop = try! host.attach(scene: form.scene)
     case .transitions: loop = try! host.attach(scene: transitions.scene)
     case .effects: loop = try! host.attach(scene: effects.scene)
+    case .chat: loop = try! host.attach(scene: chat.scene)
     case .stress: loop = try! host.attach(stress)
     }
   }
@@ -170,6 +176,11 @@ final class DemoViewController: UIViewController {
                           r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
                           ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
+    case .chat:
+      let u = chat.scene.stats
+      label.text = String(format: " chat  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+                          ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .stress:
       label.text = String(format: " stress 20k  fps %.0f\n encode avg %.2f ms  p99 %.2f ms", r.fps, ms(r.average(.encode)), ms(r.p99(.encode)))
     }

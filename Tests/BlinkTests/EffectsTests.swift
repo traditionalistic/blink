@@ -70,6 +70,12 @@ private struct Probe: _Island {
   #expect(snap.ops.map(\.kind) == [.rect] && snap.paint[Int(snap.ops[0].paint)].fill.a == 1)
 }
 
+@Test @UIActor func colorBackgroundHugsItsContent() {
+  let snap = snapshot(Rectangle(fill: .clear).frame(width: 60, height: 30).background(.white, cornerRadius: 8))
+  #expect(snap.ops.map(\.kind) == [.rect] && snap.ops[0].frame.size == SIMD2(60, 30))
+  #expect(snap.paint[Int(snap.ops[0].paint)].fill == .white && snap.paint[Int(snap.ops[0].paint)].radii == SIMD4(repeating: 8))
+}
+
 @Test @UIActor func islandInsideAGroupKeepsItsFullOpacity() {
   let snap = snapshot(Probe().frame(width: 40, height: 20).compositingGroup().opacity(0.5))
   #expect(snap.islands.count == 1 && snap.islands[0].opacity == 0.5)   // UIView в текстуру не входит

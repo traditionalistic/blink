@@ -1,0 +1,29 @@
+# Сцена chat (подпроект 13): отправка, прокрутка вверх (подгрузка старых без прыжка), «↓» к низу.
+# Запуск: MAESTRO chat chat.yaml
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Отправить"
+    timeout: 10000
+- takeScreenshot: chat-initial
+- tapOn:
+    id: "chat-field"
+- inputText: "Привет из Maestro"
+- tapOn: "Отправить"
+- assertVisible: "Привет из Maestro"
+- takeScreenshot: chat-sent
+- swipe:
+    start: 50%, 35%
+    end: 50%, 80%
+- swipe:
+    start: 50%, 35%
+    end: 50%, 80%
+- extendedWaitUntil:
+    visible: "↓"
+    timeout: 5000
+- takeScreenshot: chat-scrolled
+- tapOn: "↓"
+- extendedWaitUntil:
+    visible: "Привет из Maestro"
+    timeout: 5000
+- takeScreenshot: chat-bottom
