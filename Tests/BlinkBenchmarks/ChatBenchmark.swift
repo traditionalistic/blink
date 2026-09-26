@@ -57,6 +57,12 @@ final class ChatBenchmark: XCTestCase {
     XCTAssertEqual(margins, SIMD2(59, 60), "лента без отступов: settle мерили вхолостую")
     XCTAssertEqual(settle, 0, "settleSafeArea аллоцирует")
     XCTAssertEqual(quiet, 0, "тихий commit с safe area аллоцирует")
+    #if os(macOS) && !DEBUG
+    // Perf HIGH финальной волны плана 14: List с соседом в блоке builder'а шёл обобщённым путём (TupleView на parameter
+    // pack не специализируется) — 0.096 / 0.073 ms; с _Tuple2View/_Tuple3View — 0.038 / 0.015 ms на Mac. Запас ≥ 2×.
+    XCTAssertLessThan(append, 0.00008, "chat 1k: append > 0.08 ms — List с соседом снова на обобщённом пути?")
+    XCTAssertLessThan(prepend, 0.00004, "chat 1k: prepend > 0.04 ms — List с соседом снова на обобщённом пути?")
+    #endif
     #if os(iOS) && !targetEnvironment(simulator)
     XCTAssertLessThan(append, 0.004, "chat 1k: append commit > 4 ms")
     XCTAssertLessThan(prepend, 0.004, "chat 1k: prepend commit > 4 ms")

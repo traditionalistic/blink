@@ -44,8 +44,30 @@ public struct TupleView<each T: View>: PrimitiveView {
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, _) = r.match(Self.self, node: nil) { nil }
     r.children(of: e) { r in
-      for child in repeat each view.value { r.child(child) }
+      repeat r.child(each view.value)
     }
+    r.finish(e)
+  }
+}
+
+/// Два и три ребёнка в блоке builder'а — как TupleView, без parameter pack (решение perf HIGH финальной волны плана
+/// 14): pack в `_reconcile` через границу модуля не специализируется даже с CMO, и `r.child` каждого ребёнка шёл
+/// обобщённым путём — List с соседом (`.safeAreaInset`, композер в VStack) платил 2.5× на `chat 1k`. Фиксированная
+/// арность специализируется. ponytail: 4+ детей — TupleView (обобщённый путь); апгрейд — ещё арности по замеру.
+public struct _Tuple2View<A: View, B: View>: PrimitiveView {
+  let a: A, b: B
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, _) = r.match(Self.self, node: nil) { nil }
+    r.children(of: e) { r in r.child(view.a); r.child(view.b) }
+    r.finish(e)
+  }
+}
+
+public struct _Tuple3View<A: View, B: View, C: View>: PrimitiveView {
+  let a: A, b: B, c: C
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, _) = r.match(Self.self, node: nil) { nil }
+    r.children(of: e) { r in r.child(view.a); r.child(view.b); r.child(view.c) }
     r.finish(e)
   }
 }
@@ -85,6 +107,10 @@ extension Optional: View where Wrapped: View {
 @UIActor @resultBuilder public enum ViewBuilder {
   public static func buildBlock() -> EmptyView { EmptyView() }
   public static func buildBlock<V: View>(_ v: V) -> V { v }
+  public static func buildBlock<A: View, B: View>(_ a: A, _ b: B) -> _Tuple2View<A, B> { .init(a: a, b: b) }
+  public static func buildBlock<A: View, B: View, C: View>(_ a: A, _ b: B, _ c: C) -> _Tuple3View<A, B, C> {
+    .init(a: a, b: b, c: c)
+  }
   public static func buildBlock<each C: View>(_ c: repeat each C) -> TupleView<repeat each C> { TupleView((repeat each c)) }
   public static func buildEither<A: View, B: View>(first: A) -> _ConditionalContent<A, B> { .init(storage: .first(first)) }
   public static func buildEither<A: View, B: View>(second: B) -> _ConditionalContent<A, B> { .init(storage: .second(second)) }
