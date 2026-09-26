@@ -1,18 +1,48 @@
 import Testing
+import CoreText
+import Foundation
 @testable import Blink
 
 private let body = Font(size: 17)
 private func shape(_ s: String, _ spans: [TextSpan] = [], width: Float = .infinity, alignment: TextAlignment = .leading,
-                   lineSpacing: Float = 0, reserve: SIMD2<Float> = .zero) -> ShapedText {
-  TextShaper.shape(TextProps(s, font: body, spans: ContiguousArray(spans), alignment: alignment, lineSpacing: lineSpacing,
-                             trailingReserve: reserve), maxWidth: width)
+                   lineSpacing: Float = 0, reserve: SIMD2<Float> = .zero, maxLines: Int32 = 0, rtl: Bool = false) -> ShapedText {
+  TextShaper.shape(TextProps(s, font: body, maxLines: maxLines, rightToLeft: rtl, spans: ContiguousArray(spans),
+                             alignment: alignment, lineSpacing: lineSpacing, trailingReserve: reserve), maxWidth: width)
+}
+/// x первого глифа символа c (id сверяется в шрифте самого глифа).
+private func x(of c: Character, in t: ShapedText) -> Float {
+  t.glyphs.first { g in
+    var u = Array(String(c).utf16), id = CGGlyph(0)
+    CTFontGetGlyphsForCharacters(FontTable.shared.entry(g.font).font, &u, &id, 1)
+    return g.id == id
+  }!.position.x
+}
+/// UTF-16 диапазон подстроки.
+private func u16(_ s: String, _ sub: String) -> Range<Int> {
+  let r = s.range(of: sub)!
+  return s.utf16.distance(from: s.utf16.startIndex, to: r.lowerBound)..<s.utf16.distance(from: s.utf16.startIndex, to: r.upperBound)
 }
 private let red = RGBA(r: 1, g: 0, b: 0, a: 1)
 
+/// Оракул — CoreText напрямую, как прежний простой путь: позиции глифов строки и типографские размеры, округлённые вверх.
+/// Спан без смены шрифта (цвет, ссылка) шейпинг не меняет.
 @Test func plainTextKeepsThePreviousShape() {
-  let a = TextShaper.shape(TextProps("Привет, мир", font: body), maxWidth: .infinity)
-  let b = shape("Привет, мир")
-  #expect(a.size == b.size && a.glyphs.count == b.glyphs.count && b.colors.count == 1 && b.decorations.isEmpty && b.links.isEmpty)
+  let text = "Привет, мир"
+  let attrs = [kCTFontAttributeName as NSAttributedString.Key: FontTable.shared.ctFont(for: body)]
+  let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+  var asc: CGFloat = 0, desc: CGFloat = 0, lead: CGFloat = 0
+  let w = Float(CTLineGetTypographicBounds(line, &asc, &desc, &lead) - CTLineGetTrailingWhitespaceWidth(line))
+  var xs: [Float] = []
+  for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+    var pos = [CGPoint](repeating: .zero, count: CTRunGetGlyphCount(run))
+    CTRunGetPositions(run, CFRange(), &pos)
+    xs += pos.map { Float($0.x) }
+  }
+  let b = shape(text)
+  #expect(b.size == SIMD2(w.rounded(.up), (Float(asc) + Float(desc + lead)).rounded(.up)) && b.glyphs.map(\.position.x) == xs)
+  #expect(b.colors.count == 1 && b.decorations.isEmpty && b.links.isEmpty && b.glyphs.allSatisfy { $0.color == 0 })
+  let colored = shape(text, [TextSpan(range: 0..<6, attributes: TextAttributes(color: red, link: "x"))])
+  #expect(colored.size == b.size && colored.glyphs.map(\.position) == b.glyphs.map(\.position))
 }
 
 @Test func boldSpanUsesAHeavierFontAndIsWider() {
@@ -88,4 +118,66 @@ private let red = RGBA(r: 1, g: 0, b: 0, a: 1)
   let t = last(.trailing, rtl: false), l = last(.leading, rtl: true), r = last(.trailing, rtl: true)
   #expect(abs(t.x1 - (t.width - 40)) < 1 && abs(l.x1 - l.width) < 1 && abs(r.x0 - 40) < 1)
   #expect(abs(t.underline - t.x0) < 0.5 && abs(l.underline - l.x0) < 0.5 && abs(r.underline - r.x0) < 0.5)
+}
+
+/// Кусок спана встречного направления (URL в абзаце на иврите, иврит в латинском) — прямоугольник по его глифам.
+@Test func aSpanAgainstTheParagraphDirectionKeepsItsRect() {
+  let t = "שלום https://x.com עולם", r = u16(t, "https://x.com"), url = shape("https://x.com").lastLineWidth
+  for rtl in [false, true] {
+    let s = shape(t, [TextSpan(range: r, attributes: TextAttributes(underline: true, link: "u"))], rtl: rtl)
+    #expect(s.links.count == 1 && abs(s.links[0].rect.size.x - url) < 2 && abs(s.links[0].rect.origin.x - x(of: "h", in: s)) < 0.01)
+    #expect(s.decorations.count == 1 && s.decorations[0].rect.origin.x == s.links[0].rect.origin.x)
+  }
+  let h = "abc אבג def", word = shape("אבג").lastLineWidth
+  let s = shape(h, [TextSpan(range: u16(h, "אבג"), attributes: TextAttributes(background: red, link: "h"))])
+  #expect(s.links.count == 1 && abs(s.links[0].rect.size.x - word) < 2 && abs(s.decorations[0].rect.size.x - word) < 2)
+}
+
+/// Усечение по maxLines: скрытые символы глифов не имеют — ни оформления, ни ссылки; «…» ничьим куском не становится.
+@Test func truncatedTextCoversOnlyVisibleGlyphs() {
+  let t = "aaaa bbbb cccc dddd eeee ffff gggg"
+  func link(_ r: Range<Int>) -> ShapedText {
+    shape(t, [TextSpan(range: r, attributes: TextAttributes(background: red, link: "l"))], width: 90, maxLines: 1)
+  }
+  let hidden = link(u16(t, "gggg"))
+  #expect(hidden.links.isEmpty && hidden.decorations.isEmpty)
+  let visible = shape(t, width: 90, maxLines: 1).glyphs.count - 1   // видимые символы (ASCII: глиф на символ) без «…»
+  let atCut = link(visible..<t.utf16.count)                          // «…» несёт индекс первого скрытого — этого спана
+  #expect(atCut.links.isEmpty && atCut.decorations.isEmpty)
+  let partial = link(2..<visible + 2), ellipsis = partial.glyphs.last!.position.x
+  #expect(partial.links.count == 1 && abs(partial.links[0].rect.origin.x - partial.glyphs[2].position.x) < 0.01)
+  #expect(partial.links[0].rect.maxX <= ellipsis + 0.01 && partial.links[0].rect.maxX > ellipsis - 20)
+}
+
+@Test func negativeLineSpacingActsAsZero() {
+  #expect(shape("a\nb", lineSpacing: -100).size.y == shape("a\nb").size.y)
+}
+
+/// Хвост при усечении по maxLines встаёт в последнюю строку: «…» — под ширину без резерва.
+@Test func truncatedLastLineMakesRoomForTheReserve() {
+  let s = shape("aaaa bbbb cccc dddd", width: 90, reserve: SIMD2(40, 14), maxLines: 1)
+  #expect(s.lineCount == 1 && s.size.y == shape("a").size.y && s.lastLineWidth + 40 <= 90 && s.size.x <= 90)
+}
+
+/// Решение контроллера: цели ссылок — в порядке первого появления, одинаковые строки — один индекс.
+@Test func linkTargetsFollowFirstAppearance() {
+  let s = shape("b a b c", [TextSpan(range: 0..<1, attributes: TextAttributes(link: "B")),
+                            TextSpan(range: 2..<3, attributes: TextAttributes(link: "A")),
+                            TextSpan(range: 4..<5, attributes: TextAttributes(link: "B")),
+                            TextSpan(range: 6..<7, attributes: TextAttributes(link: "C"))])
+  #expect(s.linkTargets == ["B", "A", "C"] && s.links.map(\.link) == [0, 1, 0, 2])
+}
+
+@Test func resolvedFontKeepsItalicAndDesign() {
+  let f = Font.system(.body, italic: true, design: .monospaced).resolved(for: .accessibility5)
+  #expect(f.italic && f.design == .monospaced && f.textStyle == nil)
+}
+
+@Test func lastLineWidthExcludesTrailingWhitespace() {
+  #expect(shape("ok   ").lastLineWidth == shape("ok").lastLineWidth && shape("ok\n").lastLineWidth == shape("ok").lastLineWidth)
+}
+
+/// RenderTree.sameProps сравнивает поля TextProps списком: новое поле без правки там — устаревший шейпинг.
+@Test func renderTreeComparesEveryTextPropsField() {
+  #expect(Mirror(reflecting: TextProps("")).children.count == 8)
 }

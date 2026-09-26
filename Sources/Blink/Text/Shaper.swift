@@ -3,7 +3,7 @@ import Foundation
 
 /// Текст ноды: строка, шрифт, лимит строк (0 — без лимита), RTL-раскладка, спаны с атрибутами, выравнивание строк,
 /// межстрочный интервал и резерв хвоста (решение 1 плана 15). Цвет текста — paint.fill ноды (решение 6); цвета спанов —
-/// палитра `ShapedText.colors`.
+/// палитра `ShapedText.colors`. Новое поле — добавь и в сравнение `RenderTree.sameProps`.
 public struct TextProps: Hashable, Sendable {
   public var string: String
   public var font: Font
@@ -157,25 +157,25 @@ public enum TextShaper {
         var n = max(1, CTTypesetterSuggestLineBreak(ts, start, limit))
         var line: CTLine
         if p.maxLines > 0, lineCount == p.maxLines - 1, start + n < length {
-          // Остаток не влезает в лимит строк: вся оставшаяся строка, усечённая с «…» под limit.
+          // Остаток не влезает в лимит строк: вся оставшаяся строка, усечённая с «…» под limit; с хвостом — под
+          // limit − reserve.x, чтобы хвост встал в эту же строку, а не под лимит. «…» помечен: он не текст спанов.
           line = CTTypesetterCreateLine(ts, CFRange(location: start, length: length - start))
-          let token = CTLineCreateWithAttributedString(NSAttributedString(string: "\u{2026}", attributes: attrs))
-          line = CTLineCreateTruncatedLine(line, limit, .end, token) ?? line
+          var tokenAttrs = attrs
+          tokenAttrs[Styled.ellipsis] = true
+          let token = CTLineCreateWithAttributedString(NSAttributedString(string: "\u{2026}", attributes: tokenAttrs))
+          let r = p.trailingReserve.x
+          line = CTLineCreateTruncatedLine(line, r > 0 && r < maxWidth ? limit - Double(r) : limit, .end, token) ?? line
           n = length - start
         } else {
           line = CTTypesetterCreateLine(ts, CFRange(location: start, length: n))
         }
         var asc: CGFloat = 0, desc: CGFloat = 0, lead: CGFloat = 0
         let w = Float(CTLineGetTypographicBounds(line, &asc, &desc, &lead) - CTLineGetTrailingWhitespaceWidth(line))
-        if lineCount > 0 { y += p.lineSpacing }
-        let top = y
+        if lineCount > 0 { y += max(0, p.lineSpacing) }   // отрицательный — как 0 (как у NSParagraphStyle)
+        let box = LineBox(top: y, baseline: y + Float(asc), height: Float(asc + desc + lead), width: w)
         y += Float(asc)
         if tracksLines { lines.append(Line(glyph: glyphs.count, decoration: decorations.count, link: links.count, width: w)) }
-        appendRuns(of: line, baseline: y, colors: styled.colorAt, into: &glyphs)
-        if !styled.spans.isEmpty {
-          styled.decorate(line, start..<start + n, top: top, baseline: y, height: Float(asc + desc + lead), width: w,
-                          into: &decorations, &links)
-        }
+        appendRuns(of: line, box, styled, into: &glyphs, &decorations, &links)
         y += Float(desc + lead)
         width = max(width, w)
         last = w
@@ -207,6 +207,12 @@ public enum TextShaper {
   /// Начало строки в массивах глифов, оформления и ссылок; ширина для выравнивания и сдвиг хвоста в RTL.
   private struct Line { var glyph: Int, decoration: Int, link: Int, width: Float, pad: Float = 0 }
 
+  /// Строка в координатах текста: верх, baseline, высота (ascent + descent + leading), видимая ширина без пробелов конца.
+  private struct LineBox { var top: Float, baseline: Float, height: Float, width: Float }
+
+  /// Бегущий кусок спана: глифы подряд в визуальном порядке с одним спаном (−1 — без оформления и ссылки), x-экстент.
+  private struct Piece { var span: Int32 = -1, x0: Float = 0, x1: Float = 0 }
+
   /// Спан, готовый к шейпингу: диапазон в пределах текста, его CTFont, индексы палитры (0 — нет) и ссылки (−1 — нет).
   private struct ResolvedSpan {
     var range: Range<Int>
@@ -219,10 +225,14 @@ public enum TextShaper {
   /// Спаны текста (решение 2 плана 15): палитра уникальных цветов по порядку появления, цели ссылок, индекс цвета на
   /// каждую UTF-16 позицию (пусто — цветов нет).
   private struct Styled {
+    /// Метка run'а «…» усечения: у него индекс первого скрытого символа, но оформления и ссылок на нём нет.
+    static let ellipsis = NSAttributedString.Key("BlinkTruncationToken")
     var spans: [ResolvedSpan] = []
     var palette = ShapedText.noColors
     var targets: [String] = []
     var colorAt: [UInt16] = []
+    /// Индекс спана с оформлением или ссылкой на UTF-16 позицию (−1 — нет); пусто — таких спанов нет.
+    var spanAt: [Int32] = []
 
     /// Строка с CTFont на каждый спан, чей шрифт отличается от шрифта текста (спан только с цветом run не режет).
     mutating func resolve(_ p: TextProps, font: CTFont, length: Int) -> NSAttributedString {
@@ -250,6 +260,10 @@ public enum TextShaper {
           link = targets.firstIndex(of: t) ?? targets.count
           if link == targets.count { targets.append(t) }
         }
+        if background != 0 || a.underline || a.strikethrough || link >= 0 {
+          if spanAt.isEmpty { spanAt = [Int32](repeating: -1, count: length) }
+          for i in lo..<hi { spanAt[i] = Int32(spans.count) }
+        }
         spans.append(ResolvedSpan(range: lo..<hi, font: ct, attributes: a, color: color, background: background, link: link))
       }
       return s
@@ -263,36 +277,27 @@ public enum TextShaper {
       return UInt16(palette.count - 1)
     }
 
-    /// Оформление и ссылки спанов на строке line (UTF-16 диапазон range): x — от offset'а начала до конца куска спана,
-    /// в пределах видимой части [0, width] (пробелы конца строки не оформляются); фон и ссылка — на высоту строки.
-    /// ponytail: x-интервал — по крайним offset'ам; кусок спана со смешанным направлением (bidi) накроет и чужой
-    /// текст между ними. Апгрейд — прямоугольник на run (CTRunGetStringRange + CTRunGetTypographicBounds).
-    func decorate(_ line: CTLine, _ range: Range<Int>, top: Float, baseline: Float, height: Float, width: Float,
-                  into decorations: inout ContiguousArray<TextDecoration>, _ links: inout ContiguousArray<TextLinkRect>) {
-      var j = 0
-      while j < spans.count {
-        let s = spans[j]
-        j += 1
-        let a = s.attributes
-        let lo = max(s.range.lowerBound, range.lowerBound), hi = min(s.range.upperBound, range.upperBound)
-        guard lo < hi, s.background != 0 || a.underline || a.strikethrough || s.link >= 0 else { continue }
-        let o0 = Float(CTLineGetOffsetForStringIndex(line, lo, nil)), o1 = Float(CTLineGetOffsetForStringIndex(line, hi, nil))
-        let x0 = max(0, min(o0, o1)), x1 = min(width, max(o0, o1))
-        guard x1 > x0 else { continue }
-        let box = Rect(x: x0, y: top, width: x1 - x0, height: height)
-        if s.background != 0 { decorations.append(TextDecoration(rect: box, color: s.background, kind: .background)) }
-        let t = max(1, Float(CTFontGetUnderlineThickness(s.font)))
-        if a.underline {
-          let y = baseline - Float(CTFontGetUnderlinePosition(s.font)) - t / 2
-          decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: s.color, kind: .underline))
-        }
-        if a.strikethrough {
-          let y = baseline - Float(CTFontGetXHeight(s.font)) / 2 - t / 2
-          decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: s.color,
-                                            kind: .strikethrough))
-        }
-        if s.link >= 0 { links.append(TextLinkRect(rect: box, link: UInt16(s.link))) }
+    /// Оформление и ссылки куска спана (x-экстент его глифов на строке) в пределах видимой части [0, width]: пробелы
+    /// конца строки не оформляются. Фон и ссылка — на высоту строки; линии — по метрикам CTFont спана.
+    func emit(_ p: Piece, _ box: LineBox, into decorations: inout ContiguousArray<TextDecoration>,
+              _ links: inout ContiguousArray<TextLinkRect>) {
+      guard p.span >= 0 else { return }
+      let x0 = max(0, p.x0), x1 = min(box.width, p.x1)
+      guard x1 > x0 else { return }
+      let s = spans[Int(p.span)], a = s.attributes
+      let rect = Rect(x: x0, y: box.top, width: x1 - x0, height: box.height)
+      if s.background != 0 { decorations.append(TextDecoration(rect: rect, color: s.background, kind: .background)) }
+      let t = max(1, Float(CTFontGetUnderlineThickness(s.font)))
+      if a.underline {
+        let y = box.baseline - Float(CTFontGetUnderlinePosition(s.font)) - t / 2
+        decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: s.color, kind: .underline))
       }
+      if a.strikethrough {
+        let y = box.baseline - Float(CTFontGetXHeight(s.font)) / 2 - t / 2
+        decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: s.color,
+                                          kind: .strikethrough))
+      }
+      if s.link >= 0 { links.append(TextLinkRect(rect: rect, link: UInt16(s.link))) }
     }
   }
 
@@ -316,9 +321,16 @@ public enum TextShaper {
     }
   }
 
-  /// colors — индекс палитры на UTF-16 позицию (пусто — все 0): глиф берёт цвет первого символа своего кластера.
-  private static func appendRuns(of line: CTLine, baseline: Float, colors: [UInt16], into glyphs: inout ContiguousArray<Glyph>) {
+  /// Глифы строки. Цвет глифа — по индексу первого символа его кластера (`Styled.colorAt`). Оформление и ссылки — по
+  /// кускам: run'ы строки и глифы в них CoreText отдаёт в визуальном порядке (слева направо, и у RTL-run'ов), поэтому
+  /// глифы одного спана подряд — один кусок, x-экстент — от их позиций и advance'ов. Спан, разнесённый bidi на части,
+  /// даёт прямоугольник на часть; скрытые усечением символы глифов не имеют, «…» — ни в одном куске (цвет у него — как у
+  /// первого скрытого символа).
+  private static func appendRuns(of line: CTLine, _ box: LineBox, _ styled: Styled, into glyphs: inout ContiguousArray<Glyph>,
+                                 _ decorations: inout ContiguousArray<TextDecoration>, _ links: inout ContiguousArray<TextLinkRect>) {
     let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+    let colors = styled.colorAt, spanAt = styled.spanAt
+    var piece = Piece()
     for run in runs {
       let c = CTRunGetGlyphCount(run)
       guard c > 0 else { continue }
@@ -328,19 +340,35 @@ public enum TextShaper {
       var ids = [CGGlyph](repeating: 0, count: c), pos = [CGPoint](repeating: .zero, count: c)
       CTRunGetGlyphs(run, CFRange(), &ids)
       CTRunGetPositions(run, CFRange(), &pos)
-      var chars: [CFIndex] = []
-      if !colors.isEmpty {
+      var chars: [CFIndex] = [], advances: [CGSize] = []
+      if !colors.isEmpty || !spanAt.isEmpty {
         chars = [CFIndex](repeating: 0, count: c)
         CTRunGetStringIndices(run, CFRange(), &chars)
+      }
+      let ownText = attrs[Styled.ellipsis.rawValue as CFString] == nil   // не «…» усечения
+      if !spanAt.isEmpty {
+        advances = [CGSize](repeating: .zero, count: c)
+        CTRunGetAdvances(run, CFRange(), &advances)
       }
       glyphs.reserveCapacity(glyphs.count + c)
       for i in 0..<c {
         // Позиции run'а — от origin строки, y вверх; у нас y вниз от верха текста.
-        var g = Glyph(id: ids[i], font: slot, position: SIMD2(Float(pos[i].x), baseline - Float(pos[i].y)))
+        var g = Glyph(id: ids[i], font: slot, position: SIMD2(Float(pos[i].x), box.baseline - Float(pos[i].y)))
         // «…» усечения CoreText относит к первому скрытому символу — цвет его спана; проверка границ — страховка.
-        if !chars.isEmpty, chars[i] >= 0, chars[i] < colors.count { g.color = colors[chars[i]] }
+        if !colors.isEmpty, chars[i] >= 0, chars[i] < colors.count { g.color = colors[chars[i]] }
         glyphs.append(g)
+        guard !spanAt.isEmpty else { continue }
+        let span: Int32 = ownText && chars[i] >= 0 && chars[i] < spanAt.count ? spanAt[chars[i]] : -1
+        let x0 = g.position.x, x1 = x0 + Float(advances[i].width)
+        if span == piece.span {
+          piece.x0 = min(piece.x0, x0)
+          piece.x1 = max(piece.x1, x1)
+        } else {
+          styled.emit(piece, box, into: &decorations, &links)
+          piece = Piece(span: span, x0: x0, x1: x1)
+        }
       }
     }
+    styled.emit(piece, box, into: &decorations, &links)
   }
 }
