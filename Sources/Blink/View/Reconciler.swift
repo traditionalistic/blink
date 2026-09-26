@@ -32,6 +32,8 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   var transactions: [Int32: Animation] = [:]
   /// Острова сцены (решение 7 плана 7). nil — реконсиляция без Scene: остров в ней — ошибка программиста.
   var islands: IslandRegistry?
+  /// Очередь отложенных действий сцены (решение 1 плана 13). nil — реконсиляция без Scene: onAppear не зовутся.
+  var hooks: SceneHooks?
 
   public init(owner: (any Invalidating)? = nil) { self.owner = owner }
 

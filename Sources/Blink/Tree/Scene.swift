@@ -54,6 +54,9 @@ import Synchronization
   private nonisolated let mirrorObserver = Mutex<(@Sendable () -> Void)?>(nil)
   /// Острова сцены (решение 7 плана 7): реконсиляция пишет, host на main читает.
   public nonisolated let islands = IslandRegistry()
+  /// Отложенные действия (onAppear/onDisappear, действия наблюдателей скролла) и реестры наблюдателей и refresh
+  /// (решения 1, 5 плана 13): commit разбирает очередь последним шагом.
+  let hooks = SceneHooks()
   /// Острова кадра и версия реестра, о которых уже сообщили наблюдателю зеркала.
   private var notifiedIslands = ContiguousArray<FrameSnapshot.IslandItem>()
   private var notifiedIslandsVersion: UInt64 = 0
@@ -188,6 +191,7 @@ import Synchronization
     r.time = time
     r.animation = animation
     r.islands = islands
+    r.hooks = hooks
     committing = true
     body(&r)
     committing = false
@@ -329,10 +333,12 @@ import Synchronization
   /// Любая мутация уже, возможно, опубликованного snapshot'а идёт только через mutating-метод самого
   /// FrameSnapshot, который делает COW-проверку; сырых записей в буферы `back` быть не должно.
   /// Сначала переносит смещения скроллов из ScrollOffsets в дерево (решение 2): сдвиг скролла — изменение,
-  /// которое пересобирает snapshot без layout.
+  /// которое пересобирает snapshot без layout. Последним шагом — отложенные действия сцены (onAppear/onDisappear,
+  /// наблюдатели скролла).
   @discardableResult
   public func commit() -> Bool {
     defer { source.setAnimating(tree.isAnimating || keyboardInset != keyboard.to) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
+    defer { hooks.drain() }   // решение 1 плана 13: действия — после commit'а, вне реконсиляции
     let accessibility = accessibilityWanted.load(ordering: .relaxed)
     let previous = lastTick
     let now = max(frameTime ?? clock(), previous)
