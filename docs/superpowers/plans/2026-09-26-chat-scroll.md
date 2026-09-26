@@ -1062,7 +1062,7 @@ Run: `TEST`. Expected: FAIL to compile — нет `ScrollController`, `listTarge
     let y = listTarget(i, row: row, anchorY: anchorY)
     lists[p].anchorRow = Int32(row)
     lists[p].anchorUnit = anchorY
-    lists[p].anchorUser = false                                   // программный якорь: цель зажата в допустимое
+    lists[p].anchorFree = false                                   // программный якорь: цель зажата в допустимое
     if l.bottomAnchored && y >= hi - 1 { lists[p].edge = 1; lists[p].anchorDelta = y - hi }
     else if !l.bottomAnchored && y <= lo + 0.5 { lists[p].edge = -1; lists[p].anchorDelta = y - lo }
     else { lists[p].edge = 0; lists[p].anchorDelta = 0 }
