@@ -21,6 +21,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// собственный isUserInteractionEnabled view, пока остров под `.allowsHitTesting(false)` (решение 8 плана 14), nil — не
   /// трогали: UILabel/UIImageView касаний не принимают сами, и включать их нельзя — остров съел бы тап строки под ним.
   private(set) var islandViews: [UInt32: (view: UIView, version: UInt64, restore: Bool?)] = [:]
+  /// Обратная карта островов: view → id (hitTest по предкам без перебора islandViews; решение M5 финальной волны плана
+  /// 14). Ведут syncIslands и detachScene вместе с islandViews.
+  private var islandIDs: [ObjectIdentifier: UInt32] = [:]
+  /// Скретч syncScrollViews (решение M5 финальной волны плана 14): id скроллов прохода и сколько зеркал уже встало у
+  /// родителя (индекс parent + 1); ёмкость держится между синхронизациями.
+  private var syncAlive = Set<UInt32>()
+  private var syncRank: [Int] = []
   /// Цель текущего drag (0 — нет): берётся в точке касания, держится до конца жеста.
   private var dragTarget: UInt32 = 0
   private var gesturesInstalled = false
@@ -169,6 +176,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     accessibilityDeferred = false
     for (_, slot) in islandViews { slot.view.removeFromSuperview() }
     islandViews.removeAll()
+    islandIDs.removeAll()
     if exposed { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
   }
 
@@ -320,9 +328,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   // MARK: - Скроллы (решение 9)
 
-  /// Привести UIScrollView к скроллам последнего snapshot'а: создать недостающие (со смещением из ScrollOffsets, если
-  /// скролл уже прокручивали), вложить во view родительского скролла, выставить frame, contentSize и bounce по оси,
-  /// удалить исчезнувшие. Смещения исчезнувших не трогаем: скролл мог выпасть из snapshot'а по culling'у; смещения
+  /// Привести UIScrollView к скроллам последнего snapshot'а: удалить исчезнувшие (первыми), создать недостающие (со
+  /// смещением из ScrollOffsets, если скролл уже прокручивали), вложить во view родительского скролла, выставить frame,
+  /// contentSize и bounce по оси. Смещения исчезнувших не трогаем: скролл мог выпасть из snapshot'а по culling'у; смещения
   /// удалённых из дерева убирает Scene. Родитель в snapshot'е всегда раньше ребёнка (pre-order).
   /// Порядок у родителя — порядок отрисовки (доводка M2 задачи 5 плана 14): k-й скролл этого прохода у родителя встаёт на
   /// индекс k его subviews (переезд — только если он ещё не там): поздний соседний скролл, нарисованный поверх раннего,
@@ -339,8 +347,22 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   func syncScrollViews(_ infos: ContiguousArray<FrameSnapshot.ScrollInfo>? = nil) {
     guard let scene else { return }
     let infos = infos ?? scene.source.scrolls
-    var alive = Set<UInt32>()
-    var rank = [Int](repeating: 0, count: infos.count + 1)   // сколько скроллов уже встало у родителя (индекс parent + 1)
+    // Исчезнувшие — первыми (решение M5 финальной волны плана 14): мёртвое зеркало в subviews сдвигало бы индексы живых
+    // соседей, и каждый следующий переезжал бы заново.
+    syncAlive.removeAll(keepingCapacity: true)
+    var i = 0
+    while i < infos.count { syncAlive.insert(infos[i].id); i += 1 }
+    for (id, v) in scrollViews where !syncAlive.contains(id) {
+      v.delegate = nil   // пункт 5 фикс-волны: без этого decelerating view дописывает офсет уже после ухода из зеркала
+      v.removeFromSuperview()
+      scrollViews[id] = nil
+    }
+    syncRank.removeAll(keepingCapacity: true)
+    while syncRank.count <= infos.count { syncRank.append(0) }
+    // subviews родителя — мостом раз на родителя подряд, а не на каждый скролл (O(n²) у соседей-каруселей); любая
+    // вставка сбрасывает копию.
+    var subs: [UIView] = []
+    var subsOf: UIView?
     for info in infos {
       let v: BlinkScrollView
       let fresh = scrollViews[info.id] == nil
@@ -359,9 +381,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       let before = v.contentOffset
       v.mirroring = true
       let parent: UIView = info.parent >= 0 ? (scrollViews[infos[Int(info.parent)].id] ?? self) : self
-      let k = rank[Int(info.parent) + 1]
-      rank[Int(info.parent) + 1] = k + 1
-      if v.superview !== parent || parent.subviews.firstIndex(of: v) != k { parent.insertSubview(v, at: k) }
+      let k = syncRank[Int(info.parent) + 1]
+      syncRank[Int(info.parent) + 1] = k + 1
+      if v.superview === parent, subsOf !== parent { subs = parent.subviews; subsOf = parent }
+      if v.superview !== parent || k >= subs.count || subs[k] !== v {
+        parent.insertSubview(v, at: k)
+        subsOf = nil
+      }
       let f = CGRect(x: info.origin.x, y: info.origin.y, width: CGFloat(info.frame.size.x), height: CGFloat(info.frame.size.y))
       if v.frame != f { v.frame = f }
       let cs = CGSize(width: CGFloat(info.contentSize.x), height: CGFloat(info.contentSize.y))
@@ -446,12 +472,6 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         v.refreshControl?.endRefreshing()
       }
       v.rightToLeft = info.rightToLeft
-      alive.insert(info.id)
-    }
-    for (id, v) in scrollViews where !alive.contains(id) {
-      v.delegate = nil   // пункт 5 фикс-волны: без этого decelerating view дописывает офсет уже после ухода из зеркала
-      v.removeFromSuperview()
-      scrollViews[id] = nil
     }
   }
 
@@ -536,6 +556,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
           preconditionFailure("\(type(of: entry.content)) вернул не UIView")
         }
         slot = (v, 0, nil)
+        islandIDs[ObjectIdentifier(v)] = item.id
       }
       if slot.version != entry.version {
         entry.content._updateView(slot.view)
@@ -569,6 +590,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if scene.islands.entry(id) == nil {
         slot.view.removeFromSuperview()
         islandViews[id] = nil
+        islandIDs[ObjectIdentifier(slot.view)] = nil
       } else {
         slot.view.isHidden = true
       }
@@ -579,6 +601,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   /// Модальная блокировка (решение 8 плана 14): UIKit нашёл UIScrollView зеркала или остров, а над ним нарисовано
   /// hit-testable — касание host'у (его распознаватели найдут цель по snapshot'у), прокрутка и поле под оверлеем молчат.
+  /// Зеркала, которого в последнем snapshot'е уже нет (isCovered → nil: UIActor его убрал, main ещё не синхронизировал),
+  /// касание тоже не получает — host (аудит concurrency финальной волны плана 14).
   /// ponytail: вложенный скролл под заслоном внутри внешнего — касание уходит host'у целиком (внешний тоже не едет).
   open override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let v = super.hitTest(point, with: event)
@@ -586,9 +610,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let q = SIMD2(Float(point.x), Float(point.y))
     var u: UIView? = v
     while let w = u, w !== self {
-      if let sv = w as? BlinkScrollView { return scene.source.isCovered(scroll: sv.id, island: nil, at: q) ? self : v }
-      if let id = islandViews.first(where: { $0.value.view === w })?.key {
-        return scene.source.isCovered(scroll: nil, island: id, at: q) ? self : v
+      if let sv = w as? BlinkScrollView { return scene.source.isCovered(scroll: sv.id, island: nil, at: q) == false ? v : self }
+      if let id = islandIDs[ObjectIdentifier(w)] {
+        return scene.source.isCovered(scroll: nil, island: id, at: q) == false ? v : self
       }
       u = w.superview
     }

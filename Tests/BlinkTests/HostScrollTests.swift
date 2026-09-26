@@ -515,4 +515,47 @@ private struct UnderStatusBar: View {
   #expect(ie < il)
   #expect(view.hitTest(CGPoint(x: 50, y: 50), with: nil) === late)
 }
+
+/// Аудит concurrency финальной волны плана 14: скролл уже ушёл из последнего snapshot'а, а его зеркало — ещё нет (main
+/// не синхронизировал) — касание host'у, а не отставшему UIScrollView.
+@MainActor
+@Test func aStaleMirrorOfAScrollGoneFromTheSnapshotYieldsTheTouchToTheHost() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Feed(count: 60)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(view.hitTest(CGPoint(x: 50, y: 50), with: nil) === sv)
+  scene.observeMirror(nil)                                          // зеркало отстаёт: синхронизации не будет
+  await Task { @UIActor in scene.setContent(Rectangle(fill: .white)); scene.commit() }.value
+  #expect(sv.superview === view && scene.source.snapshot.scrolls.isEmpty)
+  #expect(view.hitTest(CGPoint(x: 50, y: 50), with: nil) === view)
+}
+
+private struct Stack: View {
+  var ids: [Int]
+  var body: some View {
+    ZStack { ForEach(ids, id: \.self) { _ in ScrollView { Rectangle(fill: .white).frame(height: 500) } } }
+  }
+}
+
+/// Решение M5 финальной волны плана 14: исчезнувшее зеркало снимается до расстановки живых, смена порядка отрисовки
+/// соседей их переставляет — зеркала host'а первые в subviews, в порядке snapshot'а.
+@MainActor
+@Test func siblingMirrorsFollowThePaintOrderAcrossRemovalAndReorder() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Stack(ids: [1, 2, 3])) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  func paintOrder() -> [UInt32] { scene.source.snapshot.scrolls.map(\.id) }
+  func mirrorsInPaintOrder() -> Bool {
+    let ids = paintOrder()
+    return ids.count == view.scrollViews.count && ids.count <= view.subviews.count
+      && ids.indices.allSatisfy { view.subviews[$0] === view.scrollViews[ids[$0]] }
+  }
+  #expect(paintOrder().count == 3 && mirrorsInPaintOrder())
+  await Task { @UIActor in scene.setContent(Stack(ids: [2, 3])); scene.commit() }.value
+  view.syncScrollViews()
+  let kept = paintOrder()
+  #expect(kept.count == 2 && mirrorsInPaintOrder())
+  await Task { @UIActor in scene.setContent(Stack(ids: [3, 2])); scene.commit() }.value
+  view.syncScrollViews()
+  #expect(paintOrder() == [kept[1], kept[0]] && mirrorsInPaintOrder())   // те же зеркала, переставлены
+}
 #endif

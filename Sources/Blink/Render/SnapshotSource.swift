@@ -17,8 +17,9 @@ import Synchronization
 /// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
 /// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
 /// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
-/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets`, обратного нет. `latest` и
-/// `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются сразу; сам хук зовётся вне всех замков.
+/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets` и `hitDeltas` → `scrollOffsets`,
+/// обратного нет. `latest` и `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются сразу; сам хук
+/// зовётся вне всех замков.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render {
     var list = DisplayList(); var last: UInt64 = 0
@@ -39,6 +40,9 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// показа следующего кадра, и UIActor пересобирает snapshot под него. Флаг — Atomic: читается каждый vsync без замка.
   private let animating = Atomic<Bool>(false)
   private let frameHook = Mutex<(@Sendable (Double) -> Void)?>(nil)
+  /// Скретч смещений для hit-test'ов main'а (hitTest, isCovered; решение M5 финальной волны плана 14): ёмкость держится
+  /// между касаниями. Под ним — только `scrollOffsets` (как под `render`); `latest` к этому моменту уже отпущен.
+  private let hitDeltas = Mutex(ContiguousArray<SIMD2<Float>>())
 
   public init(clearColor: RGBA = .black, scrollOffsets: ScrollOffsets = ScrollOffsets()) {
     self.clearColor = clearColor
@@ -86,25 +90,33 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// Main thread (host view): id цели жеста в точке p по последнему snapshot'у и текущим смещениям скроллов.
   public func hitTest(_ p: SIMD2<Float>, mask: GestureMask) -> UInt32? {
     let s = latest.withLock { $0 }
-    var deltas = ContiguousArray<SIMD2<Float>>()
-    _ = scrollOffsets.deltas(for: s.scrolls, into: &deltas)
-    return HitTester.hit(s, deltas: deltas, at: p, mask: mask)
+    return hitDeltas.withLock { d in
+      _ = scrollOffsets.deltas(for: s.scrolls, into: &d)
+      return HitTester.hit(s, deltas: d, at: p, mask: mask)
+    }
   }
 
   /// Main (host hitTest, решение 8 плана 14): нарисовано ли hit-testable над UIScrollView скролла `scroll` (после его
-  /// popScroll) или над островом `island` (op'ы с индексом ≥ его order) в точке p — тогда касание host'у.
-  public func isCovered(scroll: UInt32?, island: UInt32?, at p: SIMD2<Float>) -> Bool {
+  /// popScroll) или над островом `island` (op'ы с индексом ≥ его order) в точке p — тогда касание host'у. nil — такого
+  /// id в последнем snapshot'е нет: UIKit нашёл отставшее зеркало того, что UIActor уже убрал, — касание тоже host'у
+  /// (аудит concurrency финальной волны плана 14).
+  public func isCovered(scroll: UInt32?, island: UInt32?, at p: SIMD2<Float>) -> Bool? {
     let s = latest.withLock { $0 }
-    var deltas = ContiguousArray<SIMD2<Float>>()
-    _ = scrollOffsets.deltas(for: s.scrolls, into: &deltas)
-    guard let top = HitTester.topmost(s, deltas: deltas, at: p) else { return false }
+    let below: Int                                     // op'ы с индексом больше — нарисованы над зеркалом
     if let island {
-      guard let item = s.islands.first(where: { $0.id == island }) else { return false }
-      return top >= Int(item.order)
+      guard let item = s.islands.first(where: { $0.id == island }) else { return nil }
+      below = Int(item.order) - 1
+    } else {
+      guard let scroll, let k = s.scrolls.firstIndex(where: { $0.id == scroll }),
+            let pop = s.ops.firstIndex(where: { $0.kind == .popScroll && $0.paint == Int32(k) }) else { return nil }
+      below = pop
     }
-    guard let scroll, let k = s.scrolls.firstIndex(where: { $0.id == scroll }) else { return false }
-    guard let pop = s.ops.firstIndex(where: { $0.kind == .popScroll && $0.paint == Int32(k) }) else { return false }
-    return top > pop
+    let top = hitDeltas.withLock { d in
+      _ = scrollOffsets.deltas(for: s.scrolls, into: &d)
+      return HitTester.topmost(s, deltas: d, at: p)
+    }
+    guard let top else { return false }
+    return top > below
   }
 
   /// Скроллы последнего snapshot'а (main: зеркало UIScrollView).

@@ -119,10 +119,12 @@ import Testing
   let sc = s.source.snapshot.scrolls
   #expect(sc.count == 2)
   let outer = sc[0].id, inner = sc[1].id
-  #expect(s.source.isCovered(scroll: inner, island: nil, at: SIMD2(50, 20)))
-  #expect(!s.source.isCovered(scroll: outer, island: nil, at: SIMD2(50, 20)))
-  #expect(!s.source.isCovered(scroll: inner, island: nil, at: SIMD2(5, 20)))
-  #expect(!s.source.isCovered(scroll: 999, island: nil, at: SIMD2(50, 20)))
+  #expect(s.source.isCovered(scroll: inner, island: nil, at: SIMD2(50, 20)) == true)
+  #expect(s.source.isCovered(scroll: outer, island: nil, at: SIMD2(50, 20)) == false)
+  #expect(s.source.isCovered(scroll: inner, island: nil, at: SIMD2(5, 20)) == false)
+  // Аудит concurrency финальной волны плана 14: id нет в последнем snapshot'е (отставшее зеркало) — nil, не «открыт».
+  #expect(s.source.isCovered(scroll: 999, island: nil, at: SIMD2(50, 20)) == nil)
+  #expect(s.source.isCovered(scroll: nil, island: 999, at: SIMD2(50, 20)) == nil)
 }
 
 /// Остров без UIKit: на Mac его view — простой объект.
@@ -140,9 +142,9 @@ private struct Probe: _Island {
   })
   let isl = s.source.snapshot.islands
   #expect(isl.count == 1)
-  #expect(s.source.isCovered(scroll: nil, island: isl[0].id, at: SIMD2(50, 50)))
-  #expect(!s.source.isCovered(scroll: nil, island: isl[0].id, at: SIMD2(5, 5)))
-  #expect(s.source.isCovered(scroll: s.source.snapshot.scrolls[0].id, island: nil, at: SIMD2(50, 50)))
+  #expect(s.source.isCovered(scroll: nil, island: isl[0].id, at: SIMD2(50, 50)) == true)
+  #expect(s.source.isCovered(scroll: nil, island: isl[0].id, at: SIMD2(5, 5)) == false)
+  #expect(s.source.isCovered(scroll: s.source.snapshot.scrolls[0].id, island: nil, at: SIMD2(50, 50)) == true)
 }
 
 private struct Toggle: View {
