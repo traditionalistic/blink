@@ -290,7 +290,10 @@ import Synchronization
     while i < tree.scrolls.count {
       let s = tree.scrolls[i]
       i += 1
-      guard s.node != RenderTree.none, let o = scrollOffsets.offset(s.id, shift: s.shift), o != s.offset else { continue }
+      // Сдвиг пользователя — только от 0.01 pt: смещение main'а плюс не применённая поправка расходится с деревом на ulp,
+      // когда main применил её к contentOffset, — это не сдвиг, и якорь пересчитывать нельзя.
+      guard s.node != RenderTree.none, let o = scrollOffsets.offset(s.id, shift: s.shift),
+            abs(o.x - s.offset.x) >= 0.01 || abs(o.y - s.offset.y) >= 0.01 else { continue }
       tree.setScrollOffset(s.node, o)
       // Пользователь сдвинул скролл — якорь List считается заново от нового смещения (решение 3 плана 13).
       let c = tree.nodes[Int(s.node)].firstChild

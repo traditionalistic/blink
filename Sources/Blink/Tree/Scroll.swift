@@ -54,9 +54,9 @@ public struct ListPayload: Sendable {
   public internal(set) var edge: Int8 = 0
   /// `.defaultScrollAnchor(.bottom)`: открывается внизу, у низа остаётся у низа.
   public internal(set) var bottomAnchored = false
-  /// Якорь снят с позиции пользователя (updateListAnchor): доводка его не зажимает — резинка за край и pull-to-refresh
-  /// не отбиваются. false — программный якорь (прокрутка к строке): цель зажата в допустимое.
-  public internal(set) var anchorUser = true
+  /// Якорь снят с позиции вне допустимого (резинка за край, pull-to-refresh): доводка его не зажимает. Иначе цель зажата
+  /// в допустимое — удалённые или ужавшиеся строки ниже якоря не оставляют пустоту за концом контента.
+  public internal(set) var anchorFree = false
   /// Высота строк над origin — отступ над нулём координат UIScrollView.
   public var lead: Double { heights.prefix(Int(origin)) }
 }
@@ -234,12 +234,12 @@ extension RenderTree {
   public mutating func setListAnchoring(_ i: Int32, bottom: Bool, fresh: Bool) {
     let p = Int(nodes[Int(i)].payload)
     if lists[p].bottomAnchored != bottom { lists[p].bottomAnchored = bottom; markNeedsLayout(i) }
-    if fresh { lists[p].edge = bottom ? 1 : -1; lists[p].anchorDelta = 0 }   // ровно у своего края
+    if fresh { lists[p].edge = bottom ? 1 : -1; lists[p].anchorDelta = 0; lists[p].anchorFree = false }   // у края
   }
 
   /// Якорь по нынешнему смещению (решение 3 плана 13): пользователь сдвинул скролл. У края (низ — у прижатой к низу,
-  /// верх — у остальных) — край и сдвиг от него, иначе строка под верхом видимой части и сдвиг в ней. Позиция
-  /// пользователя, в том числе резинка за краем и pull-to-refresh, запоминается как есть: доводка её не отбивает.
+  /// верх — у остальных) — край и сдвиг от него, иначе строка под верхом видимой части и сдвиг в ней. Позиция вне
+  /// допустимого (резинка за краем, pull-to-refresh) запоминается как есть — доводка её не отбивает (`anchorFree`).
   public mutating func updateListAnchor(_ i: Int32) {
     let p = Int(nodes[Int(i)].payload)
     let l = lists[p]
@@ -260,15 +260,15 @@ extension RenderTree {
       lists[p].anchorRow = Int32(row)
       lists[p].anchorUnit = 0
       lists[p].anchorDelta = y - l.heights.prefix(row)
+      lists[p].anchorFree = y < lo || y > hi
     }
-    lists[p].anchorUser = true
   }
 
   /// Довести смещение до якоря после layout (решение 3 плана 13): у края — к краю (плюс резинка пользователя), иначе
-  /// строка якоря — туда же, где была. Разница — в смещение скролла и в его поправку `shift`. Позицию пользователя
-  /// (резинку за краем, pull-to-refresh) не отбивает: смещение двигают только изменения контента; в допустимое зажат
-  /// лишь программный якорь. Прижатая к низу с контентом меньше экрана стоит внизу (смещение отрицательное, отступ
-  /// снапшот даёт). true — сдвинул.
+  /// строка якоря — туда же, где была. Разница — в смещение скролла и в его поправку `shift`. Резинку за краем и
+  /// pull-to-refresh не отбивает (сдвиг от края, `anchorFree`); прочие цели зажаты в допустимое — удалённые строки
+  /// ниже якоря не оставляют пустоты за концом. Прижатая к низу с контентом меньше экрана стоит внизу (смещение
+  /// отрицательное, отступ снапшот даёт). true — сдвинул.
   public mutating func settleList(_ i: Int32) -> Bool {
     let p = Int(nodes[Int(i)].payload)
     let l = lists[p]
@@ -285,7 +285,7 @@ extension RenderTree {
       let row = min(Int(l.anchorRow), l.heights.count)
       let h = row < l.heights.count ? Double(l.heights.heights[row]) : 0
       let raw = l.heights.prefix(row) + (h - extent) * Double(l.anchorUnit) + l.anchorDelta
-      want = l.anchorUser ? raw : min(max(raw, lo), hi)
+      want = l.anchorFree ? raw : min(max(raw, lo), hi)
     }
     let d = want - (scrolls[sp].offset.y + l.lead)
     guard abs(d) >= 0.01 else { return false }
@@ -297,7 +297,8 @@ extension RenderTree {
 
   /// Строки, которые должны быть построены (решение 5): под смещением скролла-родителя [offset − before,
   /// offset + размер + after], где по направлению последнего сдвига запас ahead экранов, против — behind, в покое —
-  /// по экрану. До первого layout размер скролла 0: окно — одна строка под offset (Scene достроит после layout).
+  /// по экрану. До первого layout размер скролла 0: окно — одна строка под offset, у прижатой к низу — последняя (Scene
+  /// достроит после layout).
   public func listRange(_ i: Int32) -> Range<Int> {
     let l = lists[Int(nodes[Int(i)].payload)]
     let n = l.heights.count
@@ -307,7 +308,9 @@ extension RenderTree {
     let sp = scrolls[Int(nodes[Int(s)].payload)]
     precondition(sp.axis == .vertical, "List только вертикальный")
     let extent = Double(frames[Int(s)].size.y)
-    let o = sp.offset.y + l.lead
+    // Прижатая к низу до первого layout (решение 3 плана 13): окно — у конца. Строка 0 не строится зря: её
+    // onAppear/onDisappear — триггер подгрузки ленты.
+    let o = extent == 0 && l.edge == 1 ? l.heights.total : sp.offset.y + l.lead
     let before = extent * (sp.direction < 0 ? ScrollTuning.ahead : sp.direction > 0 ? ScrollTuning.behind : 1)
     let after = extent * (sp.direction > 0 ? ScrollTuning.ahead : sp.direction < 0 ? ScrollTuning.behind : 1)
     let lo = l.heights.index(at: o - before)

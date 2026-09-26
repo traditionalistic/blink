@@ -20,6 +20,17 @@ private struct Chat: View {
   return (scroll, s.tree.children(of: scroll)[0])
 }
 
+@UIActor private final class AppearLog { var ids: [Int] = [] }
+
+private struct LoggedChat: View {
+  let log: AppearLog
+  var body: some View {
+    List(Array(0..<100), id: \.self, estimatedRowHeight: 25) { id in
+      Msg(id: id).onAppear { log.ids.append(id) }
+    }.defaultScrollAnchor(.bottom)
+  }
+}
+
 /// Несколько commit'ов: окно и поправки сходятся за 1–3 прохода на commit.
 @UIActor private func settle(_ s: Scene) { for _ in 0..<6 { s.commit() } }
 
@@ -78,9 +89,13 @@ private struct Chat: View {
   let s = Scene(viewport: SIMD2(100, 100))
   s.setContent(Chat(ids: Array(0..<400), bottom: false)); settle(s)
   let (scroll, list) = nodes(s)
+  // Якорь, который снимет syncScrolls с прыжка, — по высотам до замеров: строка под верхом и её экранный y.
+  let l0 = s.tree.list(list)
+  let row = l0.heights.index(at: 5000 + l0.lead), screenY = l0.heights.prefix(row) - (5000 + l0.lead)
   userScroll(s, to: 5000)                                           // прыжок: строки между верхом и окном не замерены
   let l = s.tree.list(list), sp = s.tree.scroll(scroll)
   #expect(l.anchorUnit == 0 && abs(l.heights.prefix(Int(l.anchorRow)) + l.anchorDelta - (sp.offset.y + l.lead)) < 0.01)
+  #expect(Int(l.anchorRow) == row && abs(l.heights.prefix(row) - (sp.offset.y + l.lead) - screenY) < 0.01)
   #expect(sp.shift.y != 0)                                          // замеры над якорем довели смещение
   #expect(s.source.snapshot.scrolls[0].shift == sp.shift)
 }
@@ -127,4 +142,57 @@ private struct Chat: View {
   userScroll(s, to: s.tree.scroll(scroll).offset.y + 40)             // резинка под низом
   #expect(s.tree.scroll(scroll).shift.y == shift && s.tree.list(list).edge == 1)
   #expect(abs(bottomGap(s) + 40) < 0.01)                            // на 40 за низом — как тянет палец
+}
+
+@Test @UIActor func shrinkingContentBelowTheAnchorLeavesNoBlankPastTheEnd() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<100), bottom: false)); settle(s)
+  let (scroll, list) = nodes(s)
+  userScroll(s, to: s.tree.list(list).heights.total - 100 - 200)    // 200 до конца: после удаления 30 строк — за концом
+  #expect(s.tree.list(list).edge == 0)
+  s.setContent(Chat(ids: Array(0..<70), bottom: false)); settle(s)
+  let l = s.tree.list(list)
+  #expect(s.tree.scroll(scroll).offset.y + l.lead <= l.heights.total - 100 + 0.01)   // пустоты за концом нет
+}
+
+@Test @UIActor func mainOffsetIsReadWithTheShiftMainHasNotAppliedYet() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<100))); settle(s)
+  let (scroll, list) = nodes(s)
+  let id = s.tree.scroll(scroll).id, shift = s.tree.scroll(scroll).shift
+  #expect(shift.y > 0)
+  s.scrollOffsets.set(id, SIMD2(0, -10), shift: .zero)             // main не применил поправку, палец поднял на 10
+  s.commit()
+  // Смещение пользователя — S − 10; тем же commit'ом settle добавляет поправку за строки, замеренные над якорем (окно
+  // поехало вверх): её вычитаем.
+  let sp = s.tree.scroll(scroll), l = s.tree.list(list)
+  #expect(abs(sp.offset.y - (sp.shift.y - shift.y) - (shift.y - 10)) < 0.01 && l.edge == 0)
+  s.scrollOffsets.set(id, SIMD2(0, shift.y - 10), shift: shift)    // main применил поправку, сам не сдвигался
+  s.commit()
+  let sp2 = s.tree.scroll(scroll), l2 = s.tree.list(list)
+  #expect(sp2.offset == sp.offset && sp2.direction == sp.direction)
+  #expect(l2.anchorRow == l.anchorRow && l2.anchorDelta == l.anchorDelta && l2.edge == l.edge)
+}
+
+@Test @UIActor func bottomAnchoredListDoesNotBuildItsFirstRowOnOpen() {
+  let log = AppearLog()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(LoggedChat(log: log)); settle(s)
+  #expect(!log.ids.contains(0) && log.ids.contains(99))            // onAppear первой строки — триггер подгрузки
+}
+
+@Test @UIActor func deletingARowAboveTheAnchorKeepsTheAnchorMessageInPlace() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<100))); settle(s)
+  let (scroll, list) = nodes(s)
+  userScroll(s, to: s.tree.scroll(scroll).offset.y - 400)
+  var l = s.tree.list(list)
+  #expect(l.edge == 0)
+  let id = Int(l.anchorRow)                                          // ids 0..<100: id строки — её индекс
+  let screenY = l.heights.prefix(id) - (s.tree.scroll(scroll).offset.y + l.lead)
+  let ids = Array(0..<100).filter { $0 != id - 5 }                   // строка над якорем
+  s.setContent(Chat(ids: ids)); settle(s)
+  l = s.tree.list(list)
+  let row = ids.firstIndex(of: id)!
+  #expect(abs(l.heights.prefix(row) - (s.tree.scroll(scroll).offset.y + l.lead) - screenY) < 0.01)
 }
