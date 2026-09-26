@@ -308,6 +308,7 @@ public struct RenderTree: Sendable {
   /// сразу.
   public mutating func beginRemoval(_ i: Int32) {
     let n = Int(i)
+    if nodes[n].flags.contains(.animating) { dropForeverAnimations(i) }   // иначе призрак не осел бы никогда (решение 9 плана 14)
     guard nodes[n].flags.contains(.animating) else { removeSubtree(i); return }
     nodes[n].flags.insert(.ghost)
     releaseListOwners(i)

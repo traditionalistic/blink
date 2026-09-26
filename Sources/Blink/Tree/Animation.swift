@@ -37,6 +37,43 @@ public struct Animation: Equatable, Sendable {
   /// Пружина почти без отскока — как `.default` у SwiftUI.
   public static let `default` = Animation.spring()
 
+  /// Задержка старта, с (решение 9 плана 14): до неё значение — from.
+  public private(set) var delay: Double = 0
+  /// Сколько раз пройти кривую: 1 — без повтора, Int.max — вечно.
+  public private(set) var repeats = 1
+  /// Чётные проходы — обратно.
+  public private(set) var autoreverses = false
+
+  public func delay(_ seconds: Double) -> Animation { var a = self; a.delay = max(0, seconds); return a }
+  /// Как `repeatCount(_:autoreverses:)` у SwiftUI; только у кривых (у пружины повтора нет — precondition).
+  public func repeatCount(_ n: Int, autoreverses: Bool = true) -> Animation {
+    precondition(n >= 1, "repeatCount: n ≥ 1")
+    precondition(duration != nil, "повтор — только у кривых, не у пружины")
+    var a = self; a.repeats = n; a.autoreverses = autoreverses; return a
+  }
+  /// Как `repeatForever(autoreverses:)` у SwiftUI: не оседает никогда — снимается сменой значения или уходом ноды.
+  public func repeatForever(autoreverses: Bool = true) -> Animation { repeatCount(.max, autoreverses: autoreverses) }
+  public var repeatsForever: Bool { repeats == .max }
+
+  /// Длительность одного прохода кривой; у пружины — nil.
+  var duration: Double? {
+    switch kind {
+    case .curve(_, _, _, _, let d), .easing(_, let d): d
+    case .spring: nil
+    }
+  }
+
+  /// Время внутри текущего прохода (решение 9 плана 14): минус задержка, по модулю прохода, обратный ход — зеркально;
+  /// после последнего прохода — конец последнего (обратного — начало).
+  func local(_ t: Double) -> Double {
+    let t = t - delay
+    guard repeats > 1, let d = duration, d > 0, t > 0 else { return t }
+    if repeats != .max, t >= Double(repeats) * d { return autoreverses && repeats % 2 == 0 ? 0 : d }
+    let k = (t / d).rounded(.down)
+    let u = t - k * d
+    return autoreverses && Int(k) % 2 == 1 ? d - u : u
+  }
+
   /// Порог «на месте»: |отклонение от цели| (0.001 pt, 0.001 доли цвета).
   static let settleEpsilon = 1e-3
   /// Порог «стоит»: |скорость|, единиц в секунду.
@@ -51,6 +88,7 @@ public struct Animation: Equatable, Sendable {
   /// С ненулевой v0 равная компонента едет (перенаправление ровно в текущий presentation сохраняет импульс). NaN это
   /// не даёт: у ∞-компоненты v0 всегда 0 — start не анимирует меняющиеся не-конечные, а velocity обнуляет замершие.
   func value(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
+    let t = local(t)   // задержка и повтор (решение 9 плана 14)
     let raw: SIMD4<Float>
     switch kind {
     case .curve(let x1, let y1, let x2, let y2, let d):
@@ -91,8 +129,10 @@ public struct Animation: Equatable, Sendable {
   func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double, value: SIMD4<Float>) -> Bool {
     switch kind {
     case .curve(_, _, _, _, let d), .easing(_, let d):
-      return t >= d
+      return repeatsForever ? false : t - delay >= Double(repeats) * d
     case .spring:
+      let t = t - delay
+      if t < 0 { return false }
       if t >= Animation.maxSpringDuration { return true }
       let x = (value - to).replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
       let v = velocity(from: from, to: to, velocity: v0, at: t)

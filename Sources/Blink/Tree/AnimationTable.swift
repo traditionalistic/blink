@@ -32,6 +32,12 @@ public struct AnimationTable: Sendable {
     return entries[Int(i)].to
   }
 
+  /// Запись ноды по свойству или nil — для проверок вроде `animation.repeatsForever` в dropForeverAnimations.
+  func entry(_ node: Int32, _ p: AnimatableProperty) -> Entry? {
+    guard let i = index[Self.key(node, p)] else { return nil }
+    return entries[Int(i)]
+  }
+
   /// Осталась ли у ноды хоть одна анимация (до 19 поисков, ранний выход на первом совпадении). Её вызывающий —
   /// refreshAnimatingFlag: в конце каждого медленного сеттера (setLayout/setPaint/setOffset — там, где нода уже
   /// анимируется или анимация стартует/отменяется) и при каждой снятой на tick'е записи — решить, снимать ли
@@ -212,5 +218,20 @@ extension RenderTree {
   /// Флаг animating снимается, когда у ноды не осталось записей.
   mutating func refreshAnimatingFlag(_ i: Int32) {
     if nodes[Int(i)].flags.contains(.animating), !animations.hasAny(i) { nodes[Int(i)].flags.remove(.animating) }
+  }
+
+  /// Снять вечные записи ноды i (решение 9 плана 14): presentation = цель, как у осевшей записи в tickAnimations —
+  /// иначе уходящая нода с repeatForever не осела бы никогда. Обновляет .animating. Вызывается из beginRemoval;
+  /// вечные анимации потомков призрака не трогает — они идут, пока он доигрывает, и уходят вместе с ним (free()).
+  mutating func dropForeverAnimations(_ i: Int32) {
+    var r: UInt8 = 0
+    while r < AnimatableProperty.count {
+      let p = AnimatableProperty(rawValue: r)!
+      r += 1
+      guard let e = animations.entry(i, p), e.animation.repeatsForever else { continue }
+      write(i, p, e.to)
+      animations.cancel(i, p)
+    }
+    refreshAnimatingFlag(i)
   }
 }
