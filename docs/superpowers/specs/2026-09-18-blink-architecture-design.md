@@ -126,6 +126,15 @@ O(изменённого).
 
 Layout — чистая функция над `RenderTree` без Metal, тестируется unit-тестами.
 
+Safe area сцены (план 14): host отдаёт физические вставки (`Scene.setSafeArea`, как клавиатуру); корень
+раскладывается в `viewport − safe area`, низ — `max(safe.bottom, keyboardInset)`, origin корня — `(safe.leading,
+safe.top)`. `.ignoresSafeArea(regions:edges:)` — `.padding`-нода с записью в side-массиве; отдельный проход
+`settleSafeArea` после layout берёт свежую рамку ноды в сцене и на каждом крае, которого она касается (±0.5 pt),
+ставит отрицательный отступ на глубину safe area (гибкое содержимое растёт, фиксированное — снаружи `.frame`).
+`.safeAreaInset(edge:)` — бар (следующий живой сосед) поверх содержимого в `ZStack`: его высота уходит в
+`margins` вертикальных скроллов содержимого, касающихся края (без скроллов — отступ обёртке). Отступ сменился —
+ещё проход layout в том же commit'е, до 4 проходов (было 3, из-за окон `List`).
+
 ## 6. Рендер-примитивы и батчинг
 
 Три типа инстансов:
@@ -177,6 +186,14 @@ overscan, держит кэш высот. Prefetch по направлению �
 смещению main'а то, что он ещё не применил, main применяет разницу. Программная прокрутка — `ScrollController`;
 наблюдение — `.onScrollGeometryChange`; `.onAppear/.onDisappear`, `.refreshable`.
 
+Hit-test (план 14): заслоны и цели — hit-op'ы в painter's order. Верхний hit-op под точкой решает, если его маска
+подходит; иначе — ближайший объемлющий hit-op-предок с подходящей маской; иначе — никто (цели ниже заслонены).
+`.contentShape()` — заслон без жестов (своя маска, `hitID = .occluder`). `.allowsHitTesting(false)` — поддерево
+без hit-op'ов и без касаний у его островов и зеркал `UIScrollView`. `BlinkHostView.hitTest(_:with:)`: под точкой
+найдено зеркало скролла или остров, а hit-op над ними в том же месте — касание достаётся host'у (оверлей блокирует
+прокрутку и поля под собой). `ScrollPayload.margins` (верх, низ) от `.safeAreaInset`/`.ignoresSafeArea` — в
+`contentInset` (`UIScrollView`) и в математику якоря/края `List`, видимой части `ScrollGeometry.contentInsets`.
+
 ## 8. Декларативный слой
 
 ```swift
@@ -199,7 +216,16 @@ render-ноды. При rebuild новый `body` сравнивается со 
 контекст на время `body`). Мутация помечает элемент `needsBuild` и планирует
 кадр; несколько мутаций за кадр коалесцируются.
 
-Environment v1: font, foreground color, layout direction.
+Environment v1: font, foreground color, layout direction, дополнено (планы 10, 14) Dynamic Type, Reduce Motion,
+Reduce Transparency, `colorScheme` (`.light`/`.dark`, из `traitCollection.userInterfaceStyle`; материалы
+(`.bar`, `.regular`, …) берут тонировку по нему, `Material.darkTint`).
+
+`.onGeometryChange(for:of:action:)` (план 14): нода `.zstack` с флагом `watchesGeometry`; `SnapshotBuilder` пишет
+рамку помеченной ноды в координатах сцены (с учётом прокрутки) в `FrameSnapshot.geometry`. После publish Scene
+зовёт action(old, new) наблюдателя — на первом значении (old == new) и на каждой смене; частые значения (кадр
+прокрутки) держать вне `@State` (класс в `@State`), иначе пересборка на каждый кадр. `.background(_:cornerRadius:
+ignoresSafeAreaEdges:)` (цвет и материал): на краях, не отдельных от рамки cornerRadius'ом, которых рамка касается
+края safe area (±0.5 pt), заливка/подложка тянется до края экрана — как `.background(_:in:)` у SwiftUI.
 
 ## 9. Анимации
 
@@ -208,6 +234,12 @@ Environment v1: font, foreground color, layout direction.
 snapshot — чистая функция `(table, time) -> values`, пишет в массивы дерева.
 Paint-свойства не вызывают layout. `withAnimation {}` захватывает diff
 animatable-свойств при reconciliation и заводит записи в таблицу.
+
+`.delay(_:)`, `.repeatCount(_:autoreverses:)`, `.repeatForever(autoreverses:)` (план 14, только у кривых —
+у пружины повтор не определён): `value`/`velocity`/`isSettled` считают локальное время цикла — минус задержка, по
+модулю длительности прохода, чётные проходы зеркальны при `autoreverses`. Конечный повтор оседает на цели, как
+обычная запись; вечный (`repeats == .max`) не оседает никогда — его снимает смена значения или уход ноды:
+`beginRemoval` снимает вечные записи призрака первым делом (presentation → цель), иначе он не осел бы вовсе.
 
 ## 10. Текст
 
