@@ -36,10 +36,11 @@ public struct _MaterialModifier<Content: View>: PrimitiveView {
   let edges: Edge.Set
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    let t = view.material.tint
+    let env = r.store.environments[Int(r.env)]
+    let t = view.material.tint(for: env.colorScheme)
     let edges: Edge.Set = view.radius > 0 ? [] : view.edges
     let paint: PaintProps
-    if r.store.environments[Int(r.env)].accessibilityReduceTransparency {
+    if env.accessibilityReduceTransparency {
       // Reduce Transparency (решение I1): непрозрачная тонировка, подложки нет вовсе.
       paint = PaintProps(fill: RGBA(r: t.r, g: t.g, b: t.b, a: 1), radii: SIMD4(repeating: view.radius), safeAreaEdges: edges)
     } else {
@@ -87,21 +88,24 @@ public enum ClipShape: Equatable, Sendable {
 }
 
 /// Материал подложки (решение 6 плана 12): размытие того, что нарисовано под нодой (σ = radius points), насыщенность
-/// и тонировка поверх. Пресеты — светлые, подобраны на глаз под системные материалы (ponytail: калибровочная ручка —
-/// Apple точных значений не публикует); тёмный — `Material(radius:saturation:tint:)` с тёмной тонировкой.
+/// и тонировка поверх; тонировка выбирается по теме (решение 6 плана 14, `tint(for:)`). Пресеты, светлые и тёмные,
+/// подобраны на глаз под системные материалы (ponytail: калибровочная ручка — Apple точных значений не публикует).
 public struct Material: Equatable, Sendable {
   public var radius: Float
   public var saturation: Float
   public var tint: RGBA
-  public init(radius: Float, saturation: Float = 1.8, tint: RGBA) {
-    self.radius = radius; self.saturation = saturation; self.tint = tint
+  /// Тонировка в тёмной теме (решение 6 плана 14); nil — та же, что в светлой.
+  public var darkTint: RGBA?
+  public init(radius: Float, saturation: Float = 1.8, tint: RGBA, darkTint: RGBA? = nil) {
+    self.radius = radius; self.saturation = saturation; self.tint = tint; self.darkTint = darkTint
   }
-  public static let ultraThin = Material(radius: 12, tint: RGBA(r: 1, g: 1, b: 1, a: 0.25))
-  public static let thin = Material(radius: 16, tint: RGBA(r: 1, g: 1, b: 1, a: 0.4))
-  public static let regular = Material(radius: 20, tint: RGBA(r: 1, g: 1, b: 1, a: 0.55))
-  public static let thick = Material(radius: 24, tint: RGBA(r: 1, g: 1, b: 1, a: 0.7))
-  /// Бар (навигация, композер): почти непрозрачный светлый.
-  public static let bar = Material(radius: 20, tint: RGBA(r: 0.97, g: 0.97, b: 0.98, a: 0.8))
+  public func tint(for scheme: ColorScheme) -> RGBA { scheme == .dark ? darkTint ?? tint : tint }
+  public static let ultraThin = Material(radius: 12, tint: RGBA(r: 1, g: 1, b: 1, a: 0.25), darkTint: RGBA(r: 0.08, g: 0.08, b: 0.1, a: 0.3))
+  public static let thin = Material(radius: 16, tint: RGBA(r: 1, g: 1, b: 1, a: 0.4), darkTint: RGBA(r: 0.1, g: 0.1, b: 0.12, a: 0.45))
+  public static let regular = Material(radius: 20, tint: RGBA(r: 1, g: 1, b: 1, a: 0.55), darkTint: RGBA(r: 0.11, g: 0.11, b: 0.13, a: 0.6))
+  public static let thick = Material(radius: 24, tint: RGBA(r: 1, g: 1, b: 1, a: 0.7), darkTint: RGBA(r: 0.12, g: 0.12, b: 0.14, a: 0.75))
+  /// Бар (навигация, композер): почти непрозрачный светлый; в тёмной теме — почти непрозрачный тёмный.
+  public static let bar = Material(radius: 20, tint: RGBA(r: 0.97, g: 0.97, b: 0.98, a: 0.8), darkTint: RGBA(r: 0.1, g: 0.1, b: 0.11, a: 0.8))
 }
 
 extension View {

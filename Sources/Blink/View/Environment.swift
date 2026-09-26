@@ -1,5 +1,8 @@
 public enum LayoutDirection: UInt8, Sendable { case leftToRight, rightToLeft }
 
+/// Тема (решение 6 плана 14): host пишет из `userInterfaceStyle`; материалы берут тонировку по ней.
+public enum ColorScheme: UInt8, Sendable { case light, dark }
+
 /// Размер текста по настройке системы (Dynamic Type, решение 4 плана 10) — шкала UIContentSizeCategory.
 public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
   case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
@@ -9,8 +12,8 @@ public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
 }
 
 /// Окружение (спек §8). Слот 0 в ElementStore.environments — окружение корня: значения по умолчанию, поверх которых
-/// host пишет направление, Dynamic Type, Reduce Motion и Reduce Transparency (Scene.updateEnvironment, решение 1
-/// плана 10, решение I1 финальной волны плана 12).
+/// host пишет направление, Dynamic Type, Reduce Motion, Reduce Transparency и тему (Scene.updateEnvironment, решение 1
+/// плана 10, решение I1 финальной волны плана 12, решение 6 плана 14).
 public struct EnvironmentValues: Equatable, Sendable {
   public var font = Font.body
   public var foregroundColor = RGBA.white
@@ -22,6 +25,8 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var accessibilityReduceMotion = false
   /// Reduce Transparency (решение I1 финальной волны плана 12): материалы — непрозрачная тонировка без подложки.
   public var accessibilityReduceTransparency = false
+  /// Тема (решение 6 плана 14): host пишет из `userInterfaceStyle`; материалы берут тонировку по ней.
+  public var colorScheme = ColorScheme.light
   public nonisolated init() {}
 }
 

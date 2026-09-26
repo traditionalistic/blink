@@ -63,9 +63,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     metalLayer.framebufferOnly = false
     metalLayer.maximumDrawableCount = 3
     metalLayer.presentsWithTransaction = false
-    // Окружение корня (решение 1 плана 10): направление и Dynamic Type — traits, Reduce Motion — уведомление.
-    // Reduce Transparency (решение I1 финальной волны плана 12) — так же, отдельным уведомлением.
-    _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self],
+    // Окружение корня (решение 1 плана 10): направление, Dynamic Type и тема (решение 6 плана 14) — traits,
+    // Reduce Motion — уведомление. Reduce Transparency (решение I1 финальной волны плана 12) — так же, отдельным
+    // уведомлением.
+    _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self],
                                 action: #selector(environmentChanged))
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
                                            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
@@ -212,18 +213,20 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   @objc private func environmentChanged() { syncEnvironment() }
 
-  /// Main: направление, Dynamic Type, Reduce Motion и Reduce Transparency из UIKit → окружение корня сцены (прыжком
-  /// на UIActor; не изменилось — сцена ничего не делает). internal: тесты зовут напрямую.
+  /// Main: направление, Dynamic Type, тема, Reduce Motion и Reduce Transparency из UIKit → окружение корня сцены
+  /// (прыжком на UIActor; не изменилось — сцена ничего не делает). internal: тесты зовут напрямую.
   func syncEnvironment() {
     guard let scene else { return }
     let direction: LayoutDirection = traitCollection.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
     let size = DynamicTypeSize(traitCollection.preferredContentSizeCategory)
+    let scheme: ColorScheme = traitCollection.userInterfaceStyle == .dark ? .dark : .light
     let reduceMotion = UIAccessibility.isReduceMotionEnabled
     let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
     Task { @UIActor in
       scene.updateEnvironment { e in
         e.layoutDirection = direction
         e.dynamicTypeSize = size
+        e.colorScheme = scheme
         e.accessibilityReduceMotion = reduceMotion
         e.accessibilityReduceTransparency = reduceTransparency
       }

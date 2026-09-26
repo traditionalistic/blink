@@ -21,6 +21,18 @@ import UIKit
   #expect(await eventually { scene.environment.dynamicTypeSize == .accessibility5 && scene.environment.layoutDirection == .rightToLeft })
 }
 
+@MainActor
+@Test func hostPushesUserInterfaceStyleIntoSceneEnvironment() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Rectangle(fill: .white)) }
+  defer { loop.stop() }
+  view.overrideUserInterfaceStyle = .dark
+  view.updateTraitsIfNeeded()
+  #expect(await eventually { scene.environment.colorScheme == .dark })
+  view.overrideUserInterfaceStyle = .light
+  view.updateTraitsIfNeeded()
+  #expect(await eventually { scene.environment.colorScheme == .light })
+}
+
 private struct RightToLeftStrip: View {
   var body: some View {
     ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 300) }
