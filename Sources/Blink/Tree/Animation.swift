@@ -37,14 +37,15 @@ public struct Animation: Equatable, Sendable {
   /// Пружина почти без отскока — как `.default` у SwiftUI.
   public static let `default` = Animation.spring()
 
-  /// Задержка старта, с (решение 9 плана 14): до неё значение — from.
-  public private(set) var delay: Double = 0
+  /// Задержка старта, с (решение 9 плана 14): до неё значение — from. Хранится как startDelay — имя `delay` занято
+  /// одноимённым публичным модификатором ниже (fix round 1, M1).
+  public private(set) var startDelay: Double = 0
   /// Сколько раз пройти кривую: 1 — без повтора, Int.max — вечно.
   public private(set) var repeats = 1
   /// Чётные проходы — обратно.
   public private(set) var autoreverses = false
 
-  public func delay(_ seconds: Double) -> Animation { var a = self; a.delay = max(0, seconds); return a }
+  public func delay(_ seconds: Double) -> Animation { var a = self; a.startDelay = max(0, seconds); return a }
   /// Как `repeatCount(_:autoreverses:)` у SwiftUI; только у кривых (у пружины повтора нет — precondition).
   public func repeatCount(_ n: Int, autoreverses: Bool = true) -> Animation {
     precondition(n >= 1, "repeatCount: n ≥ 1")
@@ -64,9 +65,13 @@ public struct Animation: Equatable, Sendable {
   }
 
   /// Время внутри текущего прохода (решение 9 плана 14): минус задержка, по модулю прохода, обратный ход — зеркально;
-  /// после последнего прохода — конец последнего (обратного — начало).
+  /// после последнего прохода — конец последнего (обратного — начало). У чётного числа проходов с autoreverses
+  /// последний (обратный) проход кончается в 0 — то есть value(...) в конце вернёт `from`, а не `to` (fix round 1,
+  /// M2): по контракту решения 9 («presentation = to, как у SwiftUI») конец даёт не `value()` сам по себе, а
+  /// AnimationTable.tickAnimations, которая на осевшей записи пишет `e.to` — см. `write(e.node, e.property, done ?
+  /// e.to : v)` в AnimationTable.swift. Прямой вызов value()/local() в обход таблицы этот снап не получит.
   func local(_ t: Double) -> Double {
-    let t = t - delay
+    let t = t - startDelay
     guard repeats > 1, let d = duration, d > 0, t > 0 else { return t }
     if repeats != .max, t >= Double(repeats) * d { return autoreverses && repeats % 2 == 0 ? 0 : d }
     let k = (t / d).rounded(.down)
@@ -112,9 +117,19 @@ public struct Animation: Equatable, Sendable {
 
   /// Скорость в момент t: центральная разность с шагом derivativeStep (в t = 0 — односторонняя). t < 0 зажимается в 0:
   /// иначе при t == -derivativeStep t0 и t1 совпадут (оба 0) и деление даст NaN.
+  /// Немirror-повтор (autoreverses == false, fix round 1, I1): local(t) — пила, со скачком на каждом t = startDelay +
+  /// k·d. Окно [t0, t1], накрывшее скачок, даёт центральной разностью всплеск ~(to − from) / derivativeStep вместо
+  /// настоящей скорости — если так, берём одностороннюю разность внутри прохода самого t: [t, t1], когда t0
+  /// провалился в предыдущий проход, или [t0, t], когда t1 залетел в следующий. Mirror-повтор (autoreverses == true)
+  /// — треугольная волна: она непрерывна везде, включая пик прохода, скачка нет — там центральная разность просто
+  /// усредняет её в ноль, это ожидаемо и особого случая не требует.
   func velocity(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
     let t = max(0, t)
-    let t0 = max(0, t - Animation.derivativeStep), t1 = t + Animation.derivativeStep
+    var t0 = max(0, t - Animation.derivativeStep), t1 = t + Animation.derivativeStep
+    if repeats > 1, !autoreverses {
+      let lt = local(t)
+      if local(t0) > lt { t0 = t } else if local(t1) < lt { t1 = t }
+    }
     let d = (value(from: from, to: to, velocity: v0, at: t1) - value(from: from, to: to, velocity: v0, at: t0)) / Float(t1 - t0)
     return d.replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
   }
@@ -126,12 +141,16 @@ public struct Animation: Equatable, Sendable {
   }
 
   /// То же с уже посчитанным `value(from:to:velocity:at: t)`: tick считает значение записи один раз на кадр.
+  /// `true` здесь не означает, что `value` равно `to`: у чётного числа проходов с autoreverses последний проход —
+  /// обратный, `local(t)` (см. её комментарий) кончается в 0, и переданное `value` в этот момент — `from` (fix round
+  /// 1, M2). На `to` его снаружи снапает `AnimationTable.tickAnimations` (`write(e.node, e.property, done ? e.to :
+  /// v)`), как и требует решение 9 («presentation = to, как у SwiftUI»); только этот вызов возвращает `true` сюда.
   func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double, value: SIMD4<Float>) -> Bool {
     switch kind {
     case .curve(_, _, _, _, let d), .easing(_, let d):
-      return repeatsForever ? false : t - delay >= Double(repeats) * d
+      return repeatsForever ? false : t - startDelay >= Double(repeats) * d
     case .spring:
-      let t = t - delay
+      let t = t - startDelay
       if t < 0 { return false }
       if t >= Animation.maxSpringDuration { return true }
       let x = (value - to).replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))

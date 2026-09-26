@@ -25,6 +25,14 @@ private let from = SIMD4<Float>(0, 0, 0, 0), to = SIMD4<Float>(10, 0, 0, 0)
   #expect(a.value(from: from, to: to, velocity: .zero, at: 1.25).x == 2.5)
 }
 
+/// Fix round 1, I1: окно центральной разности вокруг скачка немirror-повтора (t == k·d) не даёт всплеск ~(to−from)/
+/// derivativeStep — односторонняя разность внутри своего прохода держит скорость около истинной 10/с.
+@Test func velocityNearANonAutoreverseResetStaysFiniteInsteadOfSpiking() {
+  let a = Animation.linear(duration: 1).repeatCount(3, autoreverses: false)
+  #expect(abs(a.velocity(from: from, to: to, velocity: .zero, at: 1.0 - 0.0005).x - 10) < 1)
+  #expect(abs(a.velocity(from: from, to: to, velocity: .zero, at: 1.0 + 0.0005).x - 10) < 1)
+}
+
 @Test func repeatForeverNeverSettlesAndItsVelocityFlipsOnTheWayBack() {
   let a = Animation.linear(duration: 1).repeatForever()
   #expect(a.repeatsForever && !a.isSettled(from: from, to: to, velocity: .zero, at: 1000))
