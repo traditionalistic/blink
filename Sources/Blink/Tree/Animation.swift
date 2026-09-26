@@ -148,17 +148,19 @@ public struct Animation: Equatable, Sendable {
 }
 
 /// Что анимируется (спек §9, решение 2): поля PaintProps, LayoutProps, смещение ноды, её трансформ (`.transform` —
-/// масштаб и поворот, решение 6 плана 8) и сдвиг трансформа в долях frame (`.translation`, решение 1 плана 9).
-/// Значение — SIMD4<Float>, неиспользуемые компоненты — 0.
+/// масштаб и поворот, решение 6 плана 8), сдвиг трансформа в долях frame (`.translation`, решение 1 плана 9)
+/// и размытие поддерева (`.blur`, решение 5 плана 12). Значение — SIMD4<Float>, неиспользуемые компоненты — 0.
 @frozen public enum AnimatableProperty: UInt8, CaseIterable, Hashable, Sendable {
   case fill, fill2, borderColor, shadowColor, radii, shadowOffset, borderWidth, shadowBlur, opacity
   case minSize, maxSize, padding, spacing, alignment, flexGrow
   case offset, transform, translation
+  /// Размытие поддерева (решение 5 плана 12) — paint, последним: rawValue прежних случаев не сдвигаются.
+  case blur
 
   /// Число случаев — для индексных циклов: синтезированный allCases — вычисляемое свойство, аллоцирует массив.
-  public static let count: UInt8 = 18
+  public static let count: UInt8 = 19
   public static let paintCases: [AnimatableProperty] = [.fill, .fill2, .borderColor, .shadowColor, .radii, .shadowOffset,
-                                                        .borderWidth, .shadowBlur, .opacity]
+                                                        .borderWidth, .shadowBlur, .opacity, .blur]
   public static let layoutCases: [AnimatableProperty] = [.minSize, .maxSize, .padding, .spacing, .alignment, .flexGrow]
 
   public var isLayout: Bool {
@@ -179,6 +181,7 @@ public struct Animation: Equatable, Sendable {
     case .borderWidth: SIMD4(p.borderWidth, 0, 0, 0)
     case .shadowBlur: SIMD4(p.shadowBlur, 0, 0, 0)
     case .opacity: SIMD4(p.opacity, 0, 0, 0)
+    case .blur: SIMD4(p.blur, 0, 0, 0)
     default: preconditionFailure("\(self) — не свойство PaintProps")
     }
   }
@@ -194,6 +197,7 @@ public struct Animation: Equatable, Sendable {
     case .borderWidth: p.borderWidth = v.x
     case .shadowBlur: p.shadowBlur = v.x
     case .opacity: p.opacity = v.x
+    case .blur: p.blur = v.x
     default: preconditionFailure("\(self) — не свойство PaintProps")
     }
   }

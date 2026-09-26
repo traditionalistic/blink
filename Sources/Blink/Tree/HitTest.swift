@@ -38,7 +38,7 @@ public enum HitTester {
         } else if let inv = screen[Int(op.transform)].inverted(), op.frame.contains(inv.apply(p) + t) {
           found = h.id
         }
-      case .rect, .text, .image:
+      case .rect, .text, .image, .pushGroup, .popGroup, .backdrop:
         break
       }
     }

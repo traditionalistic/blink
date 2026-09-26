@@ -5,7 +5,8 @@ public enum DisplayListBuilder {
   /// offset UIActor (headless-тесты). Текст и картинки вне текущего clip не рисуются, но готовятся (решение 4):
   /// глифы растеризуются в атлас, декод запрашивается — prefetch строк за краем скролла. Rect'ы режет scissor и,
   /// у скруглённых/повёрнутых clip'ов, форма (SDF в инстансе, план 11).
-  /// opacity умножает альфу каждого примитива (спек §6, v1).
+  /// opacity умножает альфу каждого примитива (спек §6); группы (.pushGroup) и подложки (.backdrop) — слои DisplayList
+  /// (план 12).
   /// Преобразования (решение 4 плана 8): в начале кадра `list.transforms` — экранные преобразования snapshot'а под
   /// сдвиги скроллов, индекс у инстанса — индекс op'а; текст и картинки культятся по образу.
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
@@ -47,6 +48,23 @@ public enum DisplayListBuilder {
         list.pushTranslation(k < scrollDeltas.count ? scrollDeltas[k] : s.scrolls[k].delta(s.scrolls[k].offset))
       case .popScroll: list.popTranslation()
       case .hit: break
+      case .pushGroup:
+        // σ в экранных points (решение 5 плана 12): × масштаб экранного преобразования √|det|.
+        let m = list.transforms[Int(op.transform)]
+        let k = abs(m.c0.x * m.c1.y - m.c1.x * m.c0.y).squareRoot()
+        list.pushGroup(opacity: op.opacity, blur: s.effects[Int(op.paint)].blur * k)
+      case .popGroup:
+        list.popGroup(scale: scale)
+      case .backdrop:
+        // Подложка (решение 6 плана 12): композит — по образу рамки; скругление или неосевое преобразование — форма
+        // (SDF режет край композита), как у clip'а.
+        let e = s.effects[Int(op.paint)]
+        let m = list.transforms[Int(op.transform)]
+        let k = abs(m.c0.x * m.c1.y - m.c1.x * m.c0.y).squareRoot()
+        let axisAligned = m.c0.y == 0 && m.c1.x == 0
+        let shape = e.radii != .zero || !axisAligned ? ShapeClip(frame: frame, radii: e.radii, screen: m) : nil
+        list.addBackdrop(op.transform == 0 ? frame : m.bounds(frame), shape: shape, blur: e.blur * k,
+                         saturation: e.saturation, opacity: op.opacity, scale: scale)
       case .rect:
         let xf = UInt32(op.transform)
         let p = s.paint[Int(op.paint)]

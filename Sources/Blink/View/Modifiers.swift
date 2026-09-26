@@ -1,5 +1,6 @@
 /// Модификаторы v1 оборачивают content в ноду (решение 7): padding → .padding, frame/flexGrow → .frame,
-/// opacity/clipped → .zstack с paint. ponytail: слияние LayoutProps в ноду ребёнка-примитива — когда упрётся layout.
+/// opacity/clipped/clipShape/compositingGroup/blur/background(material) → .zstack с paint. ponytail: слияние
+/// LayoutProps в ноду ребёнка-примитива — когда упрётся layout.
 public struct _PaddingModifier<Content: View>: PrimitiveView {
   let insets: Insets
   let content: Content
@@ -60,6 +61,24 @@ public enum ClipShape: Equatable, Sendable {
   }
 }
 
+/// Материал подложки (решение 6 плана 12): размытие того, что нарисовано под нодой (σ = radius points), насыщенность
+/// и тонировка поверх. Пресеты — светлые, подобраны на глаз под системные материалы (ponytail: калибровочная ручка —
+/// Apple точных значений не публикует); тёмный — `Material(radius:saturation:tint:)` с тёмной тонировкой.
+public struct Material: Equatable, Sendable {
+  public var radius: Float
+  public var saturation: Float
+  public var tint: RGBA
+  public init(radius: Float, saturation: Float = 1.8, tint: RGBA) {
+    self.radius = radius; self.saturation = saturation; self.tint = tint
+  }
+  public static let ultraThin = Material(radius: 12, tint: RGBA(r: 1, g: 1, b: 1, a: 0.25))
+  public static let thin = Material(radius: 16, tint: RGBA(r: 1, g: 1, b: 1, a: 0.4))
+  public static let regular = Material(radius: 20, tint: RGBA(r: 1, g: 1, b: 1, a: 0.55))
+  public static let thick = Material(radius: 24, tint: RGBA(r: 1, g: 1, b: 1, a: 0.7))
+  /// Бар (навигация, композер): почти непрозрачный светлый.
+  public static let bar = Material(radius: 20, tint: RGBA(r: 0.97, g: 0.97, b: 0.98, a: 0.8))
+}
+
 extension View {
   public func padding(_ insets: Insets) -> _PaddingModifier<Self> { .init(insets: insets, content: self) }
   public func padding(_ all: Float = 16) -> _PaddingModifier<Self> { padding(Insets(all: all)) }
@@ -90,6 +109,23 @@ extension View {
   /// Скруглить углы поддерева: `.clipShape(.roundedRect(cornerRadius: r))`. См. `clipShape` — физические углы, не
   /// дублируйте радиус в заливке под формой.
   public func cornerRadius(_ r: Float) -> _GroupModifier<Self> { clipShape(.roundedRect(cornerRadius: r)) }
+
+  /// Честная opacity (как `.compositingGroup()` у SwiftUI, решение 5 плана 12): поддерево рисуется в свою текстуру, и
+  /// opacity снаружи (`.compositingGroup().opacity(0.5)`) применяется к результату — перекрытия детей не просвечивают.
+  /// Стоит отдельного прохода: без opacity или перекрытий не нужна.
+  public func compositingGroup() -> _GroupModifier<Self> { .init(paint: PaintProps(compositingGroup: true), content: self) }
+
+  /// Гауссово размытие поддерева, σ = radius points (как `.blur(radius:)` у SwiftUI); анимируется; 0 — без прохода.
+  /// ponytail: острова (UIView) не размываются.
+  public func blur(radius: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(blur: radius), content: self) }
+
+  /// Материал под содержимым (как `.background(.regularMaterial)` у SwiftUI, решение 6 плана 12): размытое то, что
+  /// нарисовано под рамкой раньше, с насыщенностью и тонировкой; cornerRadius скругляет. ponytail: острова под
+  /// материалом не размываются — они поверх Metal.
+  public func background(_ material: Material, cornerRadius: Float = 0) -> _GroupModifier<Self> {
+    .init(paint: PaintProps(fill: material.tint, radii: SIMD4(repeating: cornerRadius), backdropBlur: material.radius,
+                            backdropSaturation: material.saturation), content: self)
+  }
 
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
   public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }

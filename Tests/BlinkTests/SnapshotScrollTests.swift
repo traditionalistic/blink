@@ -87,7 +87,7 @@ import Testing
   #expect(snap.ops.map(\.kind) == [.hit])                                // без заливки — только hit-op; far вне экрана
   #expect(snap.hits == [FrameSnapshot.HitTarget(id: 7, mask: [.tap, .drag])])
   #expect(snap.ops[0].frame == Rect(x: 0, y: 0, width: 40, height: 40) && snap.ops[0].paint == 0)
-  #expect(MemoryLayout<PaintProps>.stride == 112)
+  #expect(MemoryLayout<PaintProps>.stride == 128)
 }
 
 @Test func scrollGeometryIgnoresOffsetAndAnchor() {

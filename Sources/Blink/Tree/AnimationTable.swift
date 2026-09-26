@@ -20,7 +20,7 @@ public struct AnimationTable: Sendable {
   public var count: Int { entries.count }
   public var isEmpty: Bool { entries.isEmpty }
 
-  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 18); у ноды — старшие 27 бит UInt32.
+  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 19); у ноды — старшие 27 бит UInt32.
   // Индекс ноды ≥ 2^27 обрежется и столкнётся с чужим ключом. Апгрейд-путь: UInt64(bitPattern: node) << 5 | rawValue.
   private static func key(_ node: Int32, _ p: AnimatableProperty) -> UInt32 {
     UInt32(bitPattern: node) << 5 | UInt32(p.rawValue)

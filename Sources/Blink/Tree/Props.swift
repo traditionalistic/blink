@@ -70,14 +70,25 @@
   /// id выдаёт декларативный слой (ElementStore.register), императивное дерево — кто угодно, кроме 0.
   public var hitID: UInt32
   public var hitMask: GestureMask
+  /// Поддерево — в свою текстуру, opacity ноды — к результату (решение 5 плана 12, `.compositingGroup()`).
+  public var compositingGroup: Bool
+  /// Размытие поддерева, σ в points ноды (решение 5 плана 12, `.blur(radius:)`); > 0 — группа. Анимируется.
+  public var blur: Float
+  /// Подложка (решение 6 плана 12, `.background(_: Material)`): размыть нарисованное под нодой, σ в points; 0 — нет.
+  public var backdropBlur: Float
+  /// Насыщенность подложки; 1 — как есть.
+  public var backdropSaturation: Float
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,
               borderColor: RGBA = .clear, borderWidth: Float = 0,
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
-              opacity: Float = 1, clipsChildren: Bool = false, hitID: UInt32 = 0, hitMask: GestureMask = []) {
+              opacity: Float = 1, clipsChildren: Bool = false, hitID: UInt32 = 0, hitMask: GestureMask = [],
+              compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
     self.hitID = hitID; self.hitMask = hitMask
+    self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
+    self.backdropSaturation = backdropSaturation
   }
   @inlinable public var hasFill: Bool {
     fill.a > 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)
