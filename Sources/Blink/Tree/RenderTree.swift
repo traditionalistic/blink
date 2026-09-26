@@ -163,11 +163,20 @@ public struct RenderTree: Sendable {
     if t == RenderTree.none {
       if let slot = freeTexts.popLast() { t = slot } else { texts.append(TextPayload(props: p, shaped: nil)); t = Int32(texts.count - 1) }
       nodes[Int(i)].payload = t
-    } else if texts[Int(t)].props == p {
+    } else if sameProps(Int(t), p) {
       return
     }
     texts[Int(t)] = TextPayload(props: p, shaped: nil)
     markNeedsLayout(i)
+  }
+
+  /// `texts[t].props == p` по полям, на месте. Целиком `==` копирует props из элемента (retain/release хранилища
+  /// spans) — +10 µs на `text 2k` build (M1 ревью Task 1 плана 15). Новое поле TextProps — добавь сюда.
+  @inline(__always) private func sameProps(_ t: Int, _ p: TextProps) -> Bool {
+    texts[t].props.string == p.string && texts[t].props.font == p.font && texts[t].props.maxLines == p.maxLines
+      && texts[t].props.rightToLeft == p.rightToLeft && texts[t].props.spans == p.spans
+      && texts[t].props.alignment == p.alignment && texts[t].props.lineSpacing == p.lineSpacing
+      && texts[t].props.trailingReserve == p.trailingReserve
   }
 
   /// Нода .image: payload = ImageID | fit. Без intrinsic size — заполняет constraints (решение 8).
