@@ -130,6 +130,15 @@ private struct Anchored: View {
   await Task { @UIActor in scene.setContent(Anchored(ids: Array(-50..<100))) }.value
   #expect(await eventuallyOnMain { sv.contentInset.top == 1000 })            // 50 строк — в отступ над origin
   #expect(sv.contentOffset.y == 1900)                                        // видимое не сдвинулось
+  let top = { @UIActor in scene.tree.scroll(scene.tree.children(of: scene.root)[0]).offset.y }
+  #expect(await eventually { top() == 1900 })                                // UIActor — то же, сдвига пользователя нет
+  // У самого верха (подгрузка старых по onAppear первой строки): видимое стоит, отступ растёт.
+  sv.contentOffset = CGPoint(x: 0, y: -sv.contentInset.top)
+  #expect(await eventually { top() == -1000 })
+  await Task { @UIActor in scene.setContent(Anchored(ids: Array(-100..<100))) }.value
+  #expect(await eventuallyOnMain { sv.contentInset.top == 2000 })
+  #expect(sv.contentOffset.y == -1000)
+  #expect(await eventually { top() == -1000 })
 }
 
 @MainActor
@@ -153,11 +162,13 @@ private struct Rows: View {
   }
 }
 
-/// Поправка UIActor посреди нашей анимированной прокрутки останавливает её — это её конец: доводка к строке без анимации.
-/// Без окна UIKit доезжает setContentOffset(animated: true) сразу, и живую анимацию тест не поймает — «едем» имитируем:
-/// строка в ожидании у сцены, флаг у UIScrollView, поправка — snapshot'ом с shift на 10 больше.
+/// Поправка UIActor посреди нашей анимированной прокрутки перенаправляет её: цель — на ту же поправку, доводку к строке
+/// запускает конец анимации. Без окна UIKit исполняет setContentOffset(animated: true) синхронно, вместе с
+/// didEndScrollingAnimation, — живую анимацию тест не поймает. «Едем» имитируем: строка в ожидании у сцены, флаг и цель у
+/// UIScrollView, поправка — snapshot'ом с shift на 10. Что перенаправление было анимированным и кончилось нашим концом,
+/// видно по доводке: её запускает только didEnd при поднятом флаге (остановка идёт со снятым).
 @MainActor
-@Test func correctionDuringOurAnimationEndsItAndFinishesAtTheRow() async throws {
+@Test func correctionDuringOurAnimationReaimsIt() async throws {
   let c = ScrollController()
   let (view, scene, loop) = try await host { $0.setContent(Rows(ids: Array(0..<100), c: c)) }
   defer { loop.stop() }
@@ -166,16 +177,41 @@ private struct Rows: View {
     scene.tree.setListPending(scene.tree.children(of: scene.tree.children(of: scene.root)[0])[0], row: 80, anchorY: 0)
   }.value
   sv.requestAnimating = true
+  sv.requestTarget = SIMD2(0, 1600)
   var infos = scene.source.snapshot.scrolls
   infos[0].shift.y += 10
   view.syncScrollViews(infos)
-  #expect(!sv.requestAnimating && sv.contentOffset.y == 10)
+  #expect(sv.requestTarget.y == 1610 && sv.contentOffset.y == 1610)       // цель сдвинута на поправку, доехали до неё
   #expect(await eventually {
     let scroll = scene.tree.children(of: scene.root)[0]
     let l = scene.tree.list(scene.tree.children(of: scroll)[0])
     return l.pendingRow == -1 && scene.tree.scroll(scroll).offset.y == 1600
   })
-  #expect(await eventuallyOnMain { sv.contentOffset.y == 1600 })            // строка 80 × 20 — у верха
+  // Поправки +10 в настоящем snapshot'е не было — наблюдатель зеркала о «возврате» не узнает; синк — вручную.
+  #expect(await eventuallyOnMain { view.syncScrollViews(); return sv.contentOffset.y == 1600 })   // строка 80 × 20 — у верха
+}
+
+private struct Opening: View {
+  let c: ScrollController
+  var body: some View {
+    List(Array(0..<100), id: \.self, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }
+      .scrollController(c).onAppear { c.scrollTo(id: 80, animated: true) }
+  }
+}
+
+/// Запрос, выпущенный до зеркала (onAppear → scrollTo(animated:)): свежий UIScrollView ехать не начинает — доводка сразу.
+@MainActor
+@Test func requestIssuedBeforeTheMirrorSnapsToTheRow() async throws {
+  let c = ScrollController()
+  let (view, scene, loop) = try await host { $0.setContent(Opening(c: c)) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(sv.request == 1 && !sv.requestAnimating)
+  #expect(await eventually {
+    let scroll = scene.tree.children(of: scene.root)[0]
+    return scene.tree.list(scene.tree.children(of: scroll)[0]).pendingRow == -1 && scene.tree.scroll(scroll).offset.y == 1600
+  })
+  #expect(await eventuallyOnMain { sv.contentOffset.y == 1600 })
 }
 
 private struct Page2: View {

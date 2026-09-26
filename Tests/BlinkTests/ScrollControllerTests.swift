@@ -110,3 +110,78 @@ private struct Page: View {
   let l = s.tree.list(list)
   #expect(abs(l.heights.prefix(100) - (s.tree.scroll(scroll).offset.y + l.lead)) < 0.01)
 }
+
+private struct Feed: View {
+  let ids: [Int]
+  let c: ScrollController
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 25) { Msg(id: $0) }.defaultScrollAnchor(.bottom).scrollController(c)
+  }
+}
+
+@Test @UIActor func animatedScrollToBottomPinsEvenWithRowsAppendedOnTheWay() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Feed(ids: Array(0..<200), c: c)); settle(s)
+  let (scroll, list) = nodes(s)
+  s.scrollOffsets.set(s.tree.scroll(scroll).id, SIMD2(0, 100), shift: s.tree.scroll(scroll).shift); settle(s)   // ушёл наверх
+  #expect(s.tree.list(list).edge == 0)
+  c.scrollTo(edge: .bottom, animated: true); s.commit()
+  let info = s.source.snapshot.scrolls[0]
+  s.setContent(Feed(ids: Array(0..<220), c: c)); settle(s)                   // по дороге — 20 новых снизу
+  s.scrollOffsets.set(info.id, info.target, shift: info.shift); settle(s)    // main доехал до прежней цели
+  s.finishScrollAnimation(info.id); settle(s)
+  let l = s.tree.list(list)
+  #expect(l.edge == 1)                                                        // снова прижата к низу
+  #expect(abs(l.heights.total - (s.tree.scroll(scroll).offset.y + l.lead + 100)) < 0.01)
+}
+
+@Test @UIActor func scrollToIdTakesMainsOffsetNotYetSynced() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<500), c: c)); settle(s)
+  let (scroll, list) = nodes(s)
+  s.scrollOffsets.set(s.tree.scroll(scroll).id, SIMD2(0, 700), shift: s.tree.scroll(scroll).shift)   // commit'а ещё не было
+  c.scrollTo(id: 100, animated: false); settle(s)
+  let l = s.tree.list(list)
+  #expect(abs(l.heights.prefix(100) - (s.tree.scroll(scroll).offset.y + l.lead)) < 0.01)
+}
+
+private struct Growing: View {
+  @State fileprivate var ids = Array(0..<50)
+  let c: ScrollController
+  var body: some View { List(ids, id: \.self, estimatedRowHeight: 25) { Msg(id: $0) }.scrollController(c) }
+}
+
+@Test @UIActor func scrollToARowAppendedInTheSameHandlerLandsAfterTheNextCommit() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Growing(c: c)); settle(s)
+  let v = (s.elements.boxes[Int(s.rootElement)] as! ViewBox<Growing>).view
+  v.ids.append(50)                                                            // обработчик: новое сообщение…
+  c.scrollTo(id: 50, anchor: .bottom, animated: false)                        // …и к нему, до реконсиляции
+  settle(s)
+  let (scroll, list) = nodes(s)
+  let l = s.tree.list(list)
+  #expect(l.heights.count == 51)
+  #expect(abs(l.heights.total - (s.tree.scroll(scroll).offset.y + l.lead + 100)) < 0.01)
+}
+
+private struct Strip: View {
+  let c: ScrollController
+  var body: some View {
+    ScrollView(.horizontal) { ForEach(0..<10) { _ in Rectangle(fill: .white).frame(width: 50) } }
+      .scrollController(c).environment(\.layoutDirection, .rightToLeft)
+  }
+}
+
+@Test @UIActor func horizontalEdgesFollowLayoutDirection() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Strip(c: c)); settle(s)
+  let scroll = s.tree.children(of: s.root)[0]
+  c.scrollTo(edge: .leading, animated: false); settle(s)
+  #expect(s.tree.scroll(scroll).offset.x == 400)                              // RTL: начало — справа
+  c.scrollTo(edge: .trailing, animated: false); settle(s)
+  #expect(s.tree.scroll(scroll).offset.x == 0)
+}

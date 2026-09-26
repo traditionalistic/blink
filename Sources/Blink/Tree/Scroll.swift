@@ -61,6 +61,9 @@ public struct ListPayload: Sendable {
   /// Строка, к которой едет анимированная прокрутка (решение 4 плана 13): по окончании — доводка к ней по замерам. −1 — нет.
   public internal(set) var pendingRow: Int32 = -1
   public internal(set) var pendingAnchor: Float = 0
+  /// Анимированная прокрутка к краю: +1 — к последней строке, −1 — к первой, 0 — к pendingRow. Край решается по числу
+  /// строк на конец анимации: дописанные по дороге строки не остаются под краем, прижатая к низу снова прижата.
+  public internal(set) var pendingEdge: Int8 = 0
   /// Якорь снят с позиции вне допустимого (резинка за край, pull-to-refresh): доводка его не зажимает. Иначе цель зажата
   /// в допустимое — удалённые или ужавшиеся строки ниже якоря не оставляют пустоту за концом контента.
   public internal(set) var anchorFree = false
@@ -332,10 +335,11 @@ extension RenderTree {
     else { lists[p].edge = 0; lists[p].anchorDelta = 0 }
   }
 
-  public mutating func setListPending(_ i: Int32, row: Int32, anchorY: Float) {
+  public mutating func setListPending(_ i: Int32, row: Int32, anchorY: Float, edge: Int8 = 0) {
     let p = Int(nodes[Int(i)].payload)
     lists[p].pendingRow = row
     lists[p].pendingAnchor = anchorY
+    lists[p].pendingEdge = row < 0 ? 0 : edge
   }
 
   /// Анимированная прокрутка к target (координаты UIScrollView, решение 4 плана 13): новый номер запроса.

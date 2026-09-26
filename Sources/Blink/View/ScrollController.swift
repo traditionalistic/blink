@@ -25,10 +25,21 @@
   /// Прокрутить List к строке с id. anchor — где встанет строка: .top — верх строки у верха, .bottom — низ у низа,
   /// .center — посередине. Без анимации строка встаёт сразу и держится, пока досчитываются высоты вокруг; с анимацией —
   /// UIScrollView едет к ней, по окончании — доводка по замерам. У ScrollView (строк нет) — ничего.
+  /// Строки с id ещё нет (дописана тем же обработчиком, реконсиляция впереди) — ещё одна попытка после ближайшего commit'а.
   public func scrollTo<ID: Hashable>(id: ID, anchor: UnitPoint = .top, animated: Bool = true) {
+    scrollTo(id: id, anchor: anchor, animated: animated, retried: false)
+  }
+
+  func scrollTo<ID: Hashable>(id: ID, anchor: UnitPoint, animated: Bool, retried: Bool) {
     guard let scene, let s = scene.tree.scrollNode(id: scrollID) else { return }
     let c = scene.tree.nodes[Int(s)].firstChild
-    guard c != RenderTree.none, scene.tree.nodes[Int(c)].kind == .list, let r = row?(AnyHashable(id)) else { return }
+    guard c != RenderTree.none, scene.tree.nodes[Int(c)].kind == .list, let row else { return }
+    guard let r = row(AnyHashable(id)) else {
+      guard !retried else { return }
+      scene.hooks.enqueue { self.scrollTo(id: id, anchor: anchor, animated: animated, retried: true) }
+      scene.setNeedsCommit()
+      return
+    }
     scene.scrollList(c, toRow: r, anchorY: anchor.y, animated: animated)
   }
 
@@ -42,13 +53,15 @@
 extension Scene {
   /// Прокрутка List к строке (решение 4 плана 13): без анимации — якорь на строку (доводка settleList'ом ближайшего
   /// commit'а и удержание, пока досчитываются высоты); с анимацией — запрос main'у и строка «в ожидании» до конца.
-  func scrollList(_ list: Int32, toRow row: Int, anchorY: Float, animated: Bool) {
+  /// edge ≠ 0 — прокрутка к краю: доводка возьмёт край по числу строк на её момент.
+  func scrollList(_ list: Int32, toRow row: Int, anchorY: Float, animated: Bool, edge: Int8 = 0) {
+    syncScrolls()
     guard row >= 0, row < tree.list(list).heights.count else { return }
     if animated {
       let s = tree.nodes[Int(list)].parent
       let y = tree.listTarget(list, row: row, anchorY: anchorY)
       tree.requestScroll(s, to: SIMD2(tree.scroll(s).offset.x, y - tree.list(list).lead))
-      tree.setListPending(list, row: Int32(row), anchorY: anchorY)
+      tree.setListPending(list, row: Int32(row), anchorY: anchorY, edge: edge)
     } else {
       tree.setListAnchor(list, row: row, anchorY: anchorY)
       tree.setListPending(list, row: -1, anchorY: 0)   // мгновенная прокрутка отменяет доводку прежней анимированной
@@ -56,26 +69,30 @@ extension Scene {
     setNeedsCommit()
   }
 
-  /// К краю скролла s: у List — первая/последняя строка; у ScrollView — начало/конец контента.
+  /// К краю скролла s: у List — первая/последняя строка; у ScrollView — начало/конец контента (в RTL начало
+  /// горизонтального — справа).
   func scrollEdge(_ s: Int32, _ edge: Edge, animated: Bool) {
+    syncScrolls()
     let c = tree.nodes[Int(s)].firstChild
     if c != RenderTree.none, tree.nodes[Int(c)].kind == .list {
       let n = tree.list(c).heights.count
       guard n > 0 else { return }
       switch edge {
-      case .bottom, .trailing: scrollList(c, toRow: n - 1, anchorY: 1, animated: animated)
-      case .top, .leading: scrollList(c, toRow: 0, anchorY: 0, animated: animated)
+      case .bottom, .trailing: scrollList(c, toRow: n - 1, anchorY: 1, animated: animated, edge: 1)
+      case .top, .leading: scrollList(c, toRow: 0, anchorY: 0, animated: animated, edge: -1)
       }
       return
     }
     let sp = tree.scroll(s)
     let size = tree.frames[Int(s)].size
+    let end = max(0, Double(sp.contentSize.x - size.x))
+    let rtl = tree.nodes[Int(s)].flags.contains(.rightToLeft)
     var t = sp.offset
     switch edge {
     case .top: t.y = 0
     case .bottom: t.y = max(0, Double(sp.contentSize.y - size.y))
-    case .leading: t.x = 0
-    case .trailing: t.x = max(0, Double(sp.contentSize.x - size.x))
+    case .leading: t.x = rtl ? end : 0
+    case .trailing: t.x = rtl ? 0 : end
     }
     if animated { tree.requestScroll(s, to: t) } else { tree.shiftScroll(s, to: t) }
     setNeedsCommit()
@@ -86,15 +103,23 @@ extension Scene {
     Task { @UIActor [self] in finishScrollAnimation(id) }
   }
 
-  /// Доводка без анимации к строке, к которой ехали: высоты по дороге могли уточниться.
+  /// Доводка без анимации к строке, к которой ехали: высоты по дороге могли уточниться. К краю — край по нынешнему числу
+  /// строк (дописанные по дороге — тоже).
   func finishScrollAnimation(_ id: UInt32) {
+    syncScrolls()
     guard let s = tree.scrollNode(id: id) else { return }
     let c = tree.nodes[Int(s)].firstChild
     guard c != RenderTree.none, tree.nodes[Int(c)].kind == .list else { return }
-    let l = tree.list(c)
-    guard l.pendingRow >= 0, Int(l.pendingRow) < l.heights.count else { return }
-    tree.setListAnchor(c, row: Int(l.pendingRow), anchorY: l.pendingAnchor)
+    let l = tree.list(c), n = l.heights.count
+    guard l.pendingRow >= 0 else { return }
     tree.setListPending(c, row: -1, anchorY: 0)
+    if l.pendingEdge != 0 {
+      guard n > 0 else { return }
+      tree.setListAnchor(c, row: l.pendingEdge > 0 ? n - 1 : 0, anchorY: l.pendingEdge > 0 ? 1 : 0)
+    } else {
+      guard Int(l.pendingRow) < n else { return }
+      tree.setListAnchor(c, row: Int(l.pendingRow), anchorY: l.pendingAnchor)
+    }
     setNeedsCommit()
   }
 }

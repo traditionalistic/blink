@@ -284,8 +284,10 @@ import Synchronization
   }
 
   /// ScrollOffsets → payload'ы дерева (culling, окно List) с поправками, которых main ещё не применил (решение 3
-  /// плана 13); сдвиг пользователя пересчитывает якорь List. Версия не менялась — ничего; без аллокаций.
-  private func syncScrolls() {
+  /// плана 13); сдвиг пользователя пересчитывает якорь List. Версия не менялась — ничего; без аллокаций. internal:
+  /// программная прокрутка сперва берёт последнее смещение main'а — иначе commit принял бы его за сдвиг пользователя
+  /// и перебил её якорь (решение 4 плана 13).
+  func syncScrolls() {
     let v = scrollOffsets.version
     guard v != syncedScrollVersion else { return }
     syncedScrollVersion = v

@@ -330,6 +330,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if fresh {
         v.appliedShift = info.shift
         v.request = info.request
+        v.requestTarget = info.target
         if let o = scene.scrollOffsets.offset(info.id, shift: info.shift) {
           v.contentOffset = CGPoint(x: o.x, y: o.y)
         } else if info.rightToLeft && info.axis == .horizontal {
@@ -339,6 +340,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
           // Смещение, под которое UIActor собрал кадр: прижатая к низу List открывается внизу (решение 3 плана 13).
           v.contentOffset = CGPoint(x: info.offset.x, y: info.offset.y)
         }
+        // Запрос, выпущенный до зеркала (onAppear → scrollTo(animated:)): ехать не от чего — доводка к строке сразу.
+        if info.request != 0 { scene.scrollAnimationEnded(v.id) }
       } else {
         if info.rightToLeft != v.rightToLeft && info.axis == .horizontal {
           // Направление живого скролла сменилось: контент отразился — смещение тоже, видна та же его часть.
@@ -354,13 +357,14 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
           v.appliedShift = info.shift
           let p = CGPoint(x: v.contentOffset.x + CGFloat(d.x), y: v.contentOffset.y + CGFloat(d.y))
           if v.requestAnimating && info.request == v.request {
-            // Поправка посреди нашей анимированной прокрутки: UIKit ведёт анимацию записями contentOffset, простую запись
-            // затёр бы следующий её кадр (к устаревшей цели). setContentOffset(animated: false) анимацию останавливает, и
-            // didEndScrollingAnimation уже не придёт — это и есть её конец: доводка к строке без анимации. Флаг — до
-            // записи: конец от остановки, если UIKit его всё же пришлёт, вторую доводку не запустит.
+            // Поправка посреди нашей анимированной прокрутки (решение 4 плана 13): UIKit ведёт анимацию записями
+            // contentOffset, простую запись затёр бы следующий её кадр. Останавливаем её (setContentOffset без анимации;
+            // флаг снят на время остановки — её конец, если UIKit его пришлёт, доводку не запустит), цель сдвигаем на ту
+            // же поправку и едем дальше. Доводку по замерам запустит конец этой, последней, анимации.
             v.requestAnimating = false
             v.setContentOffset(p, animated: false)
-            scene.scrollAnimationEnded(v.id)
+            v.requestTarget += d
+            animateRequest(v, scene)
           } else {
             v.contentOffset = p
           }
@@ -369,8 +373,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       // Анимированная прокрутка (решение 4 плана 13): новый запрос — едем к цели.
       if info.request != v.request {
         v.request = info.request
-        v.requestAnimating = true
-        v.setContentOffset(CGPoint(x: info.target.x, y: info.target.y), animated: true)
+        v.requestTarget = info.target
+        animateRequest(v, scene)
       }
       v.rightToLeft = info.rightToLeft
       alive.insert(info.id)
@@ -380,6 +384,19 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       v.removeFromSuperview()
       scrollViews[id] = nil
     }
+  }
+
+  /// Едем к цели запроса (решение 4 плана 13). Цель там же, где contentOffset (до 0.5 pt), — UIKit не поедет и конца не
+  /// пришлёт: доводка сразу.
+  private func animateRequest(_ v: BlinkScrollView, _ scene: Scene) {
+    let t = CGPoint(x: v.requestTarget.x, y: v.requestTarget.y)
+    guard abs(t.x - v.contentOffset.x) >= 0.5 || abs(t.y - v.contentOffset.y) >= 0.5 else {
+      v.requestAnimating = false
+      scene.scrollAnimationEnded(v.id)
+      return
+    }
+    v.requestAnimating = true
+    v.setContentOffset(t, animated: true)
   }
 
   public func scrollViewDidScroll(_ v: UIScrollView) {
@@ -546,6 +563,8 @@ public final class BlinkScrollView: UIScrollView {
   /// конец чужой анимации (раскрытие поля над клавиатурой) доводку не запускает, перетаскивание её отменяет.
   var request: UInt32 = 0
   var requestAnimating = false
+  /// Цель, к которой едем по запросу: поправки UIActor по дороге сдвигают её вместе с contentOffset.
+  var requestTarget = SIMD2<Double>.zero
 
   init(id: UInt32) {
     self.id = id
