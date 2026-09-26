@@ -54,7 +54,7 @@ Sources/Blink/Tree/Scroll.swift          (modify) ScrollPayload.margins, setScro
 Sources/Blink/Tree/HitTest.swift         (modify) topmost + предки
 Sources/Blink/Tree/Animation.swift       (modify) delay, repeats, autoreverses
 Sources/Blink/Tree/AnimationTable.swift  (modify) снятие вечных записей ноды
-Sources/Blink/View/SafeArea.swift        (create) _SafeAreaModifier, _SafeAreaInsetModifier, ignoresSafeArea, safeAreaInset
+Sources/Blink/View/SafeAreaModifiers.swift        (create) _SafeAreaModifier, _SafeAreaInsetModifier, ignoresSafeArea, safeAreaInset
 Sources/Blink/View/Geometry.swift        (create) GeometryProxy, GeometryObserver, GeometryBox, _GeometryModifier, onGeometryChange
 Sources/Blink/View/HitTesting.swift      (create) contentShape(), allowsHitTesting(_:), _HitTestingModifier
 Sources/Blink/View/Environment.swift     (modify) ColorScheme, colorScheme
@@ -76,7 +76,7 @@ docs/superpowers/specs/2026-09-18-blink-architecture-design.md (modify) §5, §7
 ### Task 1: Safe area сцены, `.ignoresSafeArea`, фон до края экрана
 
 **Files:**
-- Create: `Sources/Blink/Tree/SafeArea.swift`, `Sources/Blink/View/SafeArea.swift`, `Tests/BlinkTests/SafeAreaTests.swift`, `Tests/BlinkTests/HostSafeAreaTests.swift`
+- Create: `Sources/Blink/Tree/SafeArea.swift`, `Sources/Blink/View/SafeAreaModifiers.swift`, `Tests/BlinkTests/SafeAreaTests.swift`, `Tests/BlinkTests/HostSafeAreaTests.swift`
 - Modify: `Sources/Blink/Tree/RenderTree.swift` (side-массив, free), `Sources/Blink/Tree/Layout.swift` (origin корня), `Sources/Blink/Tree/Scene.swift` (safeArea, область корня, проход settle, cap 4, snapshot), `Sources/Blink/Tree/Props.swift` (`safeAreaEdges`), `Sources/Blink/Tree/FrameSnapshot.swift` (`safeArea`, растяжение), `Sources/Blink/View/Modifiers.swift` (`ignoresSafeAreaEdges`), `Sources/Blink/Render/HostView.swift` (safe area)
 
 **Interfaces:**
@@ -424,7 +424,7 @@ Doc `Scene.commit`/цикла проходов: «до 4 проходов (ок�
 
 `_MaterialModifier` получает `edges: Edge.Set` и пишет `safeAreaEdges: view.radius > 0 ? [] : view.edges` в обе ветки paint; `background(_ material:cornerRadius:ignoresSafeAreaEdges: = .all)`. Doc обоих: «Касается края безопасной области — заливка тянется до края экрана (как у SwiftUI); скруглённая — нет».
 
-`Sources/Blink/View/SafeArea.swift`:
+`Sources/Blink/View/SafeAreaModifiers.swift`:
 
 ```swift
 /// `.ignoresSafeArea` (решение 2 плана 14): .padding-нода, отступ которой ставит Scene после layout. Reconcile layout не
@@ -491,7 +491,7 @@ git commit -m "feat: safe area сцены, ignoresSafeArea и фон до кра
 
 **Files:**
 - Create: `Tests/BlinkTests/ScrollMarginsTests.swift`
-- Modify: `Sources/Blink/Tree/SafeArea.swift` (режим `.inset`, вклады в margins), `Sources/Blink/Tree/Scroll.swift` (margins, List-математика, геометрия), `Sources/Blink/Tree/FrameSnapshot.swift` (`ScrollInfo.margins`, `leading`), `Sources/Blink/View/SafeArea.swift` (`safeAreaInset`), `Sources/Blink/View/ScrollController.swift` (края ScrollView), `Sources/Blink/Render/HostView.swift` (contentInset, индикатор), `Tests/BlinkTests/HostScrollTests.swift` (тест зеркала), `Tests/BlinkBenchmarks/ChatBenchmark.swift`
+- Modify: `Sources/Blink/Tree/SafeArea.swift` (режим `.inset`, вклады в margins), `Sources/Blink/Tree/Scroll.swift` (margins, List-математика, геометрия), `Sources/Blink/Tree/FrameSnapshot.swift` (`ScrollInfo.margins`, `leading`), `Sources/Blink/View/SafeAreaModifiers.swift` (`safeAreaInset`), `Sources/Blink/View/ScrollController.swift` (края ScrollView), `Sources/Blink/Render/HostView.swift` (contentInset, индикатор), `Tests/BlinkTests/HostScrollTests.swift` (тест зеркала), `Tests/BlinkBenchmarks/ChatBenchmark.swift`
 
 **Interfaces:**
 - Consumes: Task 1 (`settleSafeArea`, `sceneFrame`, `SafeAreaPayload`, `_SafeAreaModifier`, `VerticalEdge`), план 13 (`updateListAnchor`, `settleList`, `listTarget`, `setListAnchor`, `reaimListRequest`, `scrollGeometry`, `shift`, `markScrollJump`).
@@ -723,7 +723,7 @@ List-математика (все четыре функции) — через о
 
 `ScrollController.scrollEdge` (ScrollView): `case .top: t.y = -Double(sp.margins.x)`, `case .bottom: t.y = max(-Double(sp.margins.x), Double(sp.contentSize.y - size.y + sp.margins.y))`.
 
-`View/SafeArea.swift`:
+`View/SafeAreaModifiers.swift`:
 
 ```swift
 /// `.safeAreaInset(edge:)` (решение 5 плана 14): бар у края поверх содержимого; вертикальные скроллы содержимого,
