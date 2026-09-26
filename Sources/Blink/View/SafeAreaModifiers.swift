@@ -38,14 +38,17 @@ public struct _SafeAreaInsetModifier<Content: View, Bar: View>: View {
   public var body: some View {
     ZStack(alignment: edge == .top ? .top : .bottom) {
       _SafeAreaModifier(mode: .inset(edge: edge, spacing: spacing), content: content)
-      bar
+      VStack(spacing: 0) { bar }                                 // бар из нескольких view — одна нода, высота — сумма
     }
   }
 }
 
 extension View {
   /// Как `.safeAreaInset(edge:spacing:content:)` у SwiftUI — только верх и низ. ponytail: внутри скролла отступа нет
-  /// (бар поверх).
+  /// (бар поверх). ponytail: бары одного края не складываются — оба у края (отступы контента суммируются), а
+  /// `.safeAreaInset` внутри `.ignoresSafeArea` ставит бар под системную вставку. Порядок —
+  /// `List(…).ignoresSafeArea(edges: .top).safeAreaInset(edge: .top) { … }`. Апгрейд — вложенный бар сдвигать на отступы
+  /// внешних записей того же края.
   public func safeAreaInset<Bar: View>(edge: VerticalEdge, spacing: Float = 0,
                                        @ViewBuilder content: () -> Bar) -> _SafeAreaInsetModifier<Self, Bar> {
     .init(edge: edge, spacing: spacing, content: self, bar: content())

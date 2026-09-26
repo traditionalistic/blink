@@ -438,4 +438,34 @@ private struct Barred: View {
       && sv.verticalScrollIndicatorInsets == UIEdgeInsets(top: 20, left: 0, bottom: 30, right: 0)
   })
 }
+
+/// Доводка I2: зеркало в окне с safe area — у индикатора ровно отступы контента (здесь глубина `ignoresSafeArea`); UIKit
+/// не прибавляет к нему safe area второй раз (`automaticallyAdjustsScrollIndicatorInsets` выключен). Вставки UIKit
+/// считает только в окне — host лежит в view контроллера с additionalSafeAreaInsets, как в HostSafeAreaTests. Окно ниже
+/// статус-бара и выше home indicator: его вставки — ровно additional.
+private struct UnderStatusBar: View {
+  var body: some View {
+    List(0..<50, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }.ignoresSafeArea(edges: .top)
+  }
+}
+
+@MainActor
+@Test func mirrorIndicatorGetsOnlyTheMarginsInAWindowWithASafeArea() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 200)) { $0.setContent(UnderStatusBar()) }
+  let w = UIWindow(frame: CGRect(x: 0, y: 200, width: 100, height: 200))
+  let vc = UIViewController()
+  vc.additionalSafeAreaInsets = UIEdgeInsets(top: 20, left: 0, bottom: 10, right: 0)
+  w.rootViewController = vc
+  w.isHidden = false
+  // Сцену держит тест (BlinkHostView.scene слабый): без неё смена safe area не дойдёт до commit'а.
+  defer { loop.stop(); view.removeFromSuperview(); w.rootViewController = nil; w.isHidden = true; withExtendedLifetime(scene) {} }
+  view.frame = w.bounds
+  vc.view.addSubview(view)
+  #expect(await eventuallyOnMain { w.layoutIfNeeded(); return view.safeAreaInsets.top == 20 })
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(!sv.automaticallyAdjustsScrollIndicatorInsets)
+  #expect(await eventuallyOnMain {
+    sv.verticalScrollIndicatorInsets == UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0) && sv.contentInset.top == 20
+  })
+}
 #endif

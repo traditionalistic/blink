@@ -650,6 +650,10 @@ public final class BlinkScrollView: UIScrollView {
     backgroundColor = .clear
     isOpaque = false
     contentInsetAdjustmentBehavior = .never
+    // Индикатор: отступы вертикального (бары и глубина ignoresSafeArea) приходят в margins — UIKit не добавляет к ним
+    // safe area второй раз. ponytail: горизонтальный индикатор тоже без safe area (отступов у горизонтальных нет, решение
+    // 4 плана 14); апгрейд — true у горизонтальных.
+    automaticallyAdjustsScrollIndicatorInsets = false
   }
 
   required init?(coder: NSCoder) { fatalError("BlinkScrollView: только программно") }

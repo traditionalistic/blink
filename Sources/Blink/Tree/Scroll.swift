@@ -225,7 +225,8 @@ extension RenderTree {
   }
 
   /// Отступы контента скролла s (решение 4 плана 14). ScrollView у верха остаётся у верха — смещение едет поправкой
-  /// (shift), контент не уходит под бар; List доводит settleList по якорю и краю.
+  /// (shift) на разницу верхних отступов, контент не уходит под бар; оттянутый за верх (резинка) сохраняет оттяжку. List
+  /// доводит settleList по якорю и краю.
   public mutating func setScrollMargins(_ s: Int32, _ m: SIMD2<Float>) {
     let p = Int(nodes[Int(s)].payload)
     let old = scrolls[p].margins
@@ -234,7 +235,7 @@ extension RenderTree {
     let c = nodes[Int(s)].firstChild
     let isList = c != RenderTree.none && nodes[Int(c)].kind == .list
     if !isList, scrolls[p].axis == .vertical, scrolls[p].offset.y <= -Double(old.x) + 0.5 {
-      let d = -Double(m.x) - scrolls[p].offset.y
+      let d = Double(old.x) - Double(m.x)
       if abs(d) >= 0.01 { scrolls[p].offset.y += d; scrolls[p].shift.y += d }
     }
     paintGeneration &+= 1

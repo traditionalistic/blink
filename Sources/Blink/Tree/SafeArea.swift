@@ -37,6 +37,11 @@ public struct SafeAreaPayload: Sendable {
   }
   public internal(set) var node: Int32
   public internal(set) var mode: Mode
+  /// `.inset` решил «скролла у края нет» и дал обёртке отступ (доводка I1 Task 2): nextScrollID на тот момент, nil — не
+  /// решал. Пока решение держится (бар той же высоты, обёртку не реконсилировали, новых скроллов в дереве нет), скролл,
+  /// коснувшийся края уже с этим отступом, отступа контента не получает: иначе ограниченный по высоте скролл по центру
+  /// колебался бы между «отступ обёртки» и «отступ контента» — commit на каждом кадре.
+  var paddedAt: UInt32?
 }
 
 extension RenderTree {
@@ -50,9 +55,12 @@ extension RenderTree {
       if let s = freeSafeAreas.popLast() { safeAreas[Int(s)] = p; nodes[n].payload = s }
       else { safeAreas.append(p); nodes[n].payload = Int32(safeAreas.count - 1) }
       markNeedsLayout(i)
-    } else if safeAreas[Int(slot)].mode != mode {
-      safeAreas[Int(slot)].mode = mode
-      markNeedsLayout(i)
+    } else {
+      safeAreas[Int(slot)].paddedAt = nil                        // реконсиляция обёртки — решать заново (содержимое могло смениться)
+      if safeAreas[Int(slot)].mode != mode {
+        safeAreas[Int(slot)].mode = mode
+        markNeedsLayout(i)
+      }
     }
   }
 
@@ -93,6 +101,7 @@ extension RenderTree {
     var k = 0
     while k < safeAreas.count {
       let e = safeAreas[k]
+      let slot = k
       k += 1
       let n = e.node
       guard n != RenderTree.none, nodes[Int(n)].flags.contains(.laidOut), !nodes[Int(n)].flags.contains(.ghost) else { continue }
@@ -115,8 +124,13 @@ extension RenderTree {
           let bar = live(nodes[Int(n)].nextSibling)
           let h = bar == RenderTree.none || frames[Int(bar)].size.y <= 0 ? 0 : frames[Int(bar)].size.y + spacing
           let child = live(nodes[Int(n)].firstChild)
-          let found = h > 0 && child != RenderTree.none && edgeScrolls(child, top: edge == .top, amount: h, into: &scratch)
-          if h > 0, !found { if edge == .top { want.top = h } else { want.bottom = h } }
+          let padding = edge == .top ? layoutProps[Int(n)].padding.top : layoutProps[Int(n)].padding.bottom
+          let latched = h > 0 && padding == h && e.paddedAt == nextScrollID
+          let found = !latched && h > 0 && child != RenderTree.none
+            && edgeScrolls(child, top: edge == .top, amount: h, into: &scratch)
+          let pad = h > 0 && !found
+          safeAreas[slot].paddedAt = pad ? nextScrollID : nil
+          if pad { if edge == .top { want.top = h } else { want.bottom = h } }
         }
       }
       if layoutProps[Int(n)].padding != want {
@@ -137,7 +151,7 @@ extension RenderTree {
   /// Вертикальные скроллы поддерева c, касающиеся края (top — верх c, иначе низ): им amount в отступ этого края. Спуск —
   /// только в детей, касающихся края (±0.5 pt в координатах родителя); в скролл не заходит, горизонтальный пропускает.
   /// true — нашёлся хоть один. Без аллокаций (рекурсия по глубине дерева).
-  mutating func edgeScrolls(_ c: Int32, top: Bool, amount m: Float, into scratch: inout ContiguousArray<SIMD2<Float>>) -> Bool {
+  func edgeScrolls(_ c: Int32, top: Bool, amount m: Float, into scratch: inout ContiguousArray<SIMD2<Float>>) -> Bool {
     let n = Int(c)
     if nodes[n].kind == .scroll {
       let p = Int(nodes[n].payload)
