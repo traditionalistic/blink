@@ -85,6 +85,10 @@ import Synchronization
   private var keyboard = (from: Float(0), to: Float(0), start: 0.0, duration: 0.0)
   /// Нижняя вставка, в которую корень не заходит (клавиатура), — значение на время последнего commit'а.
   public private(set) var keyboardInset: Float = 0
+  /// Safe area host'а (решение 1 плана 14): физические вставки (leading — левый край). Корень раскладывается без них.
+  public private(set) var safeArea = Insets.zero
+  /// Скретч отступов скроллов для settleSafeArea (без аллокаций после прогрева).
+  private var safeAreaMargins = ContiguousArray<SIMD2<Float>>()
   /// Последнее время vsync (биты Double) и флаг «Task с commit'ом по vsync уже заведён» — как у scrollDidChange.
   private nonisolated let vsyncTime = Atomic<UInt64>(0)
   private nonisolated let frameCommitPending = Atomic<Bool>(false)
@@ -275,6 +279,20 @@ import Synchronization
     schedule()
   }
 
+  /// Host (main → UIActor): безопасная область экрана. Та же — ничего.
+  public func setSafeArea(_ insets: Insets) {
+    guard insets != safeArea else { return }
+    precondition(!committing, "safe area меняют во время реконсиляции: дерево выменяно в Reconciler")
+    safeArea = insets
+    tree.markNeedsLayout(root)
+    schedule()
+  }
+
+  /// Вставки кадра (низ — safe area или клавиатура, что выше).
+  private var frameInsets: Insets {
+    Insets(top: safeArea.top, leading: safeArea.leading, bottom: max(safeArea.bottom, keyboardInset), trailing: safeArea.trailing)
+  }
+
   /// Вставка на время t. ponytail: кривая клавиатуры UIKit (curve 7) приближена Безье (0.38, 0.7, 0.125, 1) на
   /// длительности из уведомления; разойдётся с клавиатурой на устройстве — подобрать точки.
   private func keyboardValue(at t: Double) -> Float {
@@ -368,8 +386,10 @@ import Synchronization
       let v = keyboardValue(at: now)
       if v != keyboardInset { keyboardInset = v; tree.markNeedsLayout(root) }
     }
-    // Проходы build → layout, пока окна List не сойдутся с нужными: окно считается по размеру скролла и высотам
-    // строк, а их знает только layout. Маунт — 2+ прохода (окно неизвестно до первого layout); чистый скролл — 2.
+    // Проходы build → layout (до 4: окна List и safe area), пока окна List не сойдутся с нужными, а отступы safe area —
+    // с рамками: окно считается по размеру скролла и высотам строк, отступ — по рамке ноды в сцене, а их знает только
+    // layout. Маунт — 2+ прохода (окно неизвестно до первого layout); чистый скролл — 2. Корень — в viewport без
+    // вставок кадра (решение 1 плана 14): safe area и клавиатуры.
     var laidOut = false, built = false
     var buildTime = 0.0, layoutTime = 0.0
     var pass = 0
@@ -378,15 +398,23 @@ import Synchronization
         buildTime += timed(.build) { withReconciler(time: now, animation: nil) { $0.rebuildDirty() } }
         built = true
       }
+      var passLaidOut = false
       if tree.isDirty(root) {
-        layoutTime += timed(.layout) { tree.layout(root: root, constraints: .tight(SIMD2(viewport.x, max(0, viewport.y - keyboardInset)))) }
+        let i = frameInsets
+        let size = SIMD2(max(0, viewport.x - i.leading - i.trailing), max(0, viewport.y - i.top - i.bottom))
+        layoutTime += timed(.layout) { tree.layout(root: root, constraints: .tight(size), origin: SIMD2(i.leading, i.top)) }
         laidOut = true
+        passLaidOut = true
+      }
+      // Safe area (решения 2, 5 плана 14): отступы по свежим рамкам; сменился отступ — ещё проход.
+      if passLaidOut, tree.hasSafeAreaWork {
+        tree.settleSafeArea(viewport: viewport, safe: safeArea, keyboard: keyboardInset, margins: &safeAreaMargins)
       }
       settleLists()   // якорь List после layout (решение 3 плана 13): доводка меняет окно — пройдёт в следующем проходе
       pass += 1
-      guard markListsNeedingRows() else { break }
-      // Не сошлось за 3 прохода (высоты строк сильно расходятся с оценкой) — дособерём следующим commit'ом.
-      if pass == 3 { schedule(); break }
+      guard markListsNeedingRows() || tree.isDirty(root) else { break }
+      // Не сошлось за 4 прохода (окна List и safe area) — дособерём следующим commit'ом.
+      if pass == 4 { schedule(); break }
     }
     // Анимация раскладки (решение 5 плана 9): после последнего layout сдвинувшиеся дети едут со старых мест.
     if tree.hasLayoutAnimations { tree.applyLayoutAnimations() }
@@ -402,7 +430,8 @@ import Synchronization
       return false
     }
     measure(.snapshot) {
-      SnapshotBuilder.build(tree, root: root, viewport: viewport, accessibility: accessibility, into: &back)
+      SnapshotBuilder.build(tree, root: root, viewport: viewport, safeArea: frameInsets, accessibility: accessibility,
+                            into: &back)
       generation &+= 1
       back.generation = generation
       back.keyboardInset = keyboardInset

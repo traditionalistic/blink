@@ -150,6 +150,9 @@ public struct FrameSnapshot: Sendable {
   /// Нижняя вставка (клавиатура), с которой разложен корень этого кадра (решение 6 плана 10): host по ней понимает,
   /// что раскладка догнала клавиатуру.
   public var keyboardInset: Float = 0
+  /// Вставки кадра (решение 1 плана 14): физические (leading — левый край), низ — safe area или клавиатура, что выше.
+  /// По ним фон тянется до края экрана (решение 3).
+  public var safeArea = Insets.zero
   public internal(set) var ops: ContiguousArray<Op> = []
   public internal(set) var paint: ContiguousArray<PaintProps> = []
   public internal(set) var texts: ContiguousArray<TextRun> = []
@@ -224,15 +227,17 @@ public enum SnapshotBuilder {
   /// Смещение ноды (`RenderTree.offsets`) сдвигает её frame и поддерево.
   /// `accessibility` — собрать записи accessibility (решение 3 плана 7); выключено — ни записей, ни поиска.
   /// Лист .island — запись в `islands`, не op.
-  /// `generation` не трогает — её ставит владелец.
+  /// `generation` не трогает — её ставит владелец. `safeArea` — вставки кадра (решение 1 плана 14): фон с
+  /// `safeAreaEdges` вне скролла и без трансформа тянется до края экрана на краях, которых касается (решение 3).
   /// Трансформ ноды (решение 2 плана 8): op'ы ноды и поддерева несут индекс преобразования в `transforms`, frames —
   /// в прежних координатах; culling, clip, accessibility и острова — по ограничивающему прямоугольнику образа.
   /// Группа (решение 5 плана 12) — .pushGroup/.popGroup вокруг поддерева, op'ы внутри — с opacity относительно
   /// группы; подложка — .backdrop перед группой и rect'ом ноды.
-  public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, accessibility: Bool = false,
-                           into out: inout FrameSnapshot) {
+  public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, safeArea: Insets = .zero,
+                           accessibility: Bool = false, into out: inout FrameSnapshot) {
     out.reset()
     out.viewport = viewport
+    out.safeArea = safeArea
     visit(tree, root, origin: .zero, opacity: 1, absolute: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
           xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, into: &out)
   }
@@ -284,9 +289,16 @@ public enum SnapshotBuilder {
     var muted = muted
     let access = access == noAccess || !live ? noAccess
       : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, muted: &muted, into: &out)
+    // Фон до края экрана (решение 3 плана 14): вне скролла и без трансформа, на краях, которых нода касается.
+    var paintFrame = frame
+    if p.safeAreaEdges.rawValue != 0, scroll < 0, xform == 0 {
+      paintFrame = frame.extendedToScreen(p.safeAreaEdges, rtl: tree.nodes[n].flags.contains(.rightToLeft),
+                                          safe: out.safeArea, viewport: out.viewport)
+    }
     // Подложка (решение 6 плана 12): перед группой и своим rect'ом — размывает нарисованное под нодой раньше.
     if p.backdropBlur > 0, box.intersects(clip) {
-      out.ops.append(Op(kind: .backdrop, node: i, paint: Int32(out.effects.count), opacity: a, frame: frame, transform: xform))
+      out.ops.append(Op(kind: .backdrop, node: i, paint: Int32(out.effects.count), opacity: a, frame: paintFrame,
+                        transform: xform))
       out.effects.append(FrameSnapshot.EffectInfo(radii: p.radii, blur: p.backdropBlur, saturation: p.backdropSaturation))
     }
     // Группа (решение 5 плана 12): поддерево — в свою текстуру; op'ы внутри — с opacity относительно группы, её opacity —
@@ -369,7 +381,8 @@ public enum SnapshotBuilder {
       }
       if transformedHere { bound = p.hasShadow ? entry.cull.bounds(bound) : box }
       if bound.intersects(drawClip) {
-        out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: frame, transform: xform))
+        out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
+                          transform: xform))
         out.paint.append(p)
       }
     }

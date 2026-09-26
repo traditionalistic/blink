@@ -48,7 +48,7 @@
   public var nextSibling: Int32 = RenderTree.none
   /// Данные ноды вне SoA-массивов: .text → индекс в tree.texts, .image → ImageID с флагом fit (Task 4/6), .scroll/.list →
   /// scrolls/lists, .zstack → accessibility модификатора (решение 1 плана 7), .island → id острова
-  /// (`Int32(bitPattern:)`); иначе none.
+  /// (`Int32(bitPattern:)`), .padding → safeAreas (запись safe area, решение 2 плана 14); иначе none.
   public var payload: Int32 = RenderTree.none
   public init(kind: NodeKind, flags: NodeFlags = .needsLayout) { self.kind = kind; self.flags = flags }
 }
@@ -119,6 +119,10 @@ public struct RenderTree: Sendable {
   public internal(set) var freedScrollIDs: ContiguousArray<UInt32> = []
   public internal(set) var lists: ContiguousArray<ListPayload> = []
   var freeLists: ContiguousArray<Int32> = []
+
+  /// Side-массив записей safe area (SafeArea.swift, решение 2 плана 14): нода .padding ссылается через Node.payload.
+  public internal(set) var safeAreas: ContiguousArray<SafeAreaPayload> = []
+  var freeSafeAreas: ContiguousArray<Int32> = []
 
   public init() {}
 
@@ -374,6 +378,9 @@ public struct RenderTree: Sendable {
       case .zstack:
         accessibility[Int(payload)] = AccessibilityProps()
         freeAccessibility.append(payload)
+      case .padding:
+        safeAreas[Int(payload)].node = RenderTree.none
+        freeSafeAreas.append(payload)
       default: break
       }
     }
@@ -444,8 +451,8 @@ public struct RenderTree: Sendable {
 
   /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение, анимация и `time`
   /// (часы tickAnimations, у сцены — `Scene.animationStartTime()`) — как у setLayout; неанимируемые поля
-  /// (gradientAxis, clipsChildren, hitID, hitMask, compositingGroup, backdropBlur, backdropSaturation) пишутся сразу
-  /// (решение 2).
+  /// (gradientAxis, clipsChildren, safeAreaEdges, hitID, hitMask, compositingGroup, backdropBlur, backdropSaturation)
+  /// пишутся сразу (решение 2).
   public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation?, time: Double) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
@@ -472,6 +479,7 @@ public struct RenderTree: Sendable {
     }
     present.gradientAxis = p.gradientAxis
     present.clipsChildren = p.clipsChildren
+    present.safeAreaEdges = p.safeAreaEdges
     present.hitID = p.hitID
     present.hitMask = p.hitMask
     present.compositingGroup = p.compositingGroup

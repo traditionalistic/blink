@@ -1,11 +1,12 @@
 extension RenderTree {
   /// Раскладывает поддерево `root` под `constraints`: пишет frames (в координатах родителя), layoutCache,
   /// снимает dirty-флаги. Чистая: результат зависит только от дерева и constraints. Нода без dirty-флагов
-  /// и с теми же constraints пропускается вместе с поддеревом (кэш, спек §5). Origin корня — (0,0).
-  public mutating func layout(root: Int32, constraints: BoxConstraints) {
+  /// и с теми же constraints пропускается вместе с поддеревом (кэш, спек §5). Origin корня — `origin` (safe area
+  /// сцены, решение 1 плана 14).
+  public mutating func layout(root: Int32, constraints: BoxConstraints, origin: SIMD2<Float> = .zero) {
     textCache.nextGeneration()
     _ = layoutNode(root, constraints)
-    frames[Int(root)].origin = .zero
+    frames[Int(root)].origin = origin
   }
 
   /// Возвращает размер и пишет frames[i].size; origin ноды ставит родитель после возврата.

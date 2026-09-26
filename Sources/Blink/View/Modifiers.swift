@@ -29,18 +29,21 @@ public struct _GroupModifier<Content: View>: PrimitiveView {
 /// `accessibilityReduceTransparency` окружения в момент reconcile — обычный `_GroupModifier` носил бы готовый paint,
 /// собранный до того, как окружение известно. Корень меняет это значение через `envChanged` (полная пересборка
 /// поддерева), так что отдельной инвалидации не нужно — paint пересчитывается заново при каждом commit после смены.
+/// `edges` — края, где материал тянется до края экрана (решение 3 плана 14); скруглённый — нигде.
 public struct _MaterialModifier<Content: View>: PrimitiveView {
   let material: Material
   let radius: Float
+  let edges: Edge.Set
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let t = view.material.tint
+    let edges: Edge.Set = view.radius > 0 ? [] : view.edges
     let paint: PaintProps
     if r.store.environments[Int(r.env)].accessibilityReduceTransparency {
       // Reduce Transparency (решение I1): непрозрачная тонировка, подложки нет вовсе.
-      paint = PaintProps(fill: RGBA(r: t.r, g: t.g, b: t.b, a: 1), radii: SIMD4(repeating: view.radius))
+      paint = PaintProps(fill: RGBA(r: t.r, g: t.g, b: t.b, a: 1), radii: SIMD4(repeating: view.radius), safeAreaEdges: edges)
     } else {
-      paint = PaintProps(fill: t, radii: SIMD4(repeating: view.radius), backdropBlur: view.material.radius,
+      paint = PaintProps(fill: t, radii: SIMD4(repeating: view.radius), safeAreaEdges: edges, backdropBlur: view.material.radius,
                          backdropSaturation: view.material.saturation)
     }
     r.container(Self.self, kind: .zstack, paint: paint, content: view.content)
@@ -151,15 +154,19 @@ extension View {
   /// материалом не размываются — они поверх Metal. Внутри группы (`.compositingGroup()`) или размытого поддерева
   /// (`.blur(radius:)`) подложка видит только содержимое той же группы (снаружи оно прозрачно) — материал рисуется
   /// как голая тонировка (решение M9 финальной волны плана 12). Reduce Transparency (решение I1 финальной волны
-  /// плана 12) делает материал непрозрачной тонировкой без подложки вовсе.
-  public func background(_ material: Material, cornerRadius: Float = 0) -> _MaterialModifier<Self> {
-    .init(material: material, radius: cornerRadius, content: self)
+  /// плана 12) делает материал непрозрачной тонировкой без подложки вовсе. Касается края безопасной области — заливка
+  /// тянется до края экрана (как у SwiftUI, решение 3 плана 14); скруглённая — нет.
+  public func background(_ material: Material, cornerRadius: Float = 0,
+                         ignoresSafeAreaEdges edges: Edge.Set = .all) -> _MaterialModifier<Self> {
+    .init(material: material, radius: cornerRadius, edges: edges, content: self)
   }
 
   /// Заливка под содержимым по его рамке (как `.background(color, in: RoundedRectangle(cornerRadius:))` у SwiftUI):
-  /// пузырь по тексту, плашка по кнопке. Решение 6 плана 13.
-  public func background(_ color: RGBA, cornerRadius: Float = 0) -> _GroupModifier<Self> {
-    .init(paint: PaintProps(fill: color, radii: SIMD4(repeating: cornerRadius)), content: self)
+  /// пузырь по тексту, плашка по кнопке. Решение 6 плана 13. Касается края безопасной области — заливка тянется до
+  /// края экрана (как у SwiftUI, решение 3 плана 14); скруглённая — нет.
+  public func background(_ color: RGBA, cornerRadius: Float = 0, ignoresSafeAreaEdges edges: Edge.Set = .all) -> _GroupModifier<Self> {
+    .init(paint: PaintProps(fill: color, radii: SIMD4(repeating: cornerRadius), safeAreaEdges: cornerRadius > 0 ? [] : edges),
+          content: self)
   }
 
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }

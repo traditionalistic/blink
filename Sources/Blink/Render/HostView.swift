@@ -128,6 +128,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     installGestures()
     syncMirror()
     syncEnvironment()
+    syncSafeArea()
     // Клавиатура уже открыта (сцену сменили при ней) — корень сразу укорочен на неё.
     let inset = Float(keyboardOverlap)
     Task { @UIActor in scene.setKeyboardInset(inset, duration: 0) }
@@ -141,8 +142,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   public func detach() { detachScene() }
 
   private func detachScene() {
-    // Вставку клавиатуры сцене даёт host: отцепленная отдаёт её, иначе вернётся укороченной без клавиатуры.
-    if let old = scene { Task { @UIActor in old.setKeyboardInset(0, duration: 0) } }
+    // Вставки клавиатуры и safe area сцене даёт host: отцепленная отдаёт их, иначе вернётся укороченной без них.
+    if let old = scene {
+      Task { @UIActor in
+        old.setKeyboardInset(0, duration: 0)
+        old.setSafeArea(.zero)
+      }
+    }
     scene?.observeMirror(nil)
     scene = nil
     revealPending = false
@@ -222,6 +228,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         e.accessibilityReduceTransparency = reduceTransparency
       }
     }
+  }
+
+  // MARK: - Safe area (решение 1 плана 14)
+
+  open override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    syncSafeArea()
+  }
+
+  /// Main: safe area → сцене (решение 1 плана 14), физически: left → leading.
+  private func syncSafeArea() {
+    guard let scene else { return }
+    let i = safeAreaInsets
+    let insets = Insets(top: Float(i.top), leading: Float(i.left), bottom: Float(i.bottom), trailing: Float(i.right))
+    Task { @UIActor in scene.setSafeArea(insets) }
   }
 
   // MARK: - Клавиатура (решение 6 плана 10)

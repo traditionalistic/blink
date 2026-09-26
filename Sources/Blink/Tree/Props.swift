@@ -66,6 +66,8 @@
   public var opacity: Float             // умножается на альфу примитивов поддерева (спек §6, v1)
   public var gradientAxis: UInt8        // 0 нет, 1 горизонтально, 2 вертикально
   public var clipsChildren: Bool        // clip поддерева по собственному frame и форме radii (скруглённый край — SDF, план 11)
+  /// Края, где заливка и подложка тянутся до края экрана, если нода его касается (решение 3 плана 14); [] — нет.
+  public var safeAreaEdges: Edge.Set
   /// Цель жестов (решение 7): ≠ 0 — snapshot кладёт hit-op с этим id и маской; 0 — нода прозрачна для ввода.
   /// id выдаёт декларативный слой (ElementStore.register), императивное дерево — кто угодно, кроме 0.
   public var hitID: UInt32
@@ -81,11 +83,13 @@
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,
               borderColor: RGBA = .clear, borderWidth: Float = 0,
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
-              opacity: Float = 1, clipsChildren: Bool = false, hitID: UInt32 = 0, hitMask: GestureMask = [],
+              opacity: Float = 1, clipsChildren: Bool = false, safeAreaEdges: Edge.Set = [], hitID: UInt32 = 0,
+              hitMask: GestureMask = [],
               compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
+    self.safeAreaEdges = safeAreaEdges
     self.hitID = hitID; self.hitMask = hitMask
     self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
     self.backdropSaturation = backdropSaturation
