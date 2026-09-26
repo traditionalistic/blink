@@ -1057,13 +1057,15 @@ Run: `TEST`. Expected: FAIL to compile — нет `ScrollController`, `listTarge
     let p = Int(nodes[Int(i)].payload)
     let l = lists[p]
     let extent = Double(frames[Int(nodes[Int(i)].parent)].size.y)
+    let total = l.heights.total
+    let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
     let y = listTarget(i, row: row, anchorY: anchorY)
     lists[p].anchorRow = Int32(row)
     lists[p].anchorUnit = anchorY
-    lists[p].anchorDelta = 0
-    if l.bottomAnchored && y >= l.heights.total - extent - 1 { lists[p].edge = 1 }
-    else if !l.bottomAnchored && y <= 0.5 { lists[p].edge = -1 }
-    else { lists[p].edge = 0 }
+    lists[p].anchorUser = false                                   // программный якорь: цель зажата в допустимое
+    if l.bottomAnchored && y >= hi - 1 { lists[p].edge = 1; lists[p].anchorDelta = y - hi }
+    else if !l.bottomAnchored && y <= lo + 0.5 { lists[p].edge = -1; lists[p].anchorDelta = y - lo }
+    else { lists[p].edge = 0; lists[p].anchorDelta = 0 }
   }
 
   public mutating func setListPending(_ i: Int32, row: Int32, anchorY: Float) {
