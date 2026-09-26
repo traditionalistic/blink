@@ -131,6 +131,8 @@ Safe area сцены (план 14): host отдаёт физические вс�
 safe.top)`. `.ignoresSafeArea(regions:edges:)` — `.padding`-нода с записью в side-массиве; отдельный проход
 `settleSafeArea` после layout берёт свежую рамку ноды в сцене и на каждом крае, которого она касается (±0.5 pt),
 ставит отрицательный отступ на глубину safe area (гибкое содержимое растёт, фиксированное — снаружи `.frame`).
+Расширяется ребёнок: модификаторы после `.ignoresSafeArea()` (жест, `.contentShape()`, `.onGeometryChange`) видят
+прежний слот — их ставят внутрь.
 `.safeAreaInset(edge:)` — бар (следующий живой сосед) поверх содержимого в `ZStack`: его высота уходит в
 `margins` вертикальных скроллов содержимого, касающихся края (без скроллов — отступ обёртке). Отступ сменился —
 ещё проход layout в том же commit'е, до 4 проходов (было 3, из-за окон `List`).
@@ -191,7 +193,9 @@ Hit-test (план 14): заслоны и цели — hit-op'ы в painter's or
 `.contentShape()` — заслон без жестов (своя маска, `hitID = .occluder`). `.allowsHitTesting(false)` — поддерево
 без hit-op'ов и без касаний у его островов и зеркал `UIScrollView`. `BlinkHostView.hitTest(_:with:)`: под точкой
 найдено зеркало скролла или остров, а hit-op над ними в том же месте — касание достаётся host'у (оверлей блокирует
-прокрутку и поля под собой). `ScrollPayload.margins` (верх, низ) от `.safeAreaInset`/`.ignoresSafeArea` — в
+прокрутку и поля под собой); зеркала, которого в последнем snapshot'е уже нет, — тоже host'у. Заливки и материалы без
+жестов не заслоняют: бары над лентой (`.safeAreaInset`) и панели поверх скролла — с `.contentShape()`. Зеркала
+`UIScrollView` у одного родителя — в порядке отрисовки (поздний сосед выше в UIKit), под островами. `ScrollPayload.margins` (верх, низ) от `.safeAreaInset`/`.ignoresSafeArea` — в
 `contentInset` (`UIScrollView`) и в математику якоря/края `List`, видимой части `ScrollGeometry.contentInsets`.
 
 ## 8. Декларативный слой
@@ -224,8 +228,8 @@ Reduce Transparency, `colorScheme` (`.light`/`.dark`, из `traitCollection.user
 рамку помеченной ноды в координатах сцены (с учётом прокрутки) в `FrameSnapshot.geometry`. После publish Scene
 зовёт action(old, new) наблюдателя — на первом значении (old == new) и на каждой смене; частые значения (кадр
 прокрутки) держать вне `@State` (класс в `@State`), иначе пересборка на каждый кадр. `.background(_:cornerRadius:
-ignoresSafeAreaEdges:)` (цвет и материал): на краях, не отдельных от рамки cornerRadius'ом, которых рамка касается
-края safe area (±0.5 pt), заливка/подложка тянется до края экрана — как `.background(_:in:)` у SwiftUI.
+ignoresSafeAreaEdges:)` (цвет и материал): на краях, где рамка касается края safe area (±0.5 pt), заливка/подложка
+тянется до края экрана; со скруглением (cornerRadius > 0) фон не растягивается — как `.background(_:in:)` у SwiftUI.
 
 ## 9. Анимации
 
@@ -235,9 +239,9 @@ snapshot — чистая функция `(table, time) -> values`, пишет �
 Paint-свойства не вызывают layout. `withAnimation {}` захватывает diff
 animatable-свойств при reconciliation и заводит записи в таблицу.
 
-`.delay(_:)`, `.repeatCount(_:autoreverses:)`, `.repeatForever(autoreverses:)` (план 14, только у кривых —
-у пружины повтор не определён): `value`/`velocity`/`isSettled` считают локальное время цикла — минус задержка, по
-модулю длительности прохода, чётные проходы зеркальны при `autoreverses`. Конечный повтор оседает на цели, как
+`.delay(_:)`, `.repeatCount(_:autoreverses:)`, `.repeatForever(autoreverses:)` (план 14; повтор — только у кривых,
+у пружины он не определён; `.delay` — у любой анимации, и у пружины): `value`/`velocity`/`isSettled` считают
+локальное время цикла — минус задержка, по модулю длительности прохода, чётные проходы зеркальны при `autoreverses`. Конечный повтор оседает на цели, как
 обычная запись; вечный (`repeats == .max`) не оседает никогда — его снимает смена значения или уход ноды:
 `beginRemoval` снимает вечные записи призрака первым делом (presentation → цель), иначе он не осел бы вовсе.
 

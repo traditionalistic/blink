@@ -190,6 +190,9 @@ extension RenderTree {
 extension Rect {
   /// Рамка заливки, растянутая до края экрана на краях из edges, которых она касается (решение 3 плана 14). safe —
   /// вставки кадра (низ — с клавиатурой), физические.
+  /// ponytail: «касается» — у края безопасной области или за ним (решение M8 финальной волны плана 14): фон, чей верх
+  /// внутри полосы статус-бара (например, y = 30 в игнорирующем контейнере), тоже тянется до 0. Апгрейд — растягивать
+  /// только рамки у самого края (±0.5 pt), а за ним — нет.
   func extendedToScreen(_ edges: Edge.Set, rtl: Bool, safe: Insets, viewport: SIMD2<Float>) -> Rect {
     let left: Edge.Set = rtl ? .trailing : .leading, right: Edge.Set = rtl ? .leading : .trailing
     var lo = origin, hi = SIMD2(maxX, maxY)

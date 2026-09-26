@@ -122,7 +122,10 @@ extension View {
   public func frame(minWidth: Float = 0, maxWidth: Float = .infinity, minHeight: Float = 0, maxHeight: Float = .infinity) -> _FrameModifier<Self> {
     .init(layout: LayoutProps(minSize: SIMD2(minWidth, minHeight), maxSize: SIMD2(maxWidth, maxHeight)), content: self)
   }
-  /// Доля свободного места по main-оси родительского стека.
+  /// Доля свободного места по main-оси родительского стека. Модификаторы — ноды: стек видит flex только у прямого
+  /// ребёнка, поэтому `.flexGrow` ставьте ПОСЛЕДНИМ (снаружи) — `.opacity(…)`, `.background(…)`, жест и прочие обёртки
+  /// после него прячут flex от стека. ponytail: сквозной flex через обёртки отложен (нужна передача constraints ребёнку
+  /// обёртки; подпроект 16).
   public func flexGrow(_ grow: Float = 1) -> _FrameModifier<Self> { .init(layout: LayoutProps(flexGrow: grow), content: self) }
 
   public func opacity(_ value: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(opacity: value), content: self) }

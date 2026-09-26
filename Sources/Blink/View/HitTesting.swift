@@ -24,7 +24,9 @@ extension View {
   public func allowsHitTesting(_ enabled: Bool) -> _HitTestingModifier<Self> { .init(enabled: enabled, content: self) }
 
   /// Заслон (решение 8 плана 14): рамка view принимает касания без жестов — цели под ней их не получают (модальная
-  /// панель, подложка меню). В Blink hit-область — всегда рамка, форма не нужна.
+  /// панель, подложка меню). В Blink hit-область — всегда рамка, форма не нужна. Заливки и материалы без жестов касаний
+  /// не заслоняют: бару над лентой (`.safeAreaInset`), панели поверх скролла — `.contentShape()` (решение I3 финальной
+  /// волны плана 14).
   public func contentShape() -> _GroupModifier<Self> {
     .init(paint: PaintProps(hitID: FrameSnapshot.HitTarget.occluder, hitMask: .occluder), content: self)
   }
