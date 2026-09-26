@@ -352,7 +352,18 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         let d = info.shift - v.appliedShift
         if d != .zero {
           v.appliedShift = info.shift
-          v.contentOffset = CGPoint(x: v.contentOffset.x + CGFloat(d.x), y: v.contentOffset.y + CGFloat(d.y))
+          let p = CGPoint(x: v.contentOffset.x + CGFloat(d.x), y: v.contentOffset.y + CGFloat(d.y))
+          if v.requestAnimating && info.request == v.request {
+            // Поправка посреди нашей анимированной прокрутки: UIKit ведёт анимацию записями contentOffset, простую запись
+            // затёр бы следующий её кадр (к устаревшей цели). setContentOffset(animated: false) анимацию останавливает, и
+            // didEndScrollingAnimation уже не придёт — это и есть её конец: доводка к строке без анимации. Флаг — до
+            // записи: конец от остановки, если UIKit его всё же пришлёт, вторую доводку не запустит.
+            v.requestAnimating = false
+            v.setContentOffset(p, animated: false)
+            scene.scrollAnimationEnded(v.id)
+          } else {
+            v.contentOffset = p
+          }
         }
       }
       // Анимированная прокрутка (решение 4 плана 13): новый запрос — едем к цели.

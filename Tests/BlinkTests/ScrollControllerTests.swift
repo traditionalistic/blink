@@ -83,3 +83,30 @@ private struct Page: View {
   c.scrollTo(edge: .bottom, animated: true)
   settle(s)
 }
+
+@Test @UIActor func bindingSurvivesWindowRebuildsWhileScrolling() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<500), c: c)); settle(s)
+  let (scroll, list) = nodes(s)
+  let id = s.tree.scroll(scroll).id
+  var y = 0.0
+  for _ in 0..<5 { y += 400; s.scrollOffsets.set(id, SIMD2(0, y)); settle(s) }   // окно пересобирается на каждом сдвиге
+  #expect(s.tree.list(list).first > 0)
+  c.scrollTo(id: 10, animated: false); settle(s)
+  let l = s.tree.list(list)
+  #expect(abs(l.heights.prefix(10) - (s.tree.scroll(scroll).offset.y + l.lead)) < 0.01)
+}
+
+@Test @UIActor func scrollWithoutAnimationCancelsThePendingRowOfAnAnimatedOne() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<500), c: c)); settle(s)
+  let (scroll, list) = nodes(s)
+  c.scrollTo(id: 300, animated: true); s.commit()
+  c.scrollTo(id: 100, animated: false); settle(s)
+  #expect(s.tree.list(list).pendingRow == -1)
+  s.finishScrollAnimation(s.tree.scroll(scroll).id); settle(s)                // конец прежней анимации — не к строке 300
+  let l = s.tree.list(list)
+  #expect(abs(l.heights.prefix(100) - (s.tree.scroll(scroll).offset.y + l.lead)) < 0.01)
+}

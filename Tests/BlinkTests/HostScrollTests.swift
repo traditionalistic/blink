@@ -145,6 +145,39 @@ private struct Anchored: View {
   #expect(await eventuallyOnMain { sv.request == 1 })
 }
 
+private struct Rows: View {
+  var ids: [Int]
+  let c: ScrollController
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }.scrollController(c)
+  }
+}
+
+/// Поправка UIActor посреди нашей анимированной прокрутки останавливает её — это её конец: доводка к строке без анимации.
+/// Без окна UIKit доезжает setContentOffset(animated: true) сразу, и живую анимацию тест не поймает — «едем» имитируем:
+/// строка в ожидании у сцены, флаг у UIScrollView, поправка — snapshot'ом с shift на 10 больше.
+@MainActor
+@Test func correctionDuringOurAnimationEndsItAndFinishesAtTheRow() async throws {
+  let c = ScrollController()
+  let (view, scene, loop) = try await host { $0.setContent(Rows(ids: Array(0..<100), c: c)) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  await Task { @UIActor in
+    scene.tree.setListPending(scene.tree.children(of: scene.tree.children(of: scene.root)[0])[0], row: 80, anchorY: 0)
+  }.value
+  sv.requestAnimating = true
+  var infos = scene.source.snapshot.scrolls
+  infos[0].shift.y += 10
+  view.syncScrollViews(infos)
+  #expect(!sv.requestAnimating && sv.contentOffset.y == 10)
+  #expect(await eventually {
+    let scroll = scene.tree.children(of: scene.root)[0]
+    let l = scene.tree.list(scene.tree.children(of: scroll)[0])
+    return l.pendingRow == -1 && scene.tree.scroll(scroll).offset.y == 1600
+  })
+  #expect(await eventuallyOnMain { sv.contentOffset.y == 1600 })            // строка 80 × 20 — у верха
+}
+
 private struct Page2: View {
   let c: ScrollController
   var body: some View { ScrollView { ForEach(0..<60) { _ in Rectangle(fill: .white).frame(height: 50) } }.scrollController(c) }

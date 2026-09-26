@@ -4,13 +4,21 @@
 @UIActor public final class ScrollController {
   private weak var scene: Scene?
   private var scrollID: UInt32 = 0
+  /// Бокс List, к которому привязан (у ScrollView — nil): та же привязка не пересоздаётся на каждой пересборке окна.
+  private weak var owner: AnyObject?
   private var row: ((AnyHashable) -> Int?)?
 
   public nonisolated init() {}
 
-  func bind(scene: Scene?, scrollID: UInt32, row: ((AnyHashable) -> Int?)?) {
+  /// Уже привязан к этому скроллу этого бокса живой сцены — bind не нужен (без замыкания на сдвиге окна List).
+  func isBound(to owner: AnyObject?, scrollID: UInt32) -> Bool {
+    self.owner === owner && self.scrollID == scrollID && scene != nil
+  }
+
+  func bind(scene: Scene?, scrollID: UInt32, owner: AnyObject?, row: ((AnyHashable) -> Int?)?) {
     self.scene = scene
     self.scrollID = scrollID
+    self.owner = owner
     self.row = row
   }
 
@@ -43,6 +51,7 @@ extension Scene {
       tree.setListPending(list, row: Int32(row), anchorY: anchorY)
     } else {
       tree.setListAnchor(list, row: row, anchorY: anchorY)
+      tree.setListPending(list, row: -1, anchorY: 0)   // мгновенная прокрутка отменяет доводку прежней анимированной
     }
     setNeedsCommit()
   }

@@ -94,9 +94,12 @@ extension Reconciler {
     tree.setListAnchoring(box.list, bottom: v.bottomAnchored, fresh: fresh)
     syncRows(box)
     if let c = v.controller {
-      c.bind(scene: owner as? Scene, scrollID: tree.scroll(scroll).id) { [weak box] id in
-        guard let box, let id = id.base as? ID else { return nil }
-        return box.ids.firstIndex(of: id)
+      let sid = tree.scroll(scroll).id
+      if !c.isBound(to: box, scrollID: sid) {
+        c.bind(scene: owner as? Scene, scrollID: sid, owner: box) { [weak box] id in
+          guard let box, let id = id.base as? ID else { return nil }
+          return box.ids.firstIndex(of: id)
+        }
       }
     }
     let rows = tree.listRange(box.list)

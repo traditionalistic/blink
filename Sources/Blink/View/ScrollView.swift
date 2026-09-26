@@ -26,7 +26,9 @@ public struct ScrollView<Content: View>: PrimitiveView {
     r.tree.setScroll(n, axis: view.axis)
     r.tree.setLayout(n, LayoutProps(flexGrow: 1))
     r.place(n)
-    view.controller?.bind(scene: r.owner as? Scene, scrollID: r.tree.scroll(n).id, row: nil)
+    if let c = view.controller, !c.isBound(to: nil, scrollID: r.tree.scroll(n).id) {
+      c.bind(scene: r.owner as? Scene, scrollID: r.tree.scroll(n).id, owner: nil, row: nil)
+    }
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
     r.children(of: e) { $0.child(view.content) }
