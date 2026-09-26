@@ -55,7 +55,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     isOpaque = true
     metalLayer.device = MTLCreateSystemDefaultDevice()
     metalLayer.pixelFormat = Renderer.colorFormat
-    metalLayer.framebufferOnly = true
+    // Подложка (решение 3 плана 12) читает кадр: захват из drawable. ponytail: цена — drawable без framebufferOnly
+    // (на части GPU без сжатия); апгрейд — включать только в сценах с подложками.
+    metalLayer.framebufferOnly = false
     metalLayer.maximumDrawableCount = 3
     metalLayer.presentsWithTransaction = false
     // Окружение корня (решение 1 плана 10): направление и Dynamic Type — traits, Reduce Motion — уведомление.

@@ -175,3 +175,41 @@ fragment float4 layer_fragment(QuadVarying in [[stage_in]],
   float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale + u.origin, u.scale) : 1.0;
   return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
 }
+
+struct FSVarying { float4 position [[position]]; float2 uv; };
+
+// Треугольник на весь viewport (решение 4 плана 12): uv (0, 0) — левый верхний угол цели.
+vertex FSVarying fs_vertex(uint vid [[vertex_id]]) {
+  float2 uv = float2((vid << 1) & 2u, vid & 2u);
+  FSVarying o;
+  o.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  o.uv = uv;
+  return o;
+}
+
+// Уменьшение вдвое (или копия рамки источника): одна билинейная выборка в центре 2×2 — среднее четырёх текселей.
+fragment float4 downsample_fragment(FSVarying in [[stage_in]], constant Sampling& s [[buffer(0)]],
+                                    texture2d<float> tex [[texture(0)]]) {
+  return tex.sample(quad_sampler, sample_uv(s, in.uv));
+}
+
+// Раздельный Гаусс (решение 4 плана 12): 2·radius + 1 выборок вдоль step, веса exp(−i²/2σ²); насыщенность —
+// смесь с яркостью (premultiplied: линейна по альфе), зажатая в [0, a].
+fragment float4 blur_fragment(FSVarying in [[stage_in]], constant Sampling& s [[buffer(0)]],
+                              texture2d<float> tex [[texture(0)]]) {
+  float2 uv = s.origin + in.uv * s.size;
+  float k = -0.5 / (s.sigma * s.sigma);
+  float4 sum = 0.0;
+  float wsum = 0.0;
+  for (int i = -s.radius; i <= s.radius; ++i) {
+    float w = exp(float(i * i) * k);
+    sum += w * tex.sample(quad_sampler, clamp(uv + s.step * float(i), s.lo, s.hi));
+    wsum += w;
+  }
+  float4 c = sum / wsum;
+  if (s.saturation != 1.0) {
+    float l = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+    c.rgb = clamp(mix(float3(l), c.rgb, s.saturation), 0.0, c.a);
+  }
+  return c;
+}

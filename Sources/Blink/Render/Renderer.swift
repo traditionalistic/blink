@@ -47,6 +47,11 @@ public final class Renderer: @unchecked Sendable {
   private let quadBlend: MTLRenderPipelineState
   /// Композит слоя (решение 4 плана 12): quad_vertex + текстура слоя напрямую.
   private let layerBlend: MTLRenderPipelineState
+  /// Размытие (решение 4 плана 12): треугольник на весь viewport, без depth и blending.
+  private let downsample: MTLRenderPipelineState
+  private let blurPass: MTLRenderPipelineState
+  /// Проход размытия: только цвет, содержимое вне viewport'а не нужно — выборки зажаты в занятую часть.
+  private let fsPass = MTLRenderPassDescriptor()
   private let depthWrite: MTLDepthStencilState
   private let depthTestOnly: MTLDepthStencilState
   private let rects: RingBuffer
@@ -104,6 +109,17 @@ public final class Renderer: @unchecked Sendable {
     quadBlend = try pipeline("quad.blend", vertex: "quad_vertex", fragment: "quad_fragment", opaque: false)
     layerBlend = try pipeline("layer.blend", vertex: "quad_vertex", fragment: "layer_fragment", opaque: false)
 
+    func fsPipeline(_ label: String, fragment: String) throws -> MTLRenderPipelineState {
+      let desc = MTLRenderPipelineDescriptor()
+      desc.label = label
+      desc.vertexFunction = lib.makeFunction(name: "fs_vertex")
+      desc.fragmentFunction = lib.makeFunction(name: fragment)
+      desc.colorAttachments[0].pixelFormat = Renderer.colorFormat
+      return try d.makeRenderPipelineState(descriptor: desc)
+    }
+    downsample = try fsPipeline("layer.downsample", fragment: "downsample_fragment")
+    blurPass = try fsPipeline("layer.blur", fragment: "blur_fragment")
+
     let dw = MTLDepthStencilDescriptor()
     dw.depthCompareFunction = .less; dw.isDepthWriteEnabled = true
     depthWrite = d.makeDepthStencilState(descriptor: dw)!
@@ -124,6 +140,7 @@ public final class Renderer: @unchecked Sendable {
     pass.depthAttachment.loadAction = .clear
     pass.depthAttachment.storeAction = .dontCare
     pass.depthAttachment.clearDepth = 1
+    fsPass.colorAttachments[0].loadAction = .dontCare; fsPass.colorAttachments[0].storeAction = .store
   }
 
   private func depthTexture(for target: MTLTexture) -> MTLTexture {
@@ -153,8 +170,13 @@ public final class Renderer: @unchecked Sendable {
       switch step.kind {
       case .draw:
         draw(frame.segments[Int(step.index)], frame, buffers, u, commandBuffer, target: target, clear: clear)
-      case .blur, .capture:
-        break   // Task 3
+      case .blur:
+        let l = Int(step.index)
+        guard let t = layerTextures[l] else { break }
+        layerTextures[l] = blurChain(commandBuffer, source: t.texture, map: Sampling(texture: t), size: t.size,
+                                     sigma: frame.layers[l].blur * u.scale, saturation: 1)
+      case .capture:
+        capture(Int(step.index), frame, u, commandBuffer, target: target)
       }
     }
     layerTextures.removeAll(keepingCapacity: true)
@@ -263,6 +285,81 @@ public final class Renderer: @unchecked Sendable {
       enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: Int(batch.count),
                          baseInstance: Int(batch.start))
     }
+    enc.endEncoding()
+  }
+
+  /// Захват подложки (решение 3 плана 12): рамка слоя-подложки из текущей цели родителя (кадр или текстура слоя) —
+  /// пиксели под рамкой, за краем цели — крайний пиксель; размыть с насыщенностью.
+  private func capture(_ index: Int, _ frame: FrameBatches, _ u: Uniforms, _ cb: MTLCommandBuffer, target: MTLTexture) {
+    let layer = frame.layers[index]
+    let parent = Int(layer.parent)
+    let source: MTLTexture, origin: SIMD2<Float>, used: SIMD2<Float>
+    if parent == 0 {
+      source = target
+      origin = u.origin
+      used = SIMD2(Float(target.width), Float(target.height))
+    } else {
+      guard let p = layerTextures[parent] else { return }
+      source = p.texture
+      origin = frame.layers[parent].rect.origin
+      used = SIMD2(Float(p.size.x), Float(p.size.y))
+    }
+    let full = SIMD2(Float(source.width), Float(source.height))
+    let size = SIMD2(Int((layer.rect.size.x * u.scale).rounded()), Int((layer.rect.size.y * u.scale).rounded()))
+    let map = Sampling(origin: (layer.rect.origin - origin) * u.scale / full,
+                       size: SIMD2(Float(size.x), Float(size.y)) / full, lo: 0.5 / full, hi: (used - 0.5) / full)
+    layerTextures[index] = blurChain(cb, source: source, map: map, size: size, sigma: layer.blur * u.scale,
+                                     saturation: layer.saturation)
+  }
+
+  /// Размытие (решение 4 плана 12): источник по карте map (size пикселей) — уменьшение вдвое, пока σ/(2f) ≥ 2 px
+  /// (f ≤ 16), затем раздельный Гаусс по уровню (горизонталь, потом вертикаль с насыщенностью). Возвращает текстуру
+  /// уровня: композит растягивает её линейной фильтрацией. sigma — в пикселях источника.
+  private func blurChain(_ cb: MTLCommandBuffer, source: MTLTexture, map: Sampling, size: SIMD2<Int>, sigma: Float,
+                         saturation: Float) -> LayerTexture {
+    var src = source, srcMap = map, w = size.x, h = size.y
+    var f: Float = 1
+    while f < 16, sigma / (f * 2) >= 2 {
+      f *= 2
+      w = (w + 1) / 2
+      h = (h + 1) / 2
+      let dst = pool.acquire(width: w, height: h, depth: false).color
+      fsDraw(downsample, cb, from: src, into: dst, size: SIMD2(w, h), params: srcMap)
+      src = dst
+      srcMap = Sampling(texture: LayerTexture(texture: dst, depth: nil, size: SIMD2(w, h)))
+    }
+    let s = max(sigma / f, 0.3)
+    let radius = Int32(min(12, (3 * s).rounded(.up)))
+    var hMap = srcMap
+    hMap.step = SIMD2(1 / Float(src.width), 0)
+    hMap.sigma = s
+    hMap.radius = radius
+    let hTex = pool.acquire(width: w, height: h, depth: false).color
+    fsDraw(blurPass, cb, from: src, into: hTex, size: SIMD2(w, h), params: hMap)
+    var vMap = Sampling(texture: LayerTexture(texture: hTex, depth: nil, size: SIMD2(w, h)))
+    vMap.step = SIMD2(0, 1 / Float(hTex.height))
+    vMap.sigma = s
+    vMap.radius = radius
+    vMap.saturation = saturation
+    let vTex = pool.acquire(width: w, height: h, depth: false).color
+    fsDraw(blurPass, cb, from: hTex, into: vTex, size: SIMD2(w, h), params: vMap)
+    return LayerTexture(texture: vTex, depth: nil, size: SIMD2(w, h))
+  }
+
+  /// Один проход размытия: треугольник на viewport size пикселей цели dst, источник — src по карте params.
+  private func fsDraw(_ pipeline: MTLRenderPipelineState, _ cb: MTLCommandBuffer, from src: MTLTexture,
+                      into dst: MTLTexture, size: SIMD2<Int>, params: Sampling) {
+    fsPass.colorAttachments[0].texture = dst
+    guard let enc = cb.makeRenderCommandEncoder(descriptor: fsPass) else { return }
+    #if DEBUG
+    enc.label = "blink.blur"
+    #endif
+    var p = params
+    enc.setRenderPipelineState(pipeline)
+    enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(size.x), height: Double(size.y), znear: 0, zfar: 1))
+    enc.setFragmentTexture(src, index: 0)
+    enc.setFragmentBytes(&p, length: MemoryLayout<Sampling>.stride, index: 0)
+    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     enc.endEncoding()
   }
 

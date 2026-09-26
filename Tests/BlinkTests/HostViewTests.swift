@@ -9,6 +9,7 @@ import UIKit
   #expect(view.metalLayer.pixelFormat == Renderer.colorFormat)
   #expect(view.metalLayer.maximumDrawableCount == 3)
   #expect(view.metalLayer.presentsWithTransaction == false)
+  #expect(view.metalLayer.framebufferOnly == false)   // подложка читает кадр (решение 3 плана 12)
   view.metalLayer.contentsScale = 3
   view.layoutSubviews()
   #expect(view.metalLayer.drawableSize == CGSize(width: 300, height: 150))
