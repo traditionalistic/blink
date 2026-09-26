@@ -46,7 +46,8 @@ public struct FrameSnapshot: Sendable {
     /// Левый верхний угол в координатах superview UIScrollView: сцены (parent -1) или контента родительского скролла.
     public var origin: SIMD2<Double>
     public var contentSize: SIMD2<Float>
-    /// Content-координата, от которой отсчитаны op'ы внутри: 0 у ScrollView, base окна у List.
+    /// Координата, от которой отсчитаны op'ы внутри, — в координатах UIScrollView: 0 у ScrollView; у List — base окна
+    /// минус lead (ноль — верх строки-origin, решение 2 плана 13).
     public var anchor: SIMD2<Double>
     /// Смещение, под которое UIActor делал culling (render thread без свежего смещения берёт его).
     public var offset: SIMD2<Double>
@@ -60,6 +61,9 @@ public struct FrameSnapshot: Sendable {
     /// Анимированная прокрутка: номер и цель в координатах UIScrollView (решение 4 плана 13).
     public var request: UInt32 = 0
     public var target: SIMD2<Double> = .zero
+    /// Номер программной прокрутки без анимации (решение I2 финальной волны плана 13): сменился — main ставит `offset`
+    /// через setContentOffset(animated: false) и останавливает инерцию.
+    public var jump: UInt32 = 0
     /// pull-to-refresh (решение 5 плана 13).
     public var refreshable = false
     public var refreshEpoch: UInt32 = 0
@@ -72,7 +76,8 @@ public struct FrameSnapshot: Sendable {
     public func sameGeometry(_ o: ScrollInfo) -> Bool {
       id == o.id && axis == o.axis && parent == o.parent && origin == o.origin && frame.size == o.frame.size
         && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading
-        && shift == o.shift && request == o.request && refreshable == o.refreshable && refreshEpoch == o.refreshEpoch
+        && shift == o.shift && request == o.request && jump == o.jump && refreshable == o.refreshable
+        && refreshEpoch == o.refreshEpoch
     }
 
     public static func sameGeometry(_ a: ContiguousArray<ScrollInfo>, _ b: ContiguousArray<ScrollInfo>) -> Bool {
@@ -446,7 +451,8 @@ public enum SnapshotBuilder {
 
   /// Scroll (решения 3, 4): clip по своему frame (всегда, флаг clipsChildren не нужен), pushScroll, дети — в
   /// op-пространстве скролла; culling — по видимой части контента под offset UIActor плюс snapshotOverscan экранов
-  /// по main-оси. У List (единственный ребёнок .list) обходятся сразу строки: их frames — от base, он же anchor.
+  /// по main-оси. У List (единственный ребёнок .list) обходятся сразу строки: их frames — от base; anchor — base − lead
+  /// (координаты UIScrollView: ноль — верх строки-origin, решение 2 плана 13).
   /// Свободный для accessibility скролл — запись-контейнер .scroll (решение 4 плана 7).
   /// ponytail: зеркало UIScrollView и его accessibility-контейнер стоят по нетрансформированной рамке (решение 3
   /// плана 8) — сознательное упрощение, на экране их не двигает. Рисование, hit-test и culling — корректны: viewport
@@ -503,7 +509,7 @@ public enum SnapshotBuilder {
     out.scrolls.append(FrameSnapshot.ScrollInfo(id: sp.id, axis: sp.axis, parent: parent, frame: frame, origin: origin,
                                                 contentSize: sp.contentSize, anchor: anchor, offset: sp.offset,
                                                 rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft), leading: leading,
-                                                shift: sp.shift, request: sp.request, target: sp.target,
+                                                shift: sp.shift, request: sp.request, target: sp.target, jump: sp.jump,
                                                 refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch))
     if access == -1 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,

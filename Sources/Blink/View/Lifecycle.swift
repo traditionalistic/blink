@@ -1,12 +1,23 @@
 /// Отложенные действия сцены (решение 1 плана 13): onAppear/onDisappear и действия наблюдателей скролла зовутся не
 /// посреди реконсиляции (дерево выменяно в Reconciler, запись @State оттуда ушла бы в pending), а в конце commit'а —
-/// Scene.commit разбирает очередь последним шагом. Только UIActor.
+/// Scene.commit разбирает очередь после публикации. Только UIActor.
 @UIActor final class SceneHooks {
   private var queue: [@UIActor () -> Void] = []
+  /// Буфер разбираемой очереди (решение M2 финальной волны плана 13): очередь и он меняются местами — без нового
+  /// массива на каждый разбор; действия, поставленные во время разбора, ждут следующего commit'а.
+  private var spare: [@UIActor () -> Void] = []
+  /// Разбор идёт: commit, позванный из действия, очередь заново не разбирает — она разберётся следующим.
+  private var draining = false
+  /// Наблюдатели, чьё значение сменилось на оценке этого commit'а (аудит производительности финальной волны плана 13):
+  /// разбор зовёт их действие с old/new, запомненными самим наблюдателем, — без замыкания на каждую смену.
+  var pendingObservers: ContiguousArray<AnyScrollObserver> = []
   /// Наблюдатели геометрии скроллов по боксу-владельцу (решение 5 плана 13).
   var watchers: [ObjectIdentifier: ScrollWatcher] = [:]
   /// Действия pull-to-refresh по id скролла.
   var refreshers: [UInt32: @UIActor () async -> Void] = [:]
+  /// Идущие refresh по id скролла (Task 5 финальной волны плана 13): второй триггер пропускается, удаление скролла
+  /// отменяет задачу.
+  var refreshTasks: [UInt32: Task<Void, Never>] = [:]
 
   /// nonisolated: Scene заводит очередь в своём nonisolated init.
   nonisolated init() {}
@@ -15,13 +26,19 @@
 
   var isEmpty: Bool { queue.isEmpty }
 
-  /// Выполнить накопленное по порядку. Действие, пишущее @State, планирует следующий commit обычным путём.
+  /// Выполнить накопленное по порядку, затем действия сменившихся наблюдателей. Действие, пишущее @State, планирует
+  /// следующий commit обычным путём.
   func drain() {
-    guard !queue.isEmpty else { return }
-    let q = queue
-    queue.removeAll(keepingCapacity: true)
+    guard !draining, !queue.isEmpty || !pendingObservers.isEmpty else { return }
+    draining = true
+    swap(&queue, &spare)
     var i = 0
-    while i < q.count { q[i](); i += 1 }
+    while i < spare.count { spare[i](); i += 1 }
+    spare.removeAll(keepingCapacity: true)
+    i = 0
+    while i < pendingObservers.count { pendingObservers[i].fire(); i += 1 }
+    pendingObservers.removeAll(keepingCapacity: true)
+    draining = false
   }
 }
 

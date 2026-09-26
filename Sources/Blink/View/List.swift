@@ -137,7 +137,8 @@ extension Reconciler {
   /// перестановка внутри при тех же краях и числе не замечается — высоты остаются по местам; апгрейд — версия данных от
   /// вызывающего). Иначе: подгрузка сверху (прежние данные — хвост новых) — k оценок в начало, origin — вниз на k;
   /// дописка снизу (прежние — голова новых) — оценки в хвост; прочее — высоты по словарю id, origin — за своей строкой
-  /// (удалена — ближайшая следующая уцелевшая).
+  /// (удалена — ближайшая следующая уцелевшая; не уцелело ни одной — данные заменены целиком, origin и якорь — строка 0,
+  /// решение M5 финальной волны плана 13).
   mutating func syncRows<D: RandomAccessCollection, ID: Hashable, C: View>(_ box: ListBox<D, ID, C>) {
     let data = box.view.data, key = box.view.id
     let n = data.count, old = box.ids, m = old.count
@@ -164,12 +165,14 @@ extension Reconciler {
     while j < n { newIndex[ids[j]] = j; j += 1 }
     let prev = tree.list(box.list).heights
     var h = ContiguousArray<Float>(repeating: prev.estimate, count: n)
+    var survived = false
     j = 0
     while j < n {
-      if let k = oldIndex[ids[j]] { h[j] = prev.heights[k] }
+      if let k = oldIndex[ids[j]] { h[j] = prev.heights[k]; survived = true }
       j += 1
     }
     tree.setListRows(box.list, heights: h) { row in
+      guard survived else { return 0 }
       var k = Int(row)
       while k < m {
         if let to = newIndex[old[k]] { return Int32(to) }

@@ -162,33 +162,43 @@ private struct Rows: View {
   }
 }
 
-/// Поправка UIActor посреди нашей анимированной прокрутки перенаправляет её: цель — на ту же поправку, доводку к строке
-/// запускает конец анимации. Без окна UIKit исполняет setContentOffset(animated: true) синхронно, вместе с
-/// didEndScrollingAnimation, — живую анимацию тест не поймает. «Едем» имитируем: строка в ожидании у сцены, флаг и цель у
-/// UIScrollView, поправка — snapshot'ом с shift на 10. Что перенаправление было анимированным и кончилось нашим концом,
-/// видно по доводке: её запускает только didEnd при поднятом флаге (остановка идёт со снятым).
+/// Решение I1 финальной волны плана 13: поправка UIActor посреди нашей анимированной прокрутки поглощается — UIKit ведёт
+/// анимацию абсолютной интерполяцией и затёр бы запись; ни записи, ни перенацеливания. Без окна UIKit исполняет
+/// setContentOffset(animated: true) синхронно — «едем» имитируем флагом, поправку — snapshot'ом с shift на 10.
 @MainActor
-@Test func correctionDuringOurAnimationReaimsIt() async throws {
+@Test func correctionDuringOurAnimationIsAbsorbed() async throws {
   let c = ScrollController()
   let (view, scene, loop) = try await host { $0.setContent(Rows(ids: Array(0..<100), c: c)) }
   defer { loop.stop() }
   let sv = try #require(view.scrollViews.values.first)
-  await Task { @UIActor in
-    scene.tree.setListPending(scene.tree.children(of: scene.tree.children(of: scene.root)[0])[0], row: 80, anchorY: 0)
-  }.value
   sv.requestAnimating = true
-  sv.requestTarget = SIMD2(0, 1600)
+  let y = sv.contentOffset.y, request = sv.request
   var infos = scene.source.snapshot.scrolls
   infos[0].shift.y += 10
   view.syncScrollViews(infos)
-  #expect(sv.requestTarget.y == 1610 && sv.contentOffset.y == 1610)       // цель сдвинута на поправку, доехали до неё
-  #expect(await eventually {
-    let scroll = scene.tree.children(of: scene.root)[0]
-    let l = scene.tree.list(scene.tree.children(of: scroll)[0])
-    return l.pendingRow == -1 && scene.tree.scroll(scroll).offset.y == 1600
-  })
-  // Поправки +10 в настоящем snapshot'е не было — наблюдатель зеркала о «возврате» не узнает; синк — вручную.
-  #expect(await eventuallyOnMain { view.syncScrollViews(); return sv.contentOffset.y == 1600 })   // строка 80 × 20 — у верха
+  #expect(sv.appliedShift == infos[0].shift && sv.contentOffset.y == y)
+  #expect(sv.requestAnimating && sv.request == request)
+}
+
+/// Решение I2 финальной волны плана 13: новый номер прыжка — UIScrollView встаёт ровно в смещение snapshot'а (не
+/// «прежнее плюс разница поправок»: инерция успела увести прежнее) и останавливает нашу анимацию.
+@MainActor
+@Test func programmaticJumpLandsOnTheSnapshotOffset() async throws {
+  let c = ScrollController()
+  let (view, scene, loop) = try await host { $0.setContent(Page2(c: c)) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  await Task { @UIActor in c.scrollTo(edge: .bottom) }.value
+  #expect(await eventuallyOnMain { sv.jump == 1 && sv.contentOffset.y == 2900 })
+  sv.requestAnimating = true
+  sv.contentOffset.y = 2500                                             // «инерция» после snapshot'а
+  var infos = scene.source.snapshot.scrolls
+  infos[0].jump += 1
+  infos[0].offset.y = 1000
+  infos[0].shift.y += 7
+  view.syncScrollViews(infos)
+  #expect(sv.contentOffset.y == 1000 && sv.jump == infos[0].jump && !sv.requestAnimating)
+  #expect(sv.appliedShift == infos[0].shift)
 }
 
 private struct Opening: View {
@@ -206,7 +216,7 @@ private struct Opening: View {
   let (view, scene, loop) = try await host { $0.setContent(Opening(c: c)) }
   defer { loop.stop() }
   let sv = try #require(view.scrollViews.values.first)
-  #expect(sv.request == 1 && !sv.requestAnimating)
+  #expect(await eventuallyOnMain { sv.request == 1 && !sv.requestAnimating })   // решение M1: запрос приходит commit'ом
   #expect(await eventually {
     let scroll = scene.tree.children(of: scene.root)[0]
     return scene.tree.list(scene.tree.children(of: scroll)[0]).pendingRow == -1 && scene.tree.scroll(scroll).offset.y == 1600
@@ -220,8 +230,11 @@ private struct Page2: View {
 }
 
 private struct Pullable: View {
+  var on = true
   var body: some View {
-    ScrollView { ForEach(0..<20) { _ in Rectangle(fill: .white).frame(height: 50) } }.refreshable {}
+    var s = ScrollView { ForEach(0..<20) { _ in Rectangle(fill: .white).frame(height: 50) } }
+    if on { s = s.refreshable {} }
+    return s
   }
 }
 
@@ -231,5 +244,118 @@ private struct Pullable: View {
   defer { loop.stop() }
   let sv = try #require(view.scrollViews.values.first)
   #expect(sv.refreshControl != nil)
+}
+/// Task 5 финальной волны плана 13: конец refresh у живого UIScrollView (не свежего) снимает спиннер — эпоха выросла;
+/// снятый `.refreshable` снимает UIRefreshControl с того же UIScrollView.
+@MainActor
+@Test func refreshEndStopsTheSpinnerAndRemovingRefreshableRemovesTheControl() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Pullable()) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  let rc = try #require(sv.refreshControl)
+  rc.beginRefreshing()
+  let id = sv.id
+  await Task { @UIActor in await scene.startRefresh(id)?.value }.value
+  #expect(await eventuallyOnMain { sv.refreshEpoch == 1 && !rc.isRefreshing })
+  await Task { @UIActor in scene.setContent(Pullable(on: false)) }.value
+  #expect(await eventuallyOnMain { sv.refreshControl == nil })
+  #expect(view.scrollViews[id] === sv)
+}
+
+/// Край и смещение UIActor'а у List скролла-корня.
+@UIActor private func listEdge(_ scene: Scene) -> (edge: Int8, offset: Double) {
+  let s = scene.tree.children(of: scene.root)[0]
+  return (scene.tree.list(scene.tree.children(of: s)[0]).edge, scene.tree.scroll(s).offset.y)
+}
+
+/// Решение C1 финальной волны плана 13: UIScrollView в покое зажимает contentOffset, когда контент ужимается. Зеркало
+/// пишет смещение один раз (прежнее плюс поправка) и сообщает его один раз: поправка не ложится поверх зажима, зажим не
+/// приходит UIActor'у сдвигом пользователя. Пауза — дать дойти отчёту, который увёл бы смещение.
+@MainActor
+@Test func pinnedListStaysPinnedWhenItsLastRowsAreDeleted() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Anchored(ids: Array(0..<100))) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { sv.contentOffset.y == 1900 })
+  await Task { @UIActor in scene.setContent(Anchored(ids: Array(0..<98))) }.value
+  #expect(await eventuallyOnMain { sv.contentSize.height == 1960 && sv.contentOffset.y == 1860 })
+  try await Task.sleep(for: .milliseconds(100))
+  let st = await Task { @UIActor in listEdge(scene) }.value
+  #expect(sv.contentOffset.y == 1860 && st.offset == 1860 && st.edge == 1)          // низ контента у низа, прижата
+}
+
+/// Решение C1: короткая прижатая к низу List открывается у низа на обеих сторонах (−(100 − 2 × 20)), не дважды; отступ
+/// ужимается дописанной строкой — тоже; переподключение (свежий UIScrollView) держит смещение.
+@MainActor
+@Test func shortPinnedListSitsAtTheBottomOnBothSides() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Anchored(ids: [0, 1])) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { sv.contentInset.top == 60 && sv.contentOffset.y == -60 })
+  try await Task.sleep(for: .milliseconds(100))
+  var st = await Task { @UIActor in listEdge(scene) }.value
+  #expect(sv.contentOffset.y == -60 && st.offset == -60 && st.edge == 1)
+  await Task { @UIActor in scene.setContent(Anchored(ids: [0, 1, 2])) }.value
+  #expect(await eventuallyOnMain { sv.contentInset.top == 40 && sv.contentOffset.y == -40 })
+  try await Task.sleep(for: .milliseconds(100))
+  st = await Task { @UIActor in listEdge(scene) }.value
+  #expect(sv.contentOffset.y == -40 && st.offset == -40 && st.edge == 1)
+  loop.stop()
+  let loop2 = try view.attach(scene: scene)
+  defer { loop2.stop() }
+  let sv2 = try #require(view.scrollViews[sv.id])
+  #expect(sv2 !== sv && sv2.contentInset.top == 40 && sv2.contentOffset.y == -40)
+  try await Task.sleep(for: .milliseconds(100))
+  st = await Task { @UIActor in listEdge(scene) }.value
+  #expect(sv2.contentOffset.y == -40 && st.offset == -40 && st.edge == 1)
+}
+
+/// id < 0 — строки над origin высоты above, прочие — 20.
+private struct Older: View {
+  var ids: [Int]
+  var above: Float
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 20) { i in Rectangle(fill: .white).frame(height: i < 0 ? above : 20) }
+  }
+}
+
+/// Решение C1: прижатая к верху List, чьи строки над origin ужимаются (отступ сверху уменьшается — UIKit зажимает),
+/// остаётся у верха на обеих сторонах.
+@MainActor
+@Test func topPinnedListStaysPinnedWhenRowsAboveTheOriginShrink() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Older(ids: Array(0..<100), above: 10)) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  await Task { @UIActor in scene.setContent(Older(ids: Array(-50..<100), above: 10)) }.value
+  #expect(await eventuallyOnMain { sv.contentInset.top > 0 && sv.contentOffset.y == -sv.contentInset.top })
+  try await Task.sleep(for: .milliseconds(100))
+  var st = await Task { @UIActor in listEdge(scene) }.value
+  #expect(st.edge == -1 && st.offset == Double(sv.contentOffset.y) && sv.contentOffset.y == -sv.contentInset.top)
+  let inset = sv.contentInset.top
+  await Task { @UIActor in scene.setContent(Older(ids: Array(-50..<100), above: 5)) }.value
+  #expect(await eventuallyOnMain { sv.contentInset.top < inset && sv.contentOffset.y == -sv.contentInset.top })
+  try await Task.sleep(for: .milliseconds(100))
+  st = await Task { @UIActor in listEdge(scene) }.value
+  #expect(st.edge == -1 && st.offset == Double(sv.contentOffset.y) && sv.contentOffset.y == -sv.contentInset.top)
+}
+
+/// Решение C1: клавиатура при прижатой к низу List — рамка ужимается и растёт обратно (UIKit зажимает), List у низа на
+/// обеих сторонах. Вставка — прямо сцене: уведомление клавиатуры дошло бы до всех живых host'ов параллельных тестов.
+/// Их уведомления доходят и сюда (host вне окна — вставка 0), поэтому после паузы проверяется инвариант прижатия при
+/// той рамке, что вышла: низ контента у низа, UIActor видит то же смещение.
+@MainActor
+@Test func pinnedListStaysPinnedAcrossKeyboardShowAndHide() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Anchored(ids: Array(0..<100))) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { sv.contentOffset.y == 1900 })
+  for inset: Float in [40, 0] {
+    await Task { @UIActor in scene.setKeyboardInset(inset, duration: 0) }.value
+    _ = await eventuallyOnMain { sv.frame.height == CGFloat(100 - inset) && sv.contentOffset.y == CGFloat(1900 + inset) }
+    try await Task.sleep(for: .milliseconds(100))
+    let (st, kb) = await Task { @UIActor in (listEdge(scene), scene.keyboardInset) }.value
+    #expect(sv.contentOffset.y == 2000 - sv.frame.height && st.offset == Double(sv.contentOffset.y) && st.edge == 1,
+            "inset \(inset) (сцена \(kb)): рамка \(sv.frame.height), main \(sv.contentOffset.y), UIActor \(st.offset), край \(st.edge)")
+  }
 }
 #endif

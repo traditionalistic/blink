@@ -185,3 +185,88 @@ private struct Strip: View {
   c.scrollTo(edge: .trailing, animated: false); settle(s)
   #expect(s.tree.scroll(scroll).offset.x == 0)
 }
+
+private struct Sized: View, Equatable {
+  let height: Float
+  var body: some View { Rectangle(fill: .white).frame(height: height) }
+}
+
+/// 200 строк высоты height при оценке 20.
+private struct Far: View {
+  let height: Float
+  let c: ScrollController
+  var body: some View { List(0..<200, estimatedRowHeight: 20) { _ in Sized(height: height) }.scrollController(c) }
+}
+
+/// Решение I1 финальной волны плана 13: цель анимированной прокрутки по замерам ушла дальше четверти экрана — новый
+/// запрос к новой цели; ближе — запрос прежний, к строке доводит конец анимации.
+@Test @UIActor func animatedScrollReaimsOnlyWhenTheTargetMovesByMoreThanAQuarterScreen() {
+  for (height, reaims) in [(Float(100), true), (22, false)] {
+    let c = ScrollController()
+    let s = Scene(viewport: SIMD2(100, 100))
+    s.setContent(Far(height: height, c: c)); settle(s)
+    let (scroll, list) = nodes(s)
+    c.scrollTo(id: 50, animated: true); s.commit()
+    let first = s.source.snapshot.scrolls[0]
+    #expect(first.request == 1)
+    // Main доехал до цели по оценкам: строки у неё построены и замерены — три над строкой 50 выше оценки.
+    s.scrollOffsets.set(first.id, first.target, shift: first.shift); settle(s)
+    let info = s.source.snapshot.scrolls[0]
+    let want = s.tree.listTarget(list, row: 50, anchorY: 0) - s.tree.list(list).lead
+    if reaims {
+      #expect(info.request == 2 && info.target.y == want && want - first.target.y > 25)
+    } else {
+      #expect(info.request == 1 && info.target == first.target && want != first.target.y)
+    }
+    s.finishScrollAnimation(info.id); settle(s)                                  // доводка — ровно к строке
+    let l = s.tree.list(list)
+    #expect(abs(l.heights.prefix(50) - (s.tree.scroll(scroll).offset.y + l.lead)) < 0.01 && l.pendingRow == -1)
+  }
+}
+
+/// Решение I2 финальной волны плана 13: прокрутка без анимации — новый номер прыжка в snapshot'е (main остановит
+/// инерцию); анимированная — нет. Решение M3: без анимации — по умолчанию.
+@Test @UIActor func scrollsWithoutAnimationBumpTheJump() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<500), c: c)); settle(s)
+  c.scrollTo(id: 300); settle(s)
+  #expect(s.source.snapshot.scrolls[0].jump == 1 && s.source.snapshot.scrolls[0].request == 0)
+  c.scrollTo(id: 100, animated: true); settle(s)
+  #expect(s.source.snapshot.scrolls[0].jump == 1 && s.source.snapshot.scrolls[0].request == 1)
+  let p = ScrollController()
+  let page = Scene(viewport: SIMD2(100, 100))
+  page.setContent(Page(c: p)); settle(page)
+  p.scrollTo(edge: .top); settle(page)                                        // уже у верха — прыжок всё равно
+  #expect(page.source.snapshot.scrolls[0].jump == 1)
+}
+
+/// Решение M4 финальной волны плана 13: край List без анимации берётся после ближайшего commit'а — строка, дописанная
+/// тем же обработчиком, встаёт у края и у списка, прижатого к верху.
+@Test @UIActor func scrollToTheBottomEdgeIncludesARowAppendedInTheSameHandler() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Growing(c: c)); settle(s)
+  let v = (s.elements.boxes[Int(s.rootElement)] as! ViewBox<Growing>).view
+  v.ids.append(50)
+  c.scrollTo(edge: .bottom)
+  settle(s)
+  let (scroll, list) = nodes(s)
+  let l = s.tree.list(list)
+  #expect(l.heights.count == 51)
+  #expect(abs(l.heights.total - (s.tree.scroll(scroll).offset.y + l.lead + 100)) < 0.01)
+}
+
+/// Решение Task 4 финальной волны плана 13: палец взял скролл посреди нашей анимированной прокрутки — строка «в
+/// ожидании» снята: ни доводки, ни перезапроса.
+@Test @UIActor func dragDuringOurAnimationDropsThePendingRow() async throws {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<500), c: c)); settle(s)
+  let (scroll, list) = nodes(s)
+  c.scrollTo(id: 300, animated: true); s.commit()
+  #expect(s.tree.list(list).pendingRow == 300)
+  s.scrollDragBegan(s.tree.scroll(scroll).id)
+  for _ in 0..<100 where s.tree.list(list).pendingRow >= 0 { try await Task.sleep(for: .milliseconds(10)) }
+  #expect(s.tree.list(list).pendingRow == -1)
+}

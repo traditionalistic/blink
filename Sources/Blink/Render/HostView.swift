@@ -298,6 +298,14 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// скролл уже прокручивали), вложить во view родительского скролла, выставить frame, contentSize и bounce по оси,
   /// удалить исчезнувшие. Смещения исчезнувших не трогаем: скролл мог выпасть из snapshot'а по culling'у; смещения
   /// удалённых из дерева убирает Scene. Родитель в snapshot'е всегда раньше ребёнка (pre-order).
+  ///
+  /// Решение C1 финальной волны плана 13: UIScrollView в покое зажимает contentOffset, когда контент ужимается, рамка
+  /// растёт или отступ сверху уменьшается, и сообщает о зажиме делегату. Поправка UIActor посчитана уже под новую
+  /// геометрию — поверх зажима она легла бы дважды, а сам зажим ушёл бы UIActor'у со старой поправкой, как сдвиг
+  /// пользователя (якорь пересчитан, прижатие к краю потеряно). Поэтому поправка свежего view — до геометрии, смещение
+  /// живого запоминается до неё, делегат на время геометрии заглушён (`mirroring`), смещение пишется один раз и
+  /// абсолютно (живой — прежнее плюс разница поправок, свежий — затравка), и сообщается один раз. Без поправки зажим
+  /// остаётся и сообщается как сдвиг: у ScrollView он настоящий.
   func syncScrollViews(_ infos: ContiguousArray<FrameSnapshot.ScrollInfo>? = nil) {
     guard let scene else { return }
     let infos = infos ?? scene.source.scrolls
@@ -309,9 +317,16 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         v = old
       } else {
         v = BlinkScrollView(id: info.id)
+        v.appliedShift = info.shift          // решение C1: до любой записи геометрии
+        v.request = info.request
+        v.jump = info.jump
+        v.refreshEpoch = info.refreshEpoch
         v.delegate = self
         scrollViews[info.id] = v
       }
+      let saved = fresh ? scene.scrollOffsets.offset(info.id, shift: info.shift) : nil
+      let before = v.contentOffset
+      v.mirroring = true
       let parent: UIView = info.parent >= 0 ? (scrollViews[infos[Int(info.parent)].id] ?? self) : self
       if v.superview !== parent { parent.insertSubview(v, at: 0) }   // ниже оверлеев host'а и индикаторов родителя
       let f = CGRect(x: info.origin.x, y: info.origin.y, width: CGFloat(info.frame.size.x), height: CGFloat(info.frame.size.y))
@@ -327,55 +342,55 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       // Палец, дошедший при прокрутке до клавиатуры, дальше тянет её вниз и закрывает (вверх — отмена), как в Сообщениях.
       // Только вертикальный: горизонтальная карусель под полем ввода клавиатуру не трогает.
       v.keyboardDismissMode = info.axis == .vertical ? .interactive : .none
+      var p = before
+      var jumped = false
       if fresh {
-        v.appliedShift = info.shift
-        v.request = info.request
-        v.requestTarget = info.target
-        v.refreshEpoch = info.refreshEpoch
-        if let o = scene.scrollOffsets.offset(info.id, shift: info.shift) {
-          v.contentOffset = CGPoint(x: o.x, y: o.y)
+        if let o = saved {
+          p = CGPoint(x: o.x, y: o.y)
         } else if info.rightToLeft && info.axis == .horizontal {
           // RTL (решение 2 плана 10): контент отражён — начало у правого края, туда и встаёт свежий скролл.
-          v.contentOffset = CGPoint(x: max(0, cs.width - f.width), y: 0)
-        } else if info.offset != .zero {
+          p = CGPoint(x: max(0, cs.width - f.width), y: 0)
+        } else {
           // Смещение, под которое UIActor собрал кадр: прижатая к низу List открывается внизу (решение 3 плана 13).
-          v.contentOffset = CGPoint(x: info.offset.x, y: info.offset.y)
+          p = CGPoint(x: info.offset.x, y: info.offset.y)
         }
-        // Запрос, выпущенный до зеркала (onAppear → scrollTo(animated:)): ехать не от чего — доводка к строке сразу.
-        if info.request != 0 { scene.scrollAnimationEnded(v.id) }
       } else {
         if info.rightToLeft != v.rightToLeft && info.axis == .horizontal {
           // Направление живого скролла сменилось: контент отразился — смещение тоже, видна та же его часть.
           // ponytail: отражаются только живые UIScrollView зеркала — скролл, выпавший по culling'у в момент смены,
           // вернётся с неотражённым смещением, а живой 1–2 кадра рисуется со старым. Апгрейд — отражать смещение в
           // ScrollOffsets на стороне UIActor, где у скролла меняется флаг RTL.
-          v.contentOffset.x = max(0, cs.width - f.width - v.contentOffset.x)
+          p.x = max(0, cs.width - f.width - p.x)
         }
-        // Поправка UIActor (решение 3 плана 13): разница накопленных поправок — в contentOffset. appliedShift — первым:
-        // scrollViewDidScroll внутри записи contentOffset отдаёт его вместе со смещением.
+        // Поправка UIActor (решение 3 плана 13): разница накопленных поправок — в contentOffset.
         let d = info.shift - v.appliedShift
-        if d != .zero {
-          v.appliedShift = info.shift
-          let p = CGPoint(x: v.contentOffset.x + CGFloat(d.x), y: v.contentOffset.y + CGFloat(d.y))
-          if v.requestAnimating && info.request == v.request {
-            // Поправка посреди нашей анимированной прокрутки (решение 4 плана 13): UIKit ведёт анимацию записями
-            // contentOffset, простую запись затёр бы следующий её кадр. Останавливаем её (setContentOffset без анимации;
-            // флаг снят на время остановки — её конец, если UIKit его пришлёт, доводку не запустит), цель сдвигаем на ту
-            // же поправку и едем дальше. Доводку по замерам запустит конец этой, последней, анимации.
-            v.requestAnimating = false
-            v.setContentOffset(p, animated: false)
-            v.requestTarget += d
-            animateRequest(v, scene)
-          } else {
-            v.contentOffset = p
-          }
+        v.appliedShift = info.shift
+        if info.jump != v.jump {
+          // Программная прокрутка без анимации (решение I2 финальной волны плана 13): встаём ровно в смещение, под
+          // которое UIActor собрал кадр (не «прежнее плюс разница» — инерция успела бы увести прежнее), и
+          // setContentOffset(animated: false) останавливает инерцию пальца и нашу анимацию.
+          v.jump = info.jump
+          v.requestAnimating = false
+          jumped = true
+          p = CGPoint(x: info.offset.x, y: info.offset.y)
+        } else if !v.requestAnimating {
+          p.x += CGFloat(d.x)
+          p.y += CGFloat(d.y)
         }
+        // Посреди нашей анимированной прокрутки поправка поглощается (решение I1 финальной волны плана 13): UIKit ведёт
+        // анимацию абсолютной интерполяцией и затёр бы запись следующим кадром. Видимое на время быстрой прокрутки может
+        // сдвинуться; далёкую цель перезапрашивает UIActor (RenderTree.reaimListRequest), к строке доводит конец.
       }
-      // Анимированная прокрутка (решение 4 плана 13): новый запрос — едем к цели.
+      if jumped { v.setContentOffset(p, animated: false) } else if p != before { v.contentOffset = p }
+      v.mirroring = false
+      report(v, scene)
+      // Запрос, выпущенный до зеркала (onAppear → scrollTo(animated:)): ехать не от чего — доводка к строке сразу.
+      if fresh && info.request != 0 { scene.scrollAnimationEnded(v.id) }
+      // Анимированная прокрутка (решение 4 плана 13): новый запрос — едем к его цели. Палец держит скролл — не едем
+      // (перезапрос UIActor'а мог разминуться со снятием строки «в ожидании» по началу перетаскивания).
       if info.request != v.request {
         v.request = info.request
-        v.requestTarget = info.target
-        animateRequest(v, scene)
+        if !v.isDragging { animateRequest(v, to: info.target, scene) }
       }
       // Pull-to-refresh (решение 5 плана 13): спиннер UIKit на UIScrollView зеркала; конец действия — эпоха выросла.
       if info.refreshable, v.refreshControl == nil {
@@ -401,8 +416,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   /// Едем к цели запроса (решение 4 плана 13). Цель там же, где contentOffset (до 0.5 pt), — UIKit не поедет и конца не
   /// пришлёт: доводка сразу.
-  private func animateRequest(_ v: BlinkScrollView, _ scene: Scene) {
-    let t = CGPoint(x: v.requestTarget.x, y: v.requestTarget.y)
+  private func animateRequest(_ v: BlinkScrollView, to target: SIMD2<Double>, _ scene: Scene) {
+    let t = CGPoint(x: target.x, y: target.y)
     guard abs(t.x - v.contentOffset.x) >= 0.5 || abs(t.y - v.contentOffset.y) >= 0.5 else {
       v.requestAnimating = false
       scene.scrollAnimationEnded(v.id)
@@ -412,14 +427,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     v.setContentOffset(t, animated: true)
   }
 
+  /// Смещение UIScrollView с применённой им поправкой → ScrollOffsets; запись изменилась — commit на UIActor.
+  private func report(_ v: BlinkScrollView, _ scene: Scene) {
+    let o = SIMD2(Double(v.contentOffset.x), Double(v.contentOffset.y))
+    if scene.scrollOffsets.set(v.id, o, shift: v.appliedShift) { scene.scrollDidChange() }
+  }
+
   public func scrollViewDidScroll(_ v: UIScrollView) {
-    guard let v = v as? BlinkScrollView, let scene else { return }
-    scene.scrollOffsets.set(v.id, SIMD2(Double(v.contentOffset.x), Double(v.contentOffset.y)), shift: v.appliedShift)
-    scene.scrollDidChange()
+    guard let v = v as? BlinkScrollView, !v.mirroring, let scene else { return }
+    report(v, scene)
   }
 
   public func scrollViewWillBeginDragging(_ v: UIScrollView) {
-    (v as? BlinkScrollView)?.requestAnimating = false   // палец перехватил прокрутку — доводки не будет
+    guard let v = v as? BlinkScrollView else { return }
+    v.requestAnimating = false   // палец перехватил прокрутку — доводки не будет…
+    scene?.scrollDragBegan(v.id) // …и строки «в ожидании» тоже: свежее зеркало к ней не прыгнет
   }
 
   public func scrollViewDidEndScrollingAnimation(_ v: UIScrollView) {
@@ -581,8 +603,11 @@ public final class BlinkScrollView: UIScrollView {
   /// конец чужой анимации (раскрытие поля над клавиатурой) доводку не запускает, перетаскивание её отменяет.
   var request: UInt32 = 0
   var requestAnimating = false
-  /// Цель, к которой едем по запросу: поправки UIActor по дороге сдвигают её вместе с contentOffset.
-  var requestTarget = SIMD2<Double>.zero
+  /// Номер последней исполненной программной прокрутки без анимации (решение I2 финальной волны плана 13).
+  var jump: UInt32 = 0
+  /// Зеркало меняет геометрию (решение C1 финальной волны плана 13): scrollViewDidScroll молчит — зажим UIKit уходит
+  /// одним отчётом после записи смещения, с уже применённой поправкой.
+  var mirroring = false
   /// Эпоха pull-to-refresh, снятая с последнего snapshot'а (решение 5 плана 13): сменилась — конец action, снять спиннер.
   var refreshEpoch: UInt32 = 0
 

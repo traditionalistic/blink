@@ -18,13 +18,15 @@ public final class ScrollOffsets: Sendable {
 
   public init() {}
 
-  /// Main: смещение UIScrollView и накопленная поправка, которую он уже применил.
-  public func set(_ id: UInt32, _ o: SIMD2<Double>, shift: SIMD2<Double> = .zero) {
+  /// Main: смещение UIScrollView и накопленная поправка, которую он уже применил. true — запись изменилась.
+  @discardableResult
+  public func set(_ id: UInt32, _ o: SIMD2<Double>, shift: SIMD2<Double> = .zero) -> Bool {
     state.withLock { s in
       let e = Entry(offset: o, shift: shift)
-      guard s.byID[id] != e else { return }
+      guard s.byID[id] != e else { return false }
       s.byID[id] = e
       s.version &+= 1
+      return true
     }
   }
 

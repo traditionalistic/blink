@@ -16,6 +16,7 @@ public enum ScrollTuning {
 
 /// Геометрия скролла для наблюдателей (решение 5 плана 13). У List координаты — от верха строки 0 (с учётом строк над
 /// origin; у короткого прижатого к низу контента смещение отрицательное); у ScrollView — как у UIScrollView.
+/// `distanceToBottom`, `isAtTop`, `isAtBottom` — только по вертикали: у горизонтального ScrollView их не смотреть.
 public struct ScrollGeometry: Equatable, Sendable {
   /// Верхний левый угол видимой части в координатах контента.
   public var contentOffset: SIMD2<Double>
@@ -27,9 +28,11 @@ public struct ScrollGeometry: Equatable, Sendable {
     self.contentOffset = contentOffset; self.contentSize = contentSize; self.containerSize = containerSize
     self.visibleRows = visibleRows
   }
-  /// Сколько контента ниже видимой части (вертикально).
+  /// Сколько контента ниже видимой части (по вертикали).
   public var distanceToBottom: Double { contentSize.y - containerSize.y - contentOffset.y }
+  /// У верха (по вертикали, до 1 pt).
   public var isAtTop: Bool { contentOffset.y <= 1 }
+  /// У низа (по вертикали, до 1 pt).
   public var isAtBottom: Bool { distanceToBottom <= 1 }
 }
 
@@ -50,6 +53,9 @@ public struct ScrollPayload: Sendable {
   /// когда номер сменился.
   public internal(set) var request: UInt32 = 0
   public internal(set) var target: SIMD2<Double> = .zero
+  /// Номер программной прокрутки без анимации (решение I2 финальной волны плана 13): сменился — main ставит смещение
+  /// snapshot'а через setContentOffset(animated: false), который останавливает инерцию пальца и нашу анимацию.
+  public internal(set) var jump: UInt32 = 0
   /// Pull-to-refresh (решение 5 плана 13): есть ли действие и сколько раз оно закончилось (main снимает спиннер).
   public internal(set) var refreshable = false
   public internal(set) var refreshEpoch: UInt32 = 0
@@ -372,14 +378,37 @@ extension RenderTree {
     paintGeneration &+= 1
   }
 
-  /// Мгновенная прокрутка к target через поправку (решение 4 плана 13): смещение и shift — на разницу.
+  /// Мгновенная прокрутка к target через поправку (решение 4 плана 13): смещение и shift — на разницу; это прыжок
+  /// (решение I2 финальной волны плана 13) — даже на месте он останавливает инерцию.
   public mutating func shiftScroll(_ s: Int32, to target: SIMD2<Double>) {
     let p = Int(nodes[Int(s)].payload)
-    let d = target - scrolls[p].offset
-    guard d != .zero else { return }
+    scrolls[p].shift += target - scrolls[p].offset
     scrolls[p].offset = target
-    scrolls[p].shift += d
+    markScrollJump(s)
+  }
+
+  /// Программная прокрутка без анимации (решение I2 финальной волны плана 13): новый номер прыжка — main встанет в
+  /// смещение snapshot'а и остановит инерцию.
+  public mutating func markScrollJump(_ s: Int32) {
+    scrolls[Int(nodes[Int(s)].payload)].jump &+= 1
     paintGeneration &+= 1
+  }
+
+  /// Анимированная прокрутка к строке (решение I1 финальной волны плана 13): цель по нынешним замерам разошлась с
+  /// запрошенной больше чем на четверть экрана — новый запрос к новой цели. Мелкие расхождения доводит конец анимации:
+  /// перезапуск анимации UIKit на каждом замере копил бы ошибку цели и сбивал её кривую. Без аллокаций.
+  public mutating func reaimListRequest(_ i: Int32) {
+    let l = lists[Int(nodes[Int(i)].payload)]
+    let n = l.heights.count
+    guard l.pendingRow >= 0, n > 0 else { return }
+    let s = nodes[Int(i)].parent
+    let extent = Double(frames[Int(s)].size.y)
+    let row = l.pendingEdge > 0 ? n - 1 : l.pendingEdge < 0 ? 0 : Int(l.pendingRow)
+    guard extent > 0, row < n else { return }
+    let y = listTarget(i, row: row, anchorY: l.pendingAnchor) - l.lead
+    let sp = scrolls[Int(nodes[Int(s)].payload)]
+    guard abs(y - sp.target.y) > extent / 4 else { return }
+    requestScroll(s, to: SIMD2(sp.offset.x, y))
   }
 
   /// Scroll-нода по id payload'а (id не переиспользуются); nil — скролла нет.

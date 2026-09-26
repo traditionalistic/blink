@@ -58,3 +58,17 @@ private struct Chat: View {
   h.replace([1, 2, 3])
   #expect(h.count == 3 && h.total == 6 && h.index(at: 1.5) == 1)
 }
+
+/// Решение M5 финальной волны плана 13: данные заменены целиком (ни одного прежнего id) — origin и якорь к строке 0, а
+/// не за конец: иначе все строки легли бы в отступ над пустым контентом.
+@Test @UIActor func replacingAllRowsResetsTheOriginAndTheAnchor() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(100..<110))); s.commit()
+  s.setContent(Chat(ids: Array(90..<110))); s.commit()
+  let (scroll, list) = nodes(s)
+  #expect(s.tree.list(list).origin == 10)
+  s.setContent(Chat(ids: Array(500..<530))); s.commit(); s.commit()
+  let l = s.tree.list(list)
+  #expect(l.origin == 0 && l.lead == 0 && l.anchorRow == 0)
+  #expect(s.tree.scroll(scroll).contentSize.y == Float(l.heights.total))
+}

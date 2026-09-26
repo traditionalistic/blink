@@ -5,6 +5,7 @@ import Testing
   var flips: [String] = []
   var geometry: ScrollGeometry?
   var refreshes = 0
+  var cancelled = false
 }
 
 private struct Watched: View {
@@ -65,4 +66,56 @@ private struct Pull: View {
   await s.startRefresh(info.id)?.value
   s.commit()
   #expect(log.refreshes == 1 && s.source.snapshot.scrolls[0].refreshEpoch == 1)
+}
+
+/// Наблюдатель и значение, с наблюдением не связанное.
+private struct Labeled: View {
+  let log: Log
+  var label: Int
+  var body: some View {
+    List(0..<50, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }
+      .onScrollGeometryChange(for: Bool.self, of: { $0.isAtBottom }) { old, new in log.flips.append("\(old)→\(new)") }
+  }
+}
+
+/// Task 5 финальной волны плана 13: пересборка List с наблюдателем — не смена значения, и точка отсчёта её переживает
+/// (смена в том же commit'е, что и пересборка, не теряется).
+@Test @UIActor func rebuildingAWatchedListKeepsTheObserverBaseline() {
+  let log = Log()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Labeled(log: log, label: 0)); s.commit()
+  s.setContent(Labeled(log: log, label: 1)); s.commit()
+  #expect(log.flips.isEmpty)
+  s.scrollOffsets.set(scrollID(s), SIMD2(0, 900))
+  s.setContent(Labeled(log: log, label: 2)); s.commit()
+  #expect(log.flips == ["false→true"])
+}
+
+/// Наблюдаемая List с refresh; действие ждёт, пока его не отменят.
+private struct Watching: View {
+  let log: Log
+  var body: some View {
+    List(0..<10, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }
+      .onScrollGeometryChange(for: Bool.self, of: { $0.isAtTop }) { _, _ in }
+      .refreshable {
+        try? await Task.sleep(for: .seconds(60))
+        log.cancelled = Task.isCancelled
+      }
+  }
+}
+
+/// Task 5 финальной волны плана 13: второй триггер refresh, пока идёт первый, пропускается; удаление List снимает её
+/// из реестров наблюдателей и refresh и отменяет идущий refresh.
+@Test @UIActor func removingAWatchedRefreshingListClearsTheRegistriesAndCancelsTheRefresh() async {
+  let log = Log()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Watching(log: log)); s.commit()
+  let id = scrollID(s)
+  #expect(s.hooks.watchers.count == 1 && s.hooks.refreshers[id] != nil)
+  let running = s.startRefresh(id)
+  #expect(running != nil && s.startRefresh(id) == nil && s.hooks.refreshTasks.count == 1)
+  s.setContent(Rectangle(fill: .white)); s.commit()
+  #expect(s.hooks.watchers.isEmpty && s.hooks.refreshers.isEmpty && s.hooks.refreshTasks.isEmpty)
+  await running?.value
+  #expect(log.cancelled)
 }

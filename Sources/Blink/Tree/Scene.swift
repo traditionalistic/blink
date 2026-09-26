@@ -22,8 +22,9 @@ import Synchronization
   /// Element-дерево декларативного слоя (пусто до setContent). Императивный доступ к tree остаётся.
   public internal(set) var elements = ElementStore()
   public internal(set) var rootElement: Int32 = ElementStore.none
-  /// Внутри прохода реконсиляции: elements/tree выменяны в Reconciler, трогать их нельзя.
-  private var committing = false
+  /// Внутри прохода реконсиляции: elements/tree выменяны в Reconciler, трогать их нельзя. Чтение internal — для
+  /// preconditions API прокрутки в других файлах (решение Task 4 финальной волны плана 13).
+  private(set) var committing = false
   /// Запланированный commit (nil — не запланирован); держит self до своего хода. internal: тесты его ждут.
   var commitTask: Task<Void, Never>?
   /// Боксы, чей элемент надо пересобрать, но invalidate пришёл во время body (применяется после прохода).
@@ -55,7 +56,7 @@ import Synchronization
   /// Острова сцены (решение 7 плана 7): реконсиляция пишет, host на main читает.
   public nonisolated let islands = IslandRegistry()
   /// Отложенные действия (onAppear/onDisappear, действия наблюдателей скролла) и реестры наблюдателей и refresh
-  /// (решения 1, 5 плана 13): commit разбирает очередь последним шагом.
+  /// (решения 1, 5 плана 13): commit разбирает очередь после публикации, вне реконсиляции.
   let hooks = SceneHooks()
   /// Острова кадра и версия реестра, о которых уже сообщили наблюдателю зеркала.
   private var notifiedIslands = ContiguousArray<FrameSnapshot.IslandItem>()
@@ -346,8 +347,8 @@ import Synchronization
   /// Любая мутация уже, возможно, опубликованного snapshot'а идёт только через mutating-метод самого
   /// FrameSnapshot, который делает COW-проверку; сырых записей в буферы `back` быть не должно.
   /// Сначала переносит смещения скроллов из ScrollOffsets в дерево (решение 2): сдвиг скролла — изменение,
-  /// которое пересобирает snapshot без layout. Последним шагом — отложенные действия сцены (onAppear/onDisappear,
-  /// наблюдатели скролла).
+  /// которое пересобирает snapshot без layout. На выходе — отложенные действия сцены (onAppear/onDisappear, наблюдатели
+  /// скролла), затем флаг анимаций для render thread: defer'ы идут в обратном порядке.
   @discardableResult
   public func commit() -> Bool {
     defer { source.setAnimating(tree.isAnimating || keyboardInset != keyboard.to) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
@@ -484,7 +485,8 @@ import Synchronization
     return marked
   }
 
-  /// После layout (решение 3 плана 13): каждая List — к своему якорю или краю. Без аллокаций.
+  /// После layout (решение 3 плана 13): каждая List — к своему якорю или краю; у анимированной прокрутки к строке —
+  /// перезапрос, если её цель по замерам ушла дальше четверти экрана (решение I1 финальной волны плана 13). Без аллокаций.
   private func settleLists() {
     var i = 0
     while i < tree.lists.count {
@@ -492,6 +494,7 @@ import Synchronization
       i += 1
       guard l.node != RenderTree.none, tree.nodes[Int(l.node)].parent != RenderTree.none else { continue }
       _ = tree.settleList(l.node)
+      if l.pendingRow >= 0 { tree.reaimListRequest(l.node) }
     }
   }
 
@@ -505,13 +508,19 @@ import Synchronization
   /// Main (UIRefreshControl, решение 5 плана 13): пользователь потянул скролл с id.
   public nonisolated func beginRefresh(_ id: UInt32) { Task { @UIActor [self] in _ = startRefresh(id) } }
 
-  /// Действие refresh скролла; по его концу эпоха refresh растёт — host снимает спиннер. nil — действия нет.
+  /// Действие refresh скролла; по его концу эпоха refresh растёт — host снимает спиннер. nil — действия нет или прежнее
+  /// ещё идёт (второй триггер пропускается). Задача — в `hooks.refreshTasks`: удаление скролла её отменяет
+  /// (ScrollBox.willFree); сцену она держит слабо — уход сцены не ждёт конца действия.
   @discardableResult func startRefresh(_ id: UInt32) -> Task<Void, Never>? {
-    guard let action = hooks.refreshers[id] else { return nil }
-    return Task { @UIActor [self] in
+    guard hooks.refreshTasks[id] == nil, let action = hooks.refreshers[id] else { return nil }
+    let t = Task { @UIActor [weak self] in
       await action()
-      tree.bumpRefreshEpoch(scrollID: id)
+      guard let self else { return }
+      hooks.refreshTasks[id] = nil
+      tree.bumpRefreshEpoch(scrollID: id)   // скролла уже нет — ничего
       schedule()
     }
+    hooks.refreshTasks[id] = t
+    return t
   }
 }

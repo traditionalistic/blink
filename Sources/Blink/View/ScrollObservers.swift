@@ -6,8 +6,10 @@
 
 /// Наблюдатель со стёртым типом значения.
 @UIActor class AnyScrollObserver {
-  /// Действие на смену значения; nil — не сменилось (или это первое значение — точка отсчёта).
-  func evaluate(_ g: ScrollGeometry) -> (@UIActor () -> Void)? { nil }
+  /// true — значение сменилось (первое — точка отсчёта, не смена): SceneHooks позовёт fire() при разборе очереди.
+  func evaluate(_ g: ScrollGeometry) -> Bool { false }
+  /// Действие на запомненную смену.
+  func fire() {}
 }
 
 /// `.onScrollGeometryChange` (решение 5 плана 13): of — выжимка из геометрии, action(old, new) — на её смену.
@@ -15,20 +17,29 @@
   var of: @UIActor (ScrollGeometry) -> T
   var action: @UIActor (T, T) -> Void
   var last: T?
+  /// Смена, ждущая разбора очереди: (old, new).
+  private var change: (T, T)?
   init(of: @escaping @UIActor (ScrollGeometry) -> T, action: @escaping @UIActor (T, T) -> Void) {
     self.of = of; self.action = action
   }
-  override func evaluate(_ g: ScrollGeometry) -> (@UIActor () -> Void)? {
+  override func evaluate(_ g: ScrollGeometry) -> Bool {
     let v = of(g)
     defer { last = v }
-    guard let old = last, old != v else { return nil }
-    let a = action
-    return { a(old, v) }
+    guard let old = last, old != v else { return false }
+    change = (old, v)
+    return true
+  }
+  override func fire() {
+    guard let (old, new) = change else { return }
+    change = nil
+    action(old, new)
   }
 }
 
 /// Наблюдатель в значении List/ScrollView: создаёт бокс или обновляет замыкания существующего (прошлое значение
-/// переживает пересборку).
+/// переживает пересборку). ponytail: наблюдатели сопоставляются по позиции — `.onScrollGeometryChange` под условием
+/// или переставленные между пересборками берут чужую точку отсчёта (другой тип значения — новую, без действия);
+/// апгрейд — ключ наблюдателя (тип значения и место вызова), если такие цепочки понадобятся.
 public struct _ScrollWatch {
   let update: @UIActor (AnyScrollObserver?) -> AnyScrollObserver
 }
@@ -46,16 +57,20 @@ public struct _ScrollWatch {
   func evaluate(_ g: ScrollGeometry, into hooks: SceneHooks) {
     var i = 0
     while i < observers.count {
-      if let a = observers[i].evaluate(g) { hooks.enqueue(a) }
+      if observers[i].evaluate(g) { hooks.pendingObservers.append(observers[i]) }
       i += 1
     }
   }
 
   /// Настройки скролла s из значения view: наблюдатели по позиции, refresh — в реестр по id скролла, флаг — в payload.
+  /// Число наблюдателей прежнее — обновляются на месте, без нового массива (пересборка окна List на каждом сдвиге).
   func configure(_ r: inout Reconciler, scroll s: Int32, watches: [_ScrollWatch], refresh: (@UIActor () async -> Void)?) {
     scroll = s
     hooks = r.hooks
-    if !watches.isEmpty || !observers.isEmpty {
+    if watches.count == observers.count {
+      var k = 0
+      while k < watches.count { observers[k] = watches[k].update(observers[k]); k += 1 }
+    } else {
       var next = ContiguousArray<AnyScrollObserver>()
       var k = 0
       while k < watches.count {
@@ -78,7 +93,9 @@ public struct _ScrollWatch {
 
   override func willFree() {
     hooks?.watchers[ObjectIdentifier(self)] = nil
-    if refreshID != 0 { hooks?.refreshers[refreshID] = nil }
+    guard refreshID != 0 else { return }
+    hooks?.refreshers[refreshID] = nil
+    hooks?.refreshTasks.removeValue(forKey: refreshID)?.cancel()   // идущий refresh удалённого скролла — отменён
   }
 }
 
