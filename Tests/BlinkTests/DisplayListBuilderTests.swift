@@ -108,6 +108,60 @@ private func snapshot(_ paint: PaintProps, opacity: Float = 1,
   #expect(list.quads.allSatisfy { $0.transform == UInt32(op.transform) })
 }
 
+private func textOpWithDecorations(_ shaped: ShapedText, opacity: Float = 1) -> FrameSnapshot {
+  var s = FrameSnapshot()
+  s.texts.append(FrameSnapshot.TextRun(shaped: shaped, color: .white))
+  s.ops.append(.init(kind: .text, node: 0, paint: 0, opacity: opacity, frame: Rect(origin: .zero, size: shaped.size)))
+  return s
+}
+
+/// Без атласа (решение 4 плана 15): квадов глифов нет вовсе, но оформление — обычные прямоугольники, они не зависят
+/// от готовности атласа (headless-тесты, сравнение только по DisplayList).
+@Test func spanDecorationsAreRectsEvenWithoutAGlyphAtlas() {
+  let red = RGBA(r: 1, g: 0, b: 0, a: 1)
+  let shaped = TextShaper.shape(TextProps("ab", font: Font(size: 17),
+                                          spans: ContiguousArray([TextSpan(range: 0..<1, attributes: TextAttributes(background: red)),
+                                                                  TextSpan(range: 1..<2, attributes: TextAttributes(underline: true))])),
+                                maxWidth: .infinity)
+  var list = DisplayList()
+  DisplayListBuilder.build(textOpWithDecorations(shaped), into: &list)
+  #expect(list.quads.isEmpty && list.rects.count == 2)
+  #expect(list.rects[0].radii == SIMD4(repeating: 2) && list.rects[1].radii == .zero)   // фон скруглён, линия — нет
+}
+
+/// Порядок примитивов одного op'а `.text` (решение 4 плана 15): фон спана — до квадов глифов, подчёркивание — после.
+/// Индексы в `list.items` — painter's order, по образцу `clipOpsMapToDisplayListClipStack`.
+@Test func spanBackgroundPrecedesGlyphQuadsAndUnderlineFollows() throws {
+  let ctx = try MetalContext.make()
+  let atlas = GlyphAtlas(device: ctx.device, textures: TextureTable(device: ctx.device))
+  let red = RGBA(r: 1, g: 0, b: 0, a: 1)
+  let shaped = TextShaper.shape(TextProps("ab", font: Font(size: 17),
+                                          spans: ContiguousArray([TextSpan(range: 0..<1, attributes: TextAttributes(background: red)),
+                                                                  TextSpan(range: 1..<2, attributes: TextAttributes(underline: true))])),
+                                maxWidth: .infinity)
+  var list = DisplayList()
+  DisplayListBuilder.build(textOpWithDecorations(shaped), glyphs: atlas, into: &list)
+  #expect(list.rects.count == 2 && list.quads.count == 2)   // «ab» — 2 глифа
+  let kinds = list.items.map(\.kind)
+  #expect(kinds.first == .rect && kinds.last == .rect)
+  #expect(kinds.dropFirst().dropLast().allSatisfy { $0 == .quad })
+}
+
+/// opacity op'а умножает альфу оформления так же, как альфу заливки (решение 4 плана 15): фон — цвет спана,
+/// подчёркивание без своего цвета — цвет текста (индекс палитры 0).
+@Test func opacityMultipliesDecorationAlpha() {
+  let red = RGBA(r: 1, g: 0, b: 0, a: 1)
+  let shaped = TextShaper.shape(TextProps("ab", font: Font(size: 17),
+                                          spans: ContiguousArray([TextSpan(range: 0..<1, attributes: TextAttributes(background: red)),
+                                                                  TextSpan(range: 1..<2, attributes: TextAttributes(underline: true))])),
+                                maxWidth: .infinity)
+  var list = DisplayList()
+  DisplayListBuilder.build(textOpWithDecorations(shaped, opacity: 0.5), into: &list)
+  #expect(list.rects.count == 2)
+  #expect(list.rects[0].color0 == SIMD4(1, 0, 0, 0.5))   // фон: красный спана × opacity
+  #expect(list.rects[1].color0 == SIMD4(1, 1, 1, 0.5))   // подчёркивание: белый текста (paint.fill) × opacity
+}
+
 @Test func snapshotSourceSkipsUnchangedGeneration() {
   let src = SnapshotSource(clearColor: .white)
   var frame = FrameBatches()

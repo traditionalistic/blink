@@ -388,10 +388,18 @@ public enum SnapshotBuilder {
       // текущего скролла.
       if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
          p.fill.a > 0, box.intersects(drawClip) {
-        // RTL: блок глифов — у правого (ведущего) края рамки, когда она шире текста (flexGrow, .frame(width:)).
+        // Блок глифов сдвигается в рамке по выравниванию (решение 3 плана 15), когда она шире текста (flexGrow,
+        // .frame(width:)): k — доля свободного места слева. Прежний RTL-сдвиг (решение 3 плана 10) — случай k = 1
+        // (rightToLeft, alignment по умолчанию .leading).
         var frame = frame
-        if tree.texts[Int(tree.nodes[n].payload)].props.rightToLeft, frame.size.x > s.size.x {
-          frame.origin.x += frame.size.x - s.size.x
+        let props = tree.texts[Int(tree.nodes[n].payload)].props
+        if frame.size.x > s.size.x {
+          let k: Float = switch (props.alignment, props.rightToLeft) {
+          case (.leading, false), (.trailing, true): 0
+          case (.center, _): 0.5
+          default: 1
+          }
+          frame.origin.x += (frame.size.x - s.size.x) * k
         }
         out.ops.append(Op(kind: .text, node: i, paint: Int32(out.texts.count), opacity: inner, frame: frame, transform: xform))
         out.texts.append(FrameSnapshot.TextRun(shaped: s, color: p.fill))

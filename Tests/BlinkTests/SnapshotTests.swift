@@ -129,3 +129,17 @@ private func makeOffscreenLeafTree(_ paint: PaintProps) -> (t: RenderTree, root:
   #expect(s.ops[0].paint == 0)
   #expect(s.paint.isEmpty)                                            // текст и картинка не рисуют свой rect
 }
+
+/// Выравнивание в рамке шире блока (решение 3 плана 15): `.center` сдвигает op `.text` на (frame.size.x − W)/2,
+/// как прежний RTL-сдвиг (случай k = 1) — обобщённая формула `k` из `TextProps.alignment`/`.rightToLeft`.
+@Test func centerAlignedTextIsCenteredInsideAWiderFrame() throws {
+  var t = RenderTree()
+  let text = t.makeText(TextProps("hi", alignment: .center))
+  t.layout(root: text, constraints: .tight(SIMD2(200, 100)))
+  var s = FrameSnapshot()
+  SnapshotBuilder.build(t, root: text, viewport: SIMD2(200, 100), into: &s)
+  let op = try #require(s.ops.first { $0.kind == .text })
+  let shaped = s.texts[Int(op.paint)].shaped
+  #expect(shaped.size.x < 200)                                        // блок уже рамки — сдвиг применим
+  #expect(abs(op.frame.origin.x - (200 - shaped.size.x) / 2) <= 0.5)
+}

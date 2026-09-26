@@ -80,13 +80,16 @@ public struct TextLinkRect: Equatable, Sendable {
 }
 
 /// Размещение глифа в атласе при данном scale (render thread): origin/size в px относительно снапнутого
-/// origin текста, uv в атласе, isColor — tint только альфой.
+/// origin текста, uv в атласе, isColor — tint только альфой. color — индекс палитры `ShapedText.colors`, скопирован
+/// с исходного `Glyph.color` в `place()` (решение 4 плана 15): `placed` пропускает нерастеризуемые глифы (пробелы),
+/// и его индексы не совпадают с индексами `glyphs` — без своей копии тинт спана было бы не найти.
 @frozen public struct PlacedGlyph: Sendable {
   public var origin: SIMD2<Float>
   public var size: SIMD2<Float>
   public var uv0: SIMD2<Float>
   public var uv1: SIMD2<Float>
   public var isColor: Bool
+  public var color: UInt16 = 0
 }
 
 /// Результат шейпинга — неизменяемый и разделяемый между UIActor (дерево, snapshot) и render thread.

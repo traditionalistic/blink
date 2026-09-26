@@ -83,29 +83,54 @@ public enum DisplayListBuilder {
                                     gradientAxis: Float(p.gradientAxis), transform: xf))
         }
       case .text:
-        guard let glyphs else { break }
-        glyphs.prepare(scale: scale)   // идемпотентно; здесь единственное место, где атлас переходит на новый scale
         let run = s.texts[Int(op.paint)]
         let t = run.shaped
-        if t.placedEpoch != glyphs.epoch { place(t, scale: scale, in: glyphs) }
+        if let glyphs {
+          glyphs.prepare(scale: scale)   // идемпотентно; здесь единственное место, где атлас переходит на новый scale
+          // Префетч (решение 4 плана 5): глифы растеризуются в атлас независимо от clip'а — строки за краем скролла
+          // готовы заранее. Culling ниже режет только рисование (квады и прямоугольники оформления), не прогрев.
+          if t.placedEpoch != glyphs.epoch { place(t, scale: scale, in: glyphs) }
+        }
         let xf = UInt32(op.transform)
-        guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }   // prefetch: глифы уже в атласе, квады не нужны
-        // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5 плана 4).
-        // ponytail: под трансформом глифы растеризованы в scale контекста — увеличенный текст мылится, а привязка
-        // origin к пикселю op-пространства на экране ничего не значит. Апгрейд-путь: растеризовать глифы в масштабе
-        // преобразования (scale · sqrt|det|) и привязывать к пикселю образ origin'а.
-        let o = SIMD2((frame.origin.x * scale).rounded(), (frame.origin.y * scale).rounded())
+        guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
         let tint = run.color.simd * a
-        let inv = 1 / scale
-        // Локальная копия (COW, без аллокации): иначе каждый глиф — разыменование ссылки на класс.
-        let placed = t.placed
-        var g = 0
-        while g < placed.count {
-          let p = placed[g]
-          g += 1
-          list.addQuad(QuadInstance(origin: (o + p.origin) * inv, size: p.size * inv, uv0: p.uv0, uv1: p.uv1,
-                                    tint: p.isColor ? a : tint, slot: glyphs.slot, transform: xf))
+        // Оформление (решение 4 плана 15): фоны спанов — до глифов, подчёркивание/зачёркивание — после, в том же
+        // op'е; оба прохода не зависят от атласа (headless-тесты без него видят только прямоугольники). Два
+        // индексных прохода по одному массиву decorations (не разбит на группы по kind заранее) — дешевле сортировки,
+        // decorations на обычный текст пусты. Culling — как у глифов, по рамке текста (guard выше).
+        var d = 0
+        while d < t.decorations.count {
+          let dec = t.decorations[d]
+          d += 1
+          guard dec.kind == .background else { continue }
+          list.addRect(RectInstance(origin: frame.origin + dec.rect.origin, size: dec.rect.size, radii: SIMD4(repeating: 2),
+                                    color0: color(dec.color, tint, t.colors, a), transform: xf))
+        }
+        if let glyphs {
+          // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5 плана 4).
+          // ponytail: под трансформом глифы растеризованы в scale контекста — увеличенный текст мылится, а привязка
+          // origin к пикселю op-пространства на экране ничего не значит. Апгрейд-путь: растеризовать глифы в
+          // масштабе преобразования (scale · sqrt|det|) и привязывать к пикселю образ origin'а.
+          let o = SIMD2((frame.origin.x * scale).rounded(), (frame.origin.y * scale).rounded())
+          let inv = 1 / scale
+          // Локальная копия (COW, без аллокации): иначе каждый глиф — разыменование ссылки на класс.
+          let placed = t.placed
+          var g = 0
+          while g < placed.count {
+            let p = placed[g]
+            g += 1
+            list.addQuad(QuadInstance(origin: (o + p.origin) * inv, size: p.size * inv, uv0: p.uv0, uv1: p.uv1,
+                                      tint: p.isColor ? a : color(p.color, tint, t.colors, a), slot: glyphs.slot, transform: xf))
+          }
+        }
+        d = 0
+        while d < t.decorations.count {
+          let dec = t.decorations[d]
+          d += 1
+          guard dec.kind != .background else { continue }
+          list.addRect(RectInstance(origin: frame.origin + dec.rect.origin, size: dec.rect.size, radii: .zero,
+                                    color0: color(dec.color, tint, t.colors, a), transform: xf))
         }
       case .image:
         guard let images else { break }
@@ -127,6 +152,13 @@ public enum DisplayListBuilder {
     }
   }
 
+  /// Цвет спана или оформления (решение 4 плана 15): 0 — цвет текста (`tint` = paint.fill · opacity, уже готов),
+  /// иначе — палитра `ShapedText.colors`, умноженная на ту же opacity `a`.
+  @inline(__always)
+  private static func color(_ k: UInt16, _ tint: SIMD4<Float>, _ palette: ContiguousArray<RGBA>, _ a: SIMD4<Float>) -> SIMD4<Float> {
+    k == 0 ? tint : palette[Int(k)].simd * a
+  }
+
   /// Размещение глифов текста при эпохе атласа: субпиксельная треть — от дробной части x, bbox — из атласа.
   /// Пишет render-thread-only кэш ShapedText.placed (решение 4).
   static func place(_ t: ShapedText, scale: Float, in atlas: GlyphAtlas) {
@@ -139,7 +171,8 @@ public enum DisplayListBuilder {
       let fx = px.x.rounded(.down)
       let sub = UInt8(min(2, Int((px.x - fx) * 3)))
       guard let e = atlas.resolve(font: g.font, glyph: g.id, sub: sub) else { continue }
-      t.placed.append(PlacedGlyph(origin: SIMD2(fx, px.y.rounded()) + e.offset, size: e.size, uv0: e.uv0, uv1: e.uv1, isColor: e.isColor))
+      t.placed.append(PlacedGlyph(origin: SIMD2(fx, px.y.rounded()) + e.offset, size: e.size, uv0: e.uv0, uv1: e.uv1,
+                                  isColor: e.isColor, color: g.color))
     }
     t.placedEpoch = atlas.epoch
   }
