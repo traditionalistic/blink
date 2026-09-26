@@ -150,9 +150,11 @@ public struct Animation: Equatable, Sendable {
     case .curve(_, _, _, _, let d), .easing(_, let d):
       return repeatsForever ? false : t - startDelay >= Double(repeats) * d
     case .spring:
-      let t = t - startDelay
-      if t < 0 { return false }
-      if t >= Animation.maxSpringDuration { return true }
+      // Локальное время — только для проверок времени; velocity (через value/local) вычитает задержку сама — ей
+      // абсолютное t (решение M1 финальной волны плана 14: было t − 2·delay).
+      let lt = t - startDelay
+      if lt < 0 { return false }
+      if lt >= Animation.maxSpringDuration { return true }
       let x = (value - to).replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
       let v = velocity(from: from, to: to, velocity: v0, at: t)
       let e = Float(Animation.settleEpsilon), ev = Float(Animation.velocityEpsilon)

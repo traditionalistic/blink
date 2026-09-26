@@ -230,3 +230,17 @@ private struct Long: View {
   for _ in 0..<3 { s.commit() }
   #expect(Double(150 * 20) - top() == 30)                             // верх строки 150 — у верхнего бара
 }
+
+/// Решение M3 финальной волны плана 14: visibleRows — строки видимой части под барами (30 сверху, 40 снизу, экран 300),
+/// строки под барами не в счёт. У верха видимая часть — [0, 230): строки 0…11; у строки 100 внизу — [1790, 2020): 89…100.
+@Test @UIActor func visibleRowsAreTheRowsBetweenTheBars() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 300))
+  s.setContent(Long(controller: c))
+  for _ in 0..<3 { s.commit() }
+  let sc = scrollNode(s)
+  #expect(s.tree.scrollGeometry(sc).contentOffset.y == -30 && s.tree.scrollGeometry(sc).visibleRows == 0..<12)
+  c.scrollTo(id: 100, anchor: .bottom)
+  for _ in 0..<3 { s.commit() }
+  #expect(s.tree.scrollGeometry(sc).visibleRows == 89..<101)
+}

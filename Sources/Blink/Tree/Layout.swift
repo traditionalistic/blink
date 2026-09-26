@@ -79,10 +79,12 @@ extension RenderTree {
     return c.constrain(s.size)
   }
 
-  /// Отрицательный отступ по оси (расширение safe area, решение 2 плана 14): ребёнок получает constraints шире и встаёт в
-  /// (−left, −top), а размер ноды по этой оси — не меньше того, что ребёнок занял бы в её constraints: гибкое содержимое
-  /// (child = c.max + e) даёт прежние c.max, фиксированное — свой размер. Иначе нода, чьё содержимое расширение не
-  /// поглощает, уменьшалась бы, съезжала с края, и settleSafeArea колебался бы без конца.
+  /// Отрицательный отступ по оси у ноды с записью safe area (расширение, решение 2 плана 14): ребёнок получает
+  /// constraints шире и встаёт в (−left, −top), а размер ноды по этой оси — не меньше того, что ребёнок занял бы в её
+  /// constraints: гибкое содержимое (child = c.max + e) даёт прежние c.max, фиксированное — свой размер. Иначе нода, чьё
+  /// содержимое расширение не поглощает, уменьшалась бы, съезжала с края, и settleSafeArea колебался бы без конца.
+  /// Обычный `.padding` с отрицательным отступом — `child + inset`, слот ужимается (наложение соседей, как у SwiftUI):
+  /// правило только для нод с записью (payload ≠ none), решение I1 финальной волны плана 14.
   private mutating func layoutPadding(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
     let p = layoutProps[n].padding
     let inset = SIMD2(p.horizontal, p.vertical)
@@ -93,8 +95,10 @@ extension RenderTree {
     let cs = layoutNode(child, cc)
     frames[Int(child)].origin = SIMD2(p.leading, p.top)
     var size = cs + inset
-    if inset.x < 0 { size.x = max(size.x, min(cs.x, c.max.x)) }
-    if inset.y < 0 { size.y = max(size.y, min(cs.y, c.max.y)) }
+    if nodes[n].payload != RenderTree.none {   // запись safe area (_SafeAreaModifier)
+      if inset.x < 0 { size.x = max(size.x, min(cs.x, c.max.x)) }
+      if inset.y < 0 { size.y = max(size.y, min(cs.y, c.max.y)) }
+    }
     return c.constrain(size)
   }
 

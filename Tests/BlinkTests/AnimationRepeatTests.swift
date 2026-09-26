@@ -33,6 +33,18 @@ private let from = SIMD4<Float>(0, 0, 0, 0), to = SIMD4<Float>(10, 0, 0, 0)
   #expect(abs(a.velocity(from: from, to: to, velocity: .zero, at: 1.0 + 0.0005).x - 10) < 1)
 }
 
+/// Решение M1 финальной волны плана 14: у пружины с задержкой скорость бралась в t − 2·delay — критическая оседала на
+/// delay позже. Теперь — в пределах кадра (1/120 с) от той же пружины без задержки, сдвинутой на delay.
+@Test func aDelayedSpringSettlesWhenTheSameSpringWithoutDelayWouldPlusTheDelay() {
+  func settle(_ a: Animation) -> Double {
+    var k = 0
+    while !a.isSettled(from: from, to: to, velocity: .zero, at: Double(k) / 120) { k += 1 }
+    return Double(k) / 120
+  }
+  let spring = Animation.spring(response: 0.5, dampingFraction: 1)
+  #expect(abs(settle(spring.delay(0.3)) - (settle(spring) + 0.3)) <= 1.0 / 120 + 1e-9)
+}
+
 @Test func repeatForeverNeverSettlesAndItsVelocityFlipsOnTheWayBack() {
   let a = Animation.linear(duration: 1).repeatForever()
   #expect(a.repeatsForever && !a.isSettled(from: from, to: to, velocity: .zero, at: 1000))

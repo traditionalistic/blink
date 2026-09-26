@@ -22,7 +22,8 @@ public struct ScrollGeometry: Equatable, Sendable {
   public var contentOffset: SIMD2<Double>
   public var contentSize: SIMD2<Double>
   public var containerSize: SIMD2<Double>
-  /// List — строки, пересекающие видимую часть; ScrollView — пусто.
+  /// List — строки, пересекающие видимую часть под барами `[верх + contentInsets.x, низ − contentInsets.y]` (строки под
+  /// полупрозрачным баром не считаются — «прочитано», решение M3 финальной волны плана 14); ScrollView — пусто.
   public var visibleRows: Range<Int>
   /// Отступы контента (бары, safe area; решение 4 плана 14): x — сверху, y — снизу, как contentInset UIScrollView.
   public var contentInsets: SIMD2<Double>
@@ -463,9 +464,10 @@ extension RenderTree {
     if c != RenderTree.none, nodes[Int(c)].kind == .list {
       let l = list(c)
       let y = sp.offset.y + l.lead
+      let top = y + insets.x, bottom = y + container.y - insets.y
       var rows = 0..<0
-      if l.heights.count > 0 {
-        rows = l.heights.index(at: max(0, y))..<(l.heights.index(at: max(0, y + container.y - 0.001)) + 1)
+      if l.heights.count > 0, bottom > top {
+        rows = l.heights.index(at: max(0, top))..<(l.heights.index(at: max(0, bottom - 0.001)) + 1)
       }
       return ScrollGeometry(contentOffset: SIMD2(sp.offset.x, y), contentSize: SIMD2(container.x, l.heights.total),
                             containerSize: container, visibleRows: rows, contentInsets: insets)

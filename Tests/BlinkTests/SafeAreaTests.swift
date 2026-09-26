@@ -133,6 +133,30 @@ private let blue = RGBA(r: 0, g: 0, b: 1, a: 1)
   _ = settlesQuietly(ZStack { Rectangle(fill: .clear); Rectangle(fill: .white).frame(height: 780).ignoresSafeArea() })
 }
 
+/// Решение I1 финальной волны плана 14: правило размера отрицательного отступа — только у записей safe area. Обычный
+/// `.padding(leading: -8)` ужимает слот (40 − 8 = 32) — квадраты наезжают друг на друга: слоты 0, 40, 72, квадраты
+/// встают на −8 внутри слота — 0, 32, 64.
+@Test @UIActor func plainNegativePaddingStillOverlapsSiblings() {
+  let square = Rectangle(fill: .white).frame(width: 40, height: 40)
+  let s = scene(HStack(spacing: 0) {
+    square
+    square.padding(Insets(leading: -8))
+    square.padding(Insets(leading: -8))
+    Spacer()
+  }, safe: .zero)
+  #expect(rects(s).map(\.origin.x) == [0, 32, 64])
+}
+
+/// Решение I2 финальной волны плана 14: расширяется ребёнок `.ignoresSafeArea()` — жест внутри ловит касания до края
+/// экрана (полоса статус-бара), жест снаружи — только в слоте (от y = 59).
+@Test @UIActor func aGestureInsideIgnoresSafeAreaCoversTheExtensionAndOutsideOnlyTheSlot() {
+  let inside = scene(Rectangle(fill: .white).onTapGesture {}.ignoresSafeArea())
+  #expect(inside.source.hitTest(SIMD2(100, 30), mask: .tap) != nil)
+  let outside = scene(Rectangle(fill: .white).ignoresSafeArea().onTapGesture {})
+  #expect(outside.source.hitTest(SIMD2(100, 30), mask: .tap) == nil)
+  #expect(outside.source.hitTest(SIMD2(100, 100), mask: .tap) != nil)
+}
+
 @Test @UIActor func materialBackdropExtendsTogetherWithItsTint() {
   let s = scene(VStack(spacing: 0) { Spacer(); Rectangle(fill: .clear).frame(height: 60).background(.bar) })
   let backdrops = s.source.snapshot.ops.filter { $0.kind == .backdrop }.map(\.frame)
