@@ -103,7 +103,7 @@ final class DemoViewController: UIViewController {
       if mode == .form { form.start() }
       if mode == .transitions { transitions.start() }
       if mode == .effects { effects.start() }
-      if mode == .chat { chat.start() }
+      if mode == .chat { chat.start() } else { chat.stop() }
     }
     let host = view as! BlinkHostView
     switch mode {

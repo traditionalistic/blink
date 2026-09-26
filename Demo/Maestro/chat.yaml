@@ -19,10 +19,10 @@ appId: dev.blink.BlinkDemo
     start: 50%, 35%
     end: 50%, 80%
 - extendedWaitUntil:
-    visible: "↓"
+    visible: "Вниз"
     timeout: 5000
 - takeScreenshot: chat-scrolled
-- tapOn: "↓"
+- tapOn: "Вниз"
 - extendedWaitUntil:
     visible: "Привет из Maestro"
     timeout: 5000

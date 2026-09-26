@@ -48,9 +48,16 @@ struct ChatFieldIsland: UIViewRepresentable {
   }
 }
 
+/// Входящие ленты: таймер ведёт ChatDemo (останавливается вместе со сценой), экран подписывается на onAppear.
+@UIActor final class ChatFeed {
+  var deliver: (@UIActor () -> Void)?
+  nonisolated init() {}
+}
+
 /// Лента чата (план 13): прижата к низу; первая строка появилась — подгрузка 40 старых сверху (видимое не прыгает);
 /// входящие каждые 4 с (у низа — видны сразу, выше — лента стоит); «↓» — когда не у низа; композер с материалом.
 struct ChatScreen: View {
+  let feed: ChatFeed
   @State private var messages = ChatScreen.history(from: 1000, count: 60)
   @State private var oldest = 1000
   @State private var loading = false
@@ -58,7 +65,6 @@ struct ChatScreen: View {
   @State private var atBottom = true
   @State private var scroller = ScrollController()
   @State private var next = 100_000
-  @State private var feeding = false
 
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
@@ -76,12 +82,13 @@ struct ChatScreen: View {
         ZStack { Text("↓").font(Font(size: 20, weight: 700)) }
           .frame(width: 44, height: 44)
           .background(RGBA(r: 0.3, g: 0.3, b: 0.35), cornerRadius: 22)
-          .onTapGesture { scroller.scrollTo(edge: .bottom) }
+          .onTapGesture { scroller.scrollTo(edge: .bottom, animated: true) }
+          .accessibilityLabel("Вниз")
           .padding(Insets(bottom: 100, trailing: 16))
       }
     }
     .foregroundColor(RGBA(r: 0.95, g: 0.95, b: 0.97))
-    .onAppear { startFeed() }
+    .onAppear { feed.deliver = { receive() } }
   }
 
   private var composer: some View {
@@ -118,16 +125,9 @@ struct ChatScreen: View {
     }
   }
 
-  private func startFeed() {
-    guard !feeding else { return }
-    feeding = true
-    Task { @UIActor in
-      while true {
-        try? await Task.sleep(for: .seconds(4))
-        messages.append(ChatMessage(id: next, text: ChatScreen.text(next), outgoing: false))
-        next += 1
-      }
-    }
+  private func receive() {
+    messages.append(ChatMessage(id: next, text: ChatScreen.text(next), outgoing: false))
+    next += 1
   }
 
   nonisolated static func history(from start: Int, count: Int) -> [ChatMessage] {
@@ -141,20 +141,32 @@ struct ChatScreen: View {
   }
 }
 
-/// Сцена статична: commit'ы — от ввода, прокрутки, подгрузки и входящих.
+/// Сцена статична: commit'ы — от ввода, прокрутки, подгрузки и входящих. Входящие идут, только пока сцена на экране.
 @UIActor final class ChatDemo {
   nonisolated let scene: Scene
+  private let feed = ChatFeed()
   private var started = false
+  private var task: Task<Void, Never>?
 
   nonisolated init(viewport: SIMD2<Float>) {
     scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.08, g: 0.08, b: 0.1))
   }
 
   func start() {
-    guard !started else { return }
-    started = true
-    scene.setContent(ChatScreen())
+    if !started {
+      started = true
+      scene.setContent(ChatScreen(feed: feed))
+    }
+    guard task == nil else { return }
+    let feed = feed
+    task = Task { @UIActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(4))
+        guard !Task.isCancelled else { return }
+        feed.deliver?()
+      }
+    }
   }
 
-  func stop() {}
+  func stop() { task?.cancel(); task = nil }
 }
