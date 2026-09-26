@@ -52,6 +52,8 @@ public struct FrameSnapshot: Sendable {
     public var offset: SIMD2<Double>
     /// Скролл в RTL (решение 2 плана 10): свежий горизонтальный UIScrollView встаёт в конец контента.
     public var rightToLeft = false
+    /// Отступ над нулём координат UIScrollView (решение 2 плана 13): у List — высота строк над origin (contentInset.top).
+    public var leading: Double = 0
 
     /// Сдвиг op-пространства при смещении o: экран = op − delta. Разность в Double — и o, и anchor бывают ~10^6.
     public func delta(_ o: SIMD2<Double>) -> SIMD2<Float> { SIMD2<Float>(o - anchor) }
@@ -60,7 +62,7 @@ public struct FrameSnapshot: Sendable {
     /// кадре прокрутки, и main не должен дёргаться от них.
     public func sameGeometry(_ o: ScrollInfo) -> Bool {
       id == o.id && axis == o.axis && parent == o.parent && origin == o.origin && frame.size == o.frame.size
-        && contentSize == o.contentSize && rightToLeft == o.rightToLeft
+        && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading
     }
 
     public static func sameGeometry(_ a: ContiguousArray<ScrollInfo>, _ b: ContiguousArray<ScrollInfo>) -> Bool {
@@ -461,7 +463,13 @@ public enum SnapshotBuilder {
     let first = tree.nodes[n].firstChild
     let list = first != RenderTree.none && tree.nodes[Int(first)].kind == .list ? first : RenderTree.none
     var anchor = SIMD2<Double>.zero
-    if list != RenderTree.none { anchor[m] = tree.lists[Int(tree.nodes[Int(list)].payload)].base }
+    var leading = 0.0
+    if list != RenderTree.none {
+      let l = tree.lists[Int(tree.nodes[Int(list)].payload)]
+      let lead = l.lead
+      anchor[m] = l.base - lead                                   // координаты UIScrollView: ноль — верх origin
+      leading = lead
+    }
     // Призрак (решение 2 плана 9) — не цель прокрутки: в `scrolls` его нет, зеркало UIScrollView снимается. Контент
     // рисуется в op-пространстве объемлющего контекста под смещением, которое видел UIActor.
     guard live else {
@@ -483,7 +491,7 @@ public enum SnapshotBuilder {
     let index = Int32(out.scrolls.count)
     out.scrolls.append(FrameSnapshot.ScrollInfo(id: sp.id, axis: sp.axis, parent: parent, frame: frame, origin: origin,
                                                 contentSize: sp.contentSize, anchor: anchor, offset: sp.offset,
-                                                rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft)))
+                                                rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft), leading: leading))
     if access == -1 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,
                                                                 origin: origin, size: frame.size, index: index,

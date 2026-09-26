@@ -199,7 +199,7 @@ extension RenderTree {
 
   /// Строки List (решение 5): ширина — вся предложенная, высота строки — своя (tight width, высота без предела).
   /// Измеренные высоты уходят в RowHeights; строки ставятся подряд от base (верх окна). Размер ноды — (ширина,
-  /// сумма высот всех строк: построенные — измеренные, остальные — по оценке или прошлому замеру).
+  /// сумма высот строк от origin вниз): строки выше origin — отступ над контентом (решение 2 плана 13).
   /// ponytail: после смены Dynamic Type строки, измеренные раньше, держат старые высоты, пока их не пересоберут —
   /// contentSize и индикатор врут, прокрутка назад перемеряет строки скачками (якоря нет). Апгрейд — переоценить
   /// непостроенные строки на envChanged или поправлять высоты с сохранением якоря.
@@ -222,6 +222,6 @@ extension RenderTree {
     }
     assert(row - first == Int(lists[p].built), "у .list \(n) \(row - first) детей, а окно — \(lists[p].built) строк")
     lists[p].base = lists[p].heights.prefix(first)
-    return c.constrain(SIMD2(w, Float(lists[p].heights.total)))
+    return c.constrain(SIMD2(w, Float(lists[p].heights.total - lists[p].lead)))
   }
 }

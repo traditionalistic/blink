@@ -42,6 +42,8 @@ public struct _ListRow<Content: View>: PrimitiveView {
 final class ListBox<Data: RandomAccessCollection, ID: Hashable, Content: View>: ElementBox {
   var view: List<Data, ID, Content>
   var list: Int32 = RenderTree.none
+  /// id всех строк на прошлой реконсиляции (решение 2 плана 13); пусто до первой.
+  var ids: ContiguousArray<ID> = []
   init(_ v: List<Data, ID, Content>) { view = v }
 
   /// Scene помечает элемент, когда нужное окно строк разошлось с построенным (скролл, замер высот).
@@ -68,7 +70,7 @@ extension Reconciler {
       box.list = tree.makeList(count: v.data.count, estimate: v.estimatedRowHeight)
       tree.appendChild(box.list, to: scroll)
     }
-    tree.setListCount(box.list, v.data.count)
+    syncRows(box)
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)
@@ -79,5 +81,51 @@ extension Reconciler {
     (parentNode, prevNode) = saved
     tree.setListWindow(box.list, first: rows.lowerBound, built: rows.count, owner: e)
     finish(e)
+  }
+
+  /// Высоты строк за их id (решение 2 плана 13). Те же число, первый и последний id — данные прежние (ponytail:
+  /// перестановка внутри при тех же краях и числе не замечается — высоты остаются по местам; апгрейд — версия данных от
+  /// вызывающего). Иначе: подгрузка сверху (прежние данные — хвост новых) — k оценок в начало, origin — вниз на k;
+  /// дописка снизу (прежние — голова новых) — оценки в хвост; прочее — высоты по словарю id, origin — за своей строкой
+  /// (удалена — ближайшая следующая уцелевшая).
+  mutating func syncRows<D: RandomAccessCollection, ID: Hashable, C: View>(_ box: ListBox<D, ID, C>) {
+    let data = box.view.data, key = box.view.id
+    let n = data.count, old = box.ids, m = old.count
+    if m == n {
+      if n == 0 { return }
+      if data[data.startIndex][keyPath: key] == old[0],
+         data[data.index(data.startIndex, offsetBy: n - 1)][keyPath: key] == old[n - 1] { return }
+    }
+    var ids = ContiguousArray<ID>()
+    ids.reserveCapacity(n)
+    for d in data { ids.append(d[keyPath: key]) }
+    box.ids = ids
+    if m == 0 { tree.setListCount(box.list, n); return }                       // первая сборка
+    if n > m, ids[n - m] == old[0], ids[n - 1] == old[m - 1] {                // подгрузка сверху
+      tree.insertListRowsFront(box.list, count: n - m); return
+    }
+    if n > m, ids[0] == old[0], ids[m - 1] == old[m - 1] {                    // дописка снизу
+      tree.setListCount(box.list, n); return
+    }
+    var oldIndex = [ID: Int](minimumCapacity: m), newIndex = [ID: Int](minimumCapacity: n)
+    var j = 0
+    while j < m { oldIndex[old[j]] = j; j += 1 }
+    j = 0
+    while j < n { newIndex[ids[j]] = j; j += 1 }
+    let prev = tree.list(box.list).heights
+    var h = ContiguousArray<Float>(repeating: prev.estimate, count: n)
+    j = 0
+    while j < n {
+      if let k = oldIndex[ids[j]] { h[j] = prev.heights[k] }
+      j += 1
+    }
+    tree.setListRows(box.list, heights: h) { row in
+      var k = Int(row)
+      while k < m {
+        if let to = newIndex[old[k]] { return Int32(to) }
+        k += 1
+      }
+      return Int32(n)
+    }
   }
 }

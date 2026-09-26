@@ -37,6 +37,11 @@ public struct ListPayload: Sendable {
   /// -1 — дерево собрано императивно, окно ведёт вызывающий.
   public internal(set) var owner: Int32 = -1
   public internal(set) var base: Double = 0             // content-y верха окна, пишет layout
+  /// Строка, чей верх — ноль координат UIScrollView (решение 2 плана 13): строки выше лежат в отступе над контентом
+  /// (lead, contentInset.top), и вставки и замеры выше неё не двигают смещение.
+  public internal(set) var origin: Int32 = 0
+  /// Высота строк над origin — отступ над нулём координат UIScrollView.
+  public var lead: Double { heights.prefix(Int(origin)) }
 }
 
 /// Высоты строк List с префиксными суммами (дерево Фенвика) в Double: 100k строк × 44 pt в Float теряют 0.5 pt.
@@ -59,6 +64,12 @@ public struct RowHeights: Sendable {
   public mutating func resize(_ n: Int) {
     if n < heights.count { heights.removeLast(heights.count - n) }
     else { heights.append(contentsOf: repeatElement(estimate, count: n - heights.count)) }
+    rebuild()
+  }
+
+  /// Дерево Фенвика заново по текущим `heights`. O(n).
+  private mutating func rebuild() {
+    let n = heights.count
     tree = ContiguousArray(repeating: 0, count: n + 1)
     var i = 1
     while i <= n {
@@ -67,6 +78,20 @@ public struct RowHeights: Sendable {
       if j <= n { tree[j] += tree[i] }
       i += 1
     }
+  }
+
+  /// k новых строк с оценкой в начало (подгрузка сверху, решение 2 плана 13): прежние строки сдвигаются на k вместе со
+  /// своими высотами. O(n).
+  public mutating func insertFront(_ k: Int) {
+    guard k > 0 else { return }
+    heights.insert(contentsOf: repeatElement(estimate, count: k), at: 0)
+    rebuild()
+  }
+
+  /// Высоты целиком (перестановка по id, решение 2 плана 13). O(n).
+  public mutating func replace(_ h: ContiguousArray<Float>) {
+    heights = h
+    rebuild()
   }
 
   public mutating func set(_ row: Int, _ h: Float) {
@@ -154,6 +179,7 @@ extension RenderTree {
     let p = Int(nodes[Int(i)].payload)
     guard lists[p].heights.count != count else { return }
     lists[p].heights.resize(count)
+    lists[p].origin = min(lists[p].origin, Int32(count))
     markNeedsLayout(i)
   }
 
@@ -164,6 +190,23 @@ extension RenderTree {
     guard lists[p].first != Int32(first) || lists[p].built != Int32(built) else { return }
     lists[p].first = Int32(first)
     lists[p].built = Int32(built)
+    markNeedsLayout(i)
+  }
+
+  /// Строки List по id (решение 2 плана 13): высоты целиком (строки, что были, — со своими замерами; новые — с оценкой);
+  /// индексы строк (origin) — через remap: старая строка → её новое место. Смещение скролла не меняется.
+  public mutating func setListRows(_ i: Int32, heights h: ContiguousArray<Float>, remap: (Int32) -> Int32) {
+    let p = Int(nodes[Int(i)].payload)
+    lists[p].heights.replace(h)
+    lists[p].origin = remap(lists[p].origin)
+    markNeedsLayout(i)
+  }
+
+  /// k строк сверху (подгрузка старых, решение 2 плана 13): оценки в начало, origin — на k вниз, за своей строкой.
+  public mutating func insertListRowsFront(_ i: Int32, count k: Int) {
+    let p = Int(nodes[Int(i)].payload)
+    lists[p].heights.insertFront(k)
+    lists[p].origin += Int32(k)
     markNeedsLayout(i)
   }
 
@@ -179,7 +222,7 @@ extension RenderTree {
     let sp = scrolls[Int(nodes[Int(s)].payload)]
     precondition(sp.axis == .vertical, "List только вертикальный")
     let extent = Double(frames[Int(s)].size.y)
-    let o = sp.offset.y
+    let o = sp.offset.y + l.lead
     let before = extent * (sp.direction < 0 ? ScrollTuning.ahead : sp.direction > 0 ? ScrollTuning.behind : 1)
     let after = extent * (sp.direction > 0 ? ScrollTuning.ahead : sp.direction < 0 ? ScrollTuning.behind : 1)
     let lo = l.heights.index(at: o - before)
