@@ -128,6 +128,12 @@ public struct FrameSnapshot: Sendable {
     public var saturation: Float
   }
 
+  /// Рамка наблюдаемой ноды (решение 7 плана 14): в координатах сцены под смещениями UIActor.
+  public struct GeometryItem: Equatable, Sendable {
+    public var node: Int32
+    public var frame: Rect
+  }
+
   /// Преобразование кадра (решение 2 плана 8): своё преобразование ноды в op-пространстве её скролла, запись предка и
   /// скролл, в чьём op-пространстве лежит нода. Экранное преобразование зависит от сдвигов скроллов и считается на
   /// render thread и в hit-test'е (`screenTransforms`); статическую композицию через границу скролла не собрать — сдвиг
@@ -171,6 +177,8 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var effects: ContiguousArray<EffectInfo> = []
   /// Преобразования кадра (решение 2 плана 8) — дерево: op.transform — индекс сюда; 0 — тождество (`.root`), есть всегда.
   public internal(set) var transforms: ContiguousArray<Transform> = [.root]
+  /// Рамки нод с `.onGeometryChange` (решение 7 плана 14): узел и его рамка в координатах сцены.
+  public internal(set) var geometry: ContiguousArray<GeometryItem> = []
 
   public init() {}
 
@@ -186,6 +194,7 @@ public struct FrameSnapshot: Sendable {
     effects.removeAll(keepingCapacity: true)
     transforms.removeAll(keepingCapacity: true)
     transforms.append(.root)
+    geometry.removeAll(keepingCapacity: true)
   }
 }
 
@@ -284,6 +293,13 @@ public enum SnapshotBuilder {
     // Clip несёт индекс внешней части цепочки, не сложенной в box (решение 3): рамка clip'а уже учитывает трансформы
     // того же скролла, остаток — на render thread/hit-test'е (screenTransforms), как у .hit (решение 5).
     let clipXform: Int32 = transformedHere ? entry.outer : xform
+    // Геометрия (решение 7 плана 14): рамка (под трансформом — образ в своём скролле) минус сдвиги объемлющих скроллов.
+    if live, tree.nodes[n].flags.contains(.watchesGeometry) {
+      var f = box
+      var k = scroll
+      while k >= 0 { f.origin -= out.scrolls[Int(k)].delta(out.scrolls[Int(k)].offset); k = out.scrolls[Int(k)].parent }
+      out.geometry.append(FrameSnapshot.GeometryItem(node: i, frame: f))
+    }
     if live, p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))

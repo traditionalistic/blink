@@ -34,6 +34,8 @@
   public static let ghost              = NodeFlags(rawValue: 16)
   /// Зеркальная раскладка детей (решение 2 плана 10): layout ставит их слева направо и отражает по ширине ноды.
   public static let rightToLeft        = NodeFlags(rawValue: 32)
+  /// SnapshotBuilder пишет рамку ноды в `geometry` (решение 7 плана 14).
+  public static let watchesGeometry    = NodeFlags(rawValue: 64)
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 
@@ -236,6 +238,14 @@ public struct RenderTree: Sendable {
     guard nodes[Int(i)].flags.contains(.rightToLeft) != on else { return }
     if on { nodes[Int(i)].flags.insert(.rightToLeft) } else { nodes[Int(i)].flags.remove(.rightToLeft) }
     markNeedsLayout(i)
+  }
+
+  /// `.onGeometryChange` на ноде (решение 7 плана 14): SnapshotBuilder пишет её рамку в `FrameSnapshot.geometry`.
+  /// Сменилось — пересборка snapshot'а, раскладку флаг не трогает.
+  public mutating func setWatchesGeometry(_ i: Int32, _ on: Bool) {
+    guard nodes[Int(i)].flags.contains(.watchesGeometry) != on else { return }
+    if on { nodes[Int(i)].flags.insert(.watchesGeometry) } else { nodes[Int(i)].flags.remove(.watchesGeometry) }
+    paintGeneration &+= 1
   }
 
   /// Добавляет в конец списка детей. Ребёнок грязный с рождения; предки получают hasDirtyDescendant.

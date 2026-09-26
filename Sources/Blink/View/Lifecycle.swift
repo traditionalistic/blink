@@ -10,9 +10,11 @@
   private var draining = false
   /// Наблюдатели, чьё значение сменилось на оценке этого commit'а (аудит производительности финальной волны плана 13):
   /// разбор зовёт их действие с old/new, запомненными самим наблюдателем, — без замыкания на каждую смену.
-  var pendingObservers: ContiguousArray<AnyScrollObserver> = []
+  var pendingObservers: ContiguousArray<PendingObserver> = []
   /// Наблюдатели геометрии скроллов по боксу-владельцу (решение 5 плана 13).
   var watchers: [ObjectIdentifier: ScrollWatcher] = [:]
+  /// Наблюдатели рамок по ноде (решение 7 плана 14).
+  var geometry: [Int32: GeometryBox] = [:]
   /// Действия pull-to-refresh по id скролла.
   var refreshers: [UInt32: @UIActor () async -> Void] = [:]
   /// Идущие refresh по id скролла (Task 5 финальной волны плана 13): второй триггер пропускается, удаление скролла

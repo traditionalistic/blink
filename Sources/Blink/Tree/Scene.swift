@@ -445,6 +445,7 @@ import Synchronization
     dropFreedScrolls()
     notifyMirror(published: true)
     evaluateScrollWatchers()
+    evaluateGeometryWatchers()
     // ponytail: окно, в котором render thread внутри nextFrame ещё держит буфер, куда UI сейчас начнёт писать, —
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)
@@ -533,6 +534,20 @@ import Synchronization
   private func evaluateScrollWatchers() {
     guard !hooks.watchers.isEmpty else { return }
     for w in hooks.watchers.values { w.evaluate(tree.scrollGeometry(w.watchedScroll), into: hooks) }
+  }
+
+  /// После publish (решение 7 плана 14): наблюдатели рамок по записям кадра; сменилось — действие в очередь. Без
+  /// наблюдателей — ничего; без аллокаций (словарь по ноде).
+  private func evaluateGeometryWatchers() {
+    guard !hooks.geometry.isEmpty else { return }
+    var i = 0
+    while i < back.geometry.count {
+      let g = back.geometry[i]
+      i += 1
+      if let b = hooks.geometry[g.node], let o = b.observer, o.evaluate(GeometryProxy(frame: g.frame)) {
+        hooks.pendingObservers.append(o)
+      }
+    }
   }
 
   /// Main (UIRefreshControl, решение 5 плана 13): пользователь потянул скролл с id.

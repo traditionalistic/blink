@@ -4,12 +4,19 @@
   func evaluate(_ g: ScrollGeometry, into hooks: SceneHooks)
 }
 
+/// Наблюдатель, ждущий разбора очереди SceneHooks (решение 7 плана 14): база и у скроллов, и у геометрии view —
+/// разбор зовёт fire() на всех, кто попал в pendingObservers, не различая их подкласс.
+@UIActor class PendingObserver {
+  /// Действие на запомненную смену.
+  func fire() {}
+}
+
 /// Наблюдатель со стёртым типом значения.
-@UIActor class AnyScrollObserver {
+@UIActor class AnyScrollObserver: PendingObserver {
   /// true — значение сменилось (первое — точка отсчёта, не смена): SceneHooks позовёт fire() при разборе очереди.
   func evaluate(_ g: ScrollGeometry) -> Bool { false }
   /// Действие на запомненную смену.
-  func fire() {}
+  override func fire() {}
 }
 
 /// `.onScrollGeometryChange` (решение 5 плана 13): of — выжимка из геометрии, action(old, new) — на её смену.
