@@ -84,10 +84,15 @@ import simd
   public static let none = ShapeClip(inverse: .identity, size: .zero, radii: .zero, parent: 0)
 }
 
-/// 16 байт. viewport в points, scale = pixels per point.
+/// 32 байта. viewport — размер цели в points, origin — её левый верхний угол на экране (решение 4 плана 12: слой рисует
+/// свой кусок экрана в свою текстуру в экранных координатах), scale = pixels per point.
 @frozen public struct Uniforms: Sendable {
-  public var viewport: SIMD2<Float>
-  public var scale: Float
-  public var _pad: Float = 0
-  public init(viewport: SIMD2<Float>, scale: Float) { self.viewport = viewport; self.scale = scale }
+  public var viewport: SIMD2<Float>       // 0
+  public var scale: Float                 // 8
+  public var _pad: Float = 0              // 12
+  public var origin: SIMD2<Float>         // 16
+  public var _pad2: SIMD2<Float> = .zero  // 24
+  public init(viewport: SIMD2<Float>, scale: Float, origin: SIMD2<Float> = .zero) {
+    self.viewport = viewport; self.scale = scale; self.origin = origin
+  }
 }

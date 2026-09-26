@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-struct Uniforms { float2 viewport; float scale; float pad; };
+struct Uniforms { float2 viewport; float scale; float pad; float2 origin; float2 pad2; };
 
 struct RectInstance {
   float2 origin; float2 size;
@@ -35,7 +35,7 @@ constant bool kOpaque [[function_constant(0)]];
 static inline float2 unit_corner(uint vid) { return float2(vid & 1u, vid >> 1u); }
 
 static inline float4 to_clip(float2 p, constant Uniforms& u, float depth) {
-  float2 ndc = p / u.viewport * 2.0 - 1.0;
+  float2 ndc = (p - u.origin) / u.viewport * 2.0 - 1.0;
   return float4(ndc.x, -ndc.y, depth, 1.0);
 }
 
@@ -119,7 +119,7 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
     }
   }
   float a = fill.a * alpha;
-  if (r.shape != 0u) a *= clip_coverage(shapes, r.shape, in.position.xy / u.scale, u.scale);
+  if (r.shape != 0u) a *= clip_coverage(shapes, r.shape, in.position.xy / u.scale + u.origin, u.scale);
   return float4(fill.rgb * a, a);                 // premultiplied
 }
 
@@ -150,6 +150,28 @@ fragment float4 quad_fragment(QuadVarying in [[stage_in]],
                               constant ShapeClip* shapes [[buffer(4)]]) {
   QuadInstance q = quads[in.iid];
   float4 t = table.tex[min(q.slot, kTextureSlots - 1u)].sample(quad_sampler, in.uv);   // premultiplied
-  float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale, u.scale) : 1.0;
+  float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale + u.origin, u.scale) : 1.0;
+  return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
+}
+
+// Как читать текстуру слоя или источник размытия (решение 4 плана 12): uv = origin + uv·size, зажатый в [lo, hi] —
+// занятую часть текстуры без полутекселя у края (пул выдаёт текстуры с запасом). step, sigma, radius, saturation —
+// только у размытия. Зеркало Swift Sampling, 64 байта.
+struct Sampling { float2 origin; float2 size; float2 lo; float2 hi; float2 step; float sigma; int radius; float saturation;
+                  float pad0; float pad1; float pad2; };
+
+static inline float2 sample_uv(constant Sampling& s, float2 uv) { return clamp(s.origin + uv * s.size, s.lo, s.hi); }
+
+// Композит слоя (решение 4 плана 12): квад-композит, uv слоя [0, 1] → занятая часть текстуры; tint.a — opacity группы.
+// Текстура привязана напрямую (texture(0)), не через таблицу — композит работает и без bindless.
+fragment float4 layer_fragment(QuadVarying in [[stage_in]],
+                               constant QuadInstance* quads [[buffer(0)]],
+                               constant Uniforms& u [[buffer(1)]],
+                               constant ShapeClip* shapes [[buffer(4)]],
+                               constant Sampling& s [[buffer(5)]],
+                               texture2d<float> tex [[texture(0)]]) {
+  QuadInstance q = quads[in.iid];
+  float4 t = tex.sample(quad_sampler, sample_uv(s, in.uv));   // premultiplied
+  float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale + u.origin, u.scale) : 1.0;
   return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
 }
