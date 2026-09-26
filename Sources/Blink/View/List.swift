@@ -7,6 +7,7 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   let id: KeyPath<Data.Element, ID>
   let estimatedRowHeight: Float
   let row: (Data.Element) -> Content
+  var bottomAnchored = false
 
   public init(_ data: Data, id: KeyPath<Data.Element, ID>, estimatedRowHeight: Float = 44,
               @ViewBuilder row: @escaping (Data.Element) -> Content) {
@@ -19,6 +20,16 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   public init(_ range: Range<Int>, estimatedRowHeight: Float = 44, @ViewBuilder row: @escaping (Int) -> Content)
     where Data == Range<Int>, ID == Int {
     self.init(range, id: \.self, estimatedRowHeight: estimatedRowHeight, row: row)
+  }
+
+  /// Как `.defaultScrollAnchor(.bottom)` у SwiftUI (решение 3 плана 13): список открывается внизу и остаётся прижатым к
+  /// низу, пока пользователь у низа, — новые строки снизу сразу видны, клавиатура и растущий композер не закрывают
+  /// последнюю; короткий контент — у низа экрана. Не у низа — видимые строки стоят на месте при любых вставках и
+  /// замерах. Прочие значения — верх (как по умолчанию). Звать прямо на List.
+  public func defaultScrollAnchor(_ anchor: UnitPoint) -> List {
+    var l = self
+    l.bottomAnchored = anchor.y >= 1
+    return l
   }
 
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
@@ -66,10 +77,13 @@ extension Reconciler {
     tree.setScroll(scroll, axis: .vertical)
     tree.setLayout(scroll, LayoutProps(flexGrow: 1))
     place(scroll)
+    var fresh = false
     if box.list == RenderTree.none {
-      box.list = tree.makeList(count: v.data.count, estimate: v.estimatedRowHeight)
+      box.list = tree.makeList(count: 0, estimate: v.estimatedRowHeight)   // строки даёт syncRows первой сборки
       tree.appendChild(box.list, to: scroll)
+      fresh = true
     }
+    tree.setListAnchoring(box.list, bottom: v.bottomAnchored, fresh: fresh)
     syncRows(box)
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)

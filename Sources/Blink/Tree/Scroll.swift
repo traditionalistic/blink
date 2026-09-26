@@ -24,6 +24,9 @@ public struct ScrollPayload: Sendable {
   public internal(set) var contentSize: SIMD2<Float> = .zero   // пишет layout
   public internal(set) var offset: SIMD2<Double> = .zero
   public internal(set) var direction: Int8 = 0          // знак последнего сдвига по main-оси: куда List делает prefetch
+  /// Накопленная поправка смещения от UIActor (решение 3 плана 13): доводки к якорю List и мгновенные прокрутки. Main
+  /// применяет её разницей к contentOffset; пока не применил — render thread и UIActor прибавляют недостающее.
+  public internal(set) var shift: SIMD2<Double> = .zero
 }
 
 /// Side-массив .list-нод (решение 5). Дети ноды — строки first..<first+built по порядку; их frames отсчитаны от
@@ -40,6 +43,16 @@ public struct ListPayload: Sendable {
   /// Строка, чей верх — ноль координат UIScrollView (решение 2 плана 13): строки выше лежат в отступе над контентом
   /// (lead, contentInset.top), и вставки и замеры выше неё не двигают смещение.
   public internal(set) var origin: Int32 = 0
+  /// Якорь видимой части (решение 3 плана 13): строка под верхом видимой части и сдвиг в ней (координаты от строки 0).
+  public internal(set) var anchorRow: Int32 = 0
+  public internal(set) var anchorDelta: Double = 0
+  /// Доля экрана, где стоит та же доля строки якоря (решение 4 плана 13): 0 — верх строки у верха видимой части
+  /// (якорь пользователя), 1 — низ строки у низа, 0.5 — середина у середины. Замеры строки якоря её не сдвигают.
+  public internal(set) var anchorUnit: Float = 0
+  /// Прижатие: +1 — к низу, −1 — к верху, 0 — держится за якорь.
+  public internal(set) var edge: Int8 = 0
+  /// `.defaultScrollAnchor(.bottom)`: открывается внизу, у низа остаётся у низа.
+  public internal(set) var bottomAnchored = false
   /// Высота строк над origin — отступ над нулём координат UIScrollView.
   public var lead: Double { heights.prefix(Int(origin)) }
 }
@@ -180,6 +193,7 @@ extension RenderTree {
     guard lists[p].heights.count != count else { return }
     lists[p].heights.resize(count)
     lists[p].origin = min(lists[p].origin, Int32(count))
+    lists[p].anchorRow = min(lists[p].anchorRow, Int32(count))
     markNeedsLayout(i)
   }
 
@@ -199,6 +213,7 @@ extension RenderTree {
     let p = Int(nodes[Int(i)].payload)
     lists[p].heights.replace(h)
     lists[p].origin = remap(lists[p].origin)
+    lists[p].anchorRow = remap(lists[p].anchorRow)
     markNeedsLayout(i)
   }
 
@@ -207,7 +222,60 @@ extension RenderTree {
     let p = Int(nodes[Int(i)].payload)
     lists[p].heights.insertFront(k)
     lists[p].origin += Int32(k)
+    lists[p].anchorRow += Int32(k)
     markNeedsLayout(i)
+  }
+
+  /// Прижатие к низу (решение 3 плана 13). fresh — List только что создан: открывается у своего края.
+  public mutating func setListAnchoring(_ i: Int32, bottom: Bool, fresh: Bool) {
+    let p = Int(nodes[Int(i)].payload)
+    if lists[p].bottomAnchored != bottom { lists[p].bottomAnchored = bottom; markNeedsLayout(i) }
+    if fresh { lists[p].edge = bottom ? 1 : -1 }
+  }
+
+  /// Якорь по нынешнему смещению (решение 3 плана 13): пользователь сдвинул скролл. У края (низ — у прижатой к низу,
+  /// верх — у остальных) — край, иначе строка под верхом видимой части и сдвиг в ней.
+  public mutating func updateListAnchor(_ i: Int32) {
+    let p = Int(nodes[Int(i)].payload)
+    let l = lists[p]
+    let s = nodes[Int(i)].parent
+    let extent = Double(frames[Int(s)].size.y)
+    let y = scrolls[Int(nodes[Int(s)].payload)].offset.y + l.lead
+    if l.bottomAnchored && y + extent >= l.heights.total - 1 { lists[p].edge = 1 }
+    else if !l.bottomAnchored && y <= 0.5 { lists[p].edge = -1 }
+    else { lists[p].edge = 0 }
+    let row = l.heights.index(at: y)
+    lists[p].anchorRow = Int32(row)
+    lists[p].anchorUnit = 0
+    lists[p].anchorDelta = y - l.heights.prefix(row)
+  }
+
+  /// Довести смещение до якоря после layout (решение 3 плана 13): у края — к краю, иначе строка якоря — туда же, где
+  /// была. Разница — в смещение скролла и в его поправку `shift`. Прижатая к низу с контентом меньше экрана стоит внизу
+  /// (смещение отрицательное, отступ снапшот даёт). true — сдвинул.
+  public mutating func settleList(_ i: Int32) -> Bool {
+    let p = Int(nodes[Int(i)].payload)
+    let l = lists[p]
+    let s = nodes[Int(i)].parent
+    let sp = Int(nodes[Int(s)].payload)
+    let extent = Double(frames[Int(s)].size.y)
+    let total = l.heights.total
+    let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
+    let want: Double
+    switch l.edge {
+    case 1: want = hi
+    case -1: want = lo
+    default:
+      let row = min(Int(l.anchorRow), l.heights.count)
+      let h = row < l.heights.count ? Double(l.heights.heights[row]) : 0
+      want = min(max(l.heights.prefix(row) + (h - extent) * Double(l.anchorUnit) + l.anchorDelta, lo), hi)
+    }
+    let d = want - (scrolls[sp].offset.y + l.lead)
+    guard abs(d) >= 0.01 else { return false }
+    scrolls[sp].offset.y += d
+    scrolls[sp].shift.y += d
+    paintGeneration &+= 1
+    return true
   }
 
   /// Строки, которые должны быть построены (решение 5): под смещением скролла-родителя [offset − before,

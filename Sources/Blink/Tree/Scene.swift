@@ -280,7 +280,8 @@ import Synchronization
     return k.from + (k.to - k.from) * Float(Animation.bezier(0.38, 0.7, 0.125, 1, at: max(0, x)))
   }
 
-  /// ScrollOffsets → payload'ы дерева (culling, окно List). Версия не менялась — ничего; без аллокаций.
+  /// ScrollOffsets → payload'ы дерева (culling, окно List) с поправками, которых main ещё не применил (решение 3
+  /// плана 13); сдвиг пользователя пересчитывает якорь List. Версия не менялась — ничего; без аллокаций.
   private func syncScrolls() {
     let v = scrollOffsets.version
     guard v != syncedScrollVersion else { return }
@@ -289,7 +290,11 @@ import Synchronization
     while i < tree.scrolls.count {
       let s = tree.scrolls[i]
       i += 1
-      if s.node != RenderTree.none, let o = scrollOffsets.offset(s.id) { tree.setScrollOffset(s.node, o) }
+      guard s.node != RenderTree.none, let o = scrollOffsets.offset(s.id, shift: s.shift), o != s.offset else { continue }
+      tree.setScrollOffset(s.node, o)
+      // Пользователь сдвинул скролл — якорь List считается заново от нового смещения (решение 3 плана 13).
+      let c = tree.nodes[Int(s.node)].firstChild
+      if c != RenderTree.none, tree.nodes[Int(c)].kind == .list { tree.updateListAnchor(c) }
     }
   }
 
@@ -368,6 +373,7 @@ import Synchronization
         layoutTime += timed(.layout) { tree.layout(root: root, constraints: .tight(SIMD2(viewport.x, max(0, viewport.y - keyboardInset)))) }
         laidOut = true
       }
+      settleLists()   // якорь List после layout (решение 3 плана 13): доводка меняет окно — пройдёт в следующем проходе
       pass += 1
       guard markListsNeedingRows() else { break }
       // Не сошлось за 3 прохода (высоты строк сильно расходятся с оценкой) — дособерём следующим commit'ом.
@@ -467,5 +473,16 @@ import Synchronization
       }
     }
     return marked
+  }
+
+  /// После layout (решение 3 плана 13): каждая List — к своему якорю или краю. Без аллокаций.
+  private func settleLists() {
+    var i = 0
+    while i < tree.lists.count {
+      let l = tree.lists[i]
+      i += 1
+      guard l.node != RenderTree.none, tree.nodes[Int(l.node)].parent != RenderTree.none else { continue }
+      _ = tree.settleList(l.node)
+    }
   }
 }
