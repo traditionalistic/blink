@@ -145,6 +145,7 @@ public final class Renderer: @unchecked Sendable {
         case .quad:
           enc.setRenderPipelineState(quadBlend)
           enc.setVertexBuffer(quadBuf, offset: 0, index: 0); enc.setFragmentBuffer(quadBuf, offset: 0, index: 0)
+        case .layer: continue
         }
       }
       setClip(b.clip)

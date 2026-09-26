@@ -27,6 +27,16 @@
   @inlinable public func intersects(_ o: Rect) -> Bool { !intersection(o).isEmpty }
   @inlinable public func offset(by d: SIMD2<Float>) -> Rect { Rect(origin: origin + d, size: size) }
 
+  /// Наименьший прямоугольник, содержащий оба; пустой — нейтральный (решение 1 плана 12: рамка содержимого слоя).
+  @inlinable public func union(_ o: Rect) -> Rect {
+    if isEmpty { return o }
+    if o.isEmpty { return self }
+    let lo = pointwiseMin(origin, o.origin)
+    return Rect(origin: lo, size: pointwiseMax(origin + size, o.origin + o.size) - lo)
+  }
+  /// Сжатый на d с каждой стороны; d < 0 — раздутый.
+  @inlinable public func insetBy(_ d: Float) -> Rect { Rect(origin: origin + d, size: size - 2 * d) }
+
   /// Полуоткрытый: левая и верхняя граница внутри, правая и нижняя — нет (соседние rect не делят точку).
   @inlinable public func contains(_ p: SIMD2<Float>) -> Bool {
     p.x >= origin.x && p.y >= origin.y && p.x < maxX && p.y < maxY

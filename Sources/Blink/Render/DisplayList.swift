@@ -2,12 +2,42 @@ import simd
 
 /// Плоский список команд одного кадра в painter's order. Value-тип, чистые мутации.
 public struct DisplayList: Sendable {
-  @frozen public enum Kind: UInt8, Sendable { case rect, quad }
+  /// .layer — композит слоя (решение 1 плана 12): квад в `quads`, его slot — индекс слоя в `layers`.
+  @frozen public enum Kind: UInt8, Sendable { case rect, quad, layer }
   @frozen public struct Item: Equatable, Sendable {
     public var kind: Kind
     public var index: Int32   // в rects или quads
     public var clip: Int32    // в clips
+    /// Слой, в текстуру которого рисуется элемент (решение 1 плана 12); 0 — сам кадр.
+    public var layer: Int32 = 0
   }
+
+  /// Слой кадра (решение 1 плана 12): offscreen-текстура на кусок экрана `rect`. Группа (`backdrop == false`) —
+  /// содержимое между pushGroup и popGroup: композитится в родительский слой одним квадом с opacity группы (честная
+  /// opacity перекрывающихся детей), при blur > 0 — размытой. Подложка — то, что родительский слой нарисовал до её
+  /// композита под `rect`, размытое с насыщенностью saturation. Слой 0 — сам кадр.
+  @frozen public struct Layer: Equatable, Sendable {
+    /// Экран, points, по целым пикселям — текстура ложится 1:1; пустая — слой невидим, его элементы не рисуются.
+    public var rect: Rect
+    /// σ Гаусса в экранных points; 0 — без размытия.
+    public var blur: Float
+    /// Насыщенность размытого (подложка); 1 — как есть.
+    public var saturation: Float
+    /// Слой, куда композитится; −1 у слоя 0.
+    public var parent: Int32
+    public var backdrop: Bool
+    /// Индекс элемента-композита в `items`; −1 у слоя 0.
+    public var item: Int32
+    public init(rect: Rect, blur: Float, saturation: Float, parent: Int32, backdrop: Bool, item: Int32) {
+      self.rect = rect; self.blur = blur; self.saturation = saturation; self.parent = parent
+      self.backdrop = backdrop; self.item = item
+    }
+    public static let frame = Layer(rect: .infinite, blur: 0, saturation: 1, parent: -1, backdrop: false, item: -1)
+  }
+
+  /// ponytail: сторона слоя — до 8192 px (лимит текстуры Metal на старых GPU); больше — обрезается справа и снизу.
+  /// Апгрейд-путь — тайлы или уменьшенная копия.
+  public static let maxLayerPixels = 8192
 
   public private(set) var rects: ContiguousArray<RectInstance> = []
   public private(set) var quads: ContiguousArray<QuadInstance> = []
@@ -22,8 +52,17 @@ public struct DisplayList: Sendable {
   public var currentShape: UInt32 { shapeStack[shapeStack.count - 1] }
   /// «Крест» формы (решение 3 плана 11, деривация внутри pushClip — M4 финальной волны): горизонтальная и
   /// вертикальная полосы рамки формы без угловых областей, на экране; параллельно `shapes`. Пустые — форма под
-  /// поворотом/масштабом или вложенная: не проверять.
+  /// поворотом/масштабом, вложенная или форма подложки: не проверять.
   private var bands: ContiguousArray<(h: Rect, v: Rect)> = [(.zero, .zero)]
+
+  /// Слои кадра (решение 1 плана 12): 0 — сам кадр.
+  public private(set) var layers: ContiguousArray<Layer> = [.frame]
+  private var layerStack: ContiguousArray<Int32> = [0]
+  public var currentLayer: Int32 { layerStack[layerStack.count - 1] }
+  /// Рамка содержимого слоя на экране, параллельно `layers`: объединение образов элементов под clip'ом. Ведётся у групп.
+  private var layerBounds: ContiguousArray<Rect> = [.zero]
+  /// Clip родительского слоя на момент pushGroup (параллельно `layers`): за ним композит не виден.
+  private var layerOuter: ContiguousArray<Rect> = [.infinite]
 
   /// Сдвиг op-пространства текущего скролла (решение 3): экран = op − translation. Стек — вложенные скроллы.
   public private(set) var translation: SIMD2<Float> = .zero
@@ -47,6 +86,10 @@ public struct DisplayList: Sendable {
     shapes.removeAll(keepingCapacity: true); shapes.append(.none)
     shapeStack.removeAll(keepingCapacity: true); shapeStack.append(0)
     bands.removeAll(keepingCapacity: true); bands.append((.zero, .zero))
+    layers.removeAll(keepingCapacity: true); layers.append(.frame)
+    layerStack.removeAll(keepingCapacity: true); layerStack.append(0)
+    layerBounds.removeAll(keepingCapacity: true); layerBounds.append(.zero)
+    layerOuter.removeAll(keepingCapacity: true); layerOuter.append(.infinite)
     translations.removeAll(keepingCapacity: true); translation = .zero
     transforms.removeAll(keepingCapacity: true); transforms.append(.identity)
   }
@@ -54,15 +97,18 @@ public struct DisplayList: Sendable {
   public mutating func addRect(_ r: RectInstance) {
     var r = r
     r.shape = r.transform == 0 && r.blur == 0 ? shape(for: Rect(origin: r.origin, size: r.size)) : currentShape
-    items.append(Item(kind: .rect, index: Int32(rects.count), clip: clipStack[clipStack.count - 1]))
+    items.append(Item(kind: .rect, index: Int32(rects.count), clip: clipStack[clipStack.count - 1], layer: currentLayer))
     rects.append(r)
+    // AA-ramp (0.5 px) и тень (3·blur) выходят за рамку — запас max(3·blur, 1) pt.
+    if currentLayer != 0 { grow(Rect(origin: r.origin, size: r.size).insetBy(-max(3 * r.blur, 1)), transform: r.transform) }
   }
 
   public mutating func addQuad(_ q: QuadInstance) {
     var q = q
     q.shape = q.transform == 0 ? shape(for: Rect(origin: q.origin, size: q.size)) : currentShape
-    items.append(Item(kind: .quad, index: Int32(quads.count), clip: clipStack[clipStack.count - 1]))
+    items.append(Item(kind: .quad, index: Int32(quads.count), clip: clipStack[clipStack.count - 1], layer: currentLayer))
     quads.append(q)
+    if currentLayer != 0 { grow(Rect(origin: q.origin, size: q.size), transform: q.transform) }
   }
 
   /// clip c (scissor) и, если есть, форма (решение 1 плана 11): её родитель — текущая форма. «Крест» — derived
@@ -113,6 +159,93 @@ public struct DisplayList: Sendable {
     precondition(clipStack.count > 1, "popClip without pushClip")
     clipStack.removeLast()
     shapeStack.removeLast()
+  }
+
+  /// Группа (решение 1 плана 12): всё до popGroup рисуется в свою текстуру; в текущий слой встаёт элемент-композит
+  /// (квад с opacity, форма — текущая). Внутри группы форма начинается заново (край режет композит), scissor — тот же
+  /// (за ним группа всё равно не видна), а у размытой — раздутый на 3σ: содержимое за краем попадает в размытие у края.
+  /// blur — σ в экранных points.
+  public mutating func pushGroup(opacity: Float, blur: Float) {
+    let outer = currentClip
+    let index = Int32(layers.count)
+    var q = QuadInstance(origin: .zero, size: .zero, tint: SIMD4(1, 1, 1, opacity), slot: UInt32(index))
+    q.shape = currentShape
+    layers.append(Layer(rect: .zero, blur: blur, saturation: 1, parent: currentLayer, backdrop: false,
+                        item: Int32(items.count)))
+    items.append(Item(kind: .layer, index: Int32(quads.count), clip: clipStack[clipStack.count - 1], layer: currentLayer))
+    quads.append(q)
+    layerBounds.append(.zero)
+    layerOuter.append(outer)
+    layerStack.append(index)
+    if blur > 0 {
+      clips.append(outer.insetBy(-3 * blur))
+      clipStack.append(Int32(clips.count - 1))
+    } else {
+      clipStack.append(clipStack[clipStack.count - 1])
+    }
+    shapeStack.append(0)
+  }
+
+  /// Конец группы: рамка слоя — содержимое с запасом 3σ под размытие внутри clip'а на pushGroup (с тем же запасом:
+  /// содержимое за краем нужно размытию у края), по целым пикселям scale, не больше maxLayerPixels по стороне. Квад-композит
+  /// встаёт на неё и растит рамку родителя. Пустое содержимое — пустая рамка: BatchBuilder такой слой не рисует.
+  public mutating func popGroup(scale: Float) {
+    precondition(layerStack.count > 1, "popGroup without pushGroup")
+    let index = Int(layerStack.removeLast())
+    clipStack.removeLast()
+    shapeStack.removeLast()
+    var r = layerBounds[index]
+    if !r.isEmpty {
+      let pad = 3 * layers[index].blur
+      r = Self.pixelAligned(r.insetBy(-pad).intersection(layerOuter[index].insetBy(-pad)), scale: scale)
+      r.size = pointwiseMin(r.size, SIMD2(repeating: Float(Self.maxLayerPixels) / scale))
+    }
+    layers[index].rect = r
+    let q = Int(items[Int(layers[index].item)].index)
+    quads[q].origin = r.origin
+    quads[q].size = r.size
+    if currentLayer != 0, !r.isEmpty { grow(r, transform: 0) }
+  }
+
+  /// Подложка (решение 1 плана 12): то, что текущий слой нарисовал до этого места под `box` (экранный прямоугольник
+  /// образа ноды), размытое на σ = blur экранных points с насыщенностью saturation. Композит — квад по box с opacity;
+  /// shape (форма ноды на экране, если есть) режет его край, её родитель — текущая форма. Захват — рамка box с запасом
+  /// 3σ по целым пикселям scale (за краем цели Renderer повторяет крайний пиксель). box вне текущего clip — ничего.
+  public mutating func addBackdrop(_ box: Rect, shape: ShapeClip?, blur: Float, saturation: Float, opacity: Float,
+                                   scale: Float) {
+    guard box.intersects(currentClip) else { return }
+    let region = Self.pixelAligned(box.insetBy(-3 * blur), scale: scale)
+    let index = Int32(layers.count)
+    layers.append(Layer(rect: region, blur: blur, saturation: saturation, parent: currentLayer, backdrop: true,
+                        item: Int32(items.count)))
+    layerBounds.append(.zero)
+    layerOuter.append(currentClip)
+    var q = QuadInstance(origin: box.origin, size: box.size, uv0: (box.origin - region.origin) / region.size,
+                         uv1: (box.origin + box.size - region.origin) / region.size, tint: SIMD4(1, 1, 1, opacity),
+                         slot: UInt32(index))
+    if var s = shape {
+      s.parent = currentShape
+      shapes.append(s)
+      bands.append((.zero, .zero))   // параллельно shapes; «креста» у формы подложки нет
+      q.shape = UInt32(shapes.count - 1)
+    } else {
+      q.shape = currentShape
+    }
+    items.append(Item(kind: .layer, index: Int32(quads.count), clip: clipStack[clipStack.count - 1], layer: currentLayer))
+    quads.append(q)
+    if currentLayer != 0 { grow(box, transform: 0) }
+  }
+
+  /// Рамка содержимого текущего слоя (решение 1 плана 12) растёт на экранный образ r под текущим clip'ом.
+  private mutating func grow(_ r: Rect, transform t: UInt32) {
+    let l = Int(currentLayer)
+    layerBounds[l] = layerBounds[l].union((t == 0 ? r : transforms[Int(t)].bounds(r)).intersection(currentClip))
+  }
+
+  /// r, расширенный до целых пикселей scale: текстура слоя ложится на экран 1:1.
+  static func pixelAligned(_ r: Rect, scale: Float) -> Rect {
+    let lo = (r.origin * scale).rounded(.down), hi = ((r.origin + r.size) * scale).rounded(.up)
+    return Rect(origin: lo / scale, size: (hi - lo) / scale)
   }
 
   public mutating func pushTranslation(_ d: SIMD2<Float>) {
