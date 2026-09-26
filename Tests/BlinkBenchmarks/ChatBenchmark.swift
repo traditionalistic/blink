@@ -59,8 +59,10 @@ final class ChatBenchmark: XCTestCase {
     XCTAssertEqual(quiet, 0, "тихий commit с safe area аллоцирует")
     #if os(macOS) && !DEBUG
     // Perf HIGH финальной волны плана 14: List с соседом в блоке builder'а шёл обобщённым путём (TupleView на parameter
-    // pack не специализируется) — 0.096 / 0.073 ms; с _Tuple2View/_Tuple3View — 0.038 / 0.015 ms на Mac. Запас ≥ 2×.
-    XCTAssertLessThan(append, 0.00008, "chat 1k: append > 0.08 ms — List с соседом снова на обобщённом пути?")
+    // pack не специализируется) — 0.096 / 0.073 ms; с _Tuple2View/_Tuple3View — 0.038 / 0.015 ms на Mac. Исключение из
+    // правила «asserts времени — только на устройстве» (решение re-review финальной волны плана 14): только Mac, Release,
+    // BENCH, и только prepend — у него запас ~1.8× под полной нагрузкой и столько же до регрессии; append (запас ~2×
+    // впритык, 1.2× до регрессии) — только печать выше.
     XCTAssertLessThan(prepend, 0.00004, "chat 1k: prepend > 0.04 ms — List с соседом снова на обобщённом пути?")
     #endif
     #if os(iOS) && !targetEnvironment(simulator)
