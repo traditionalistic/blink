@@ -65,7 +65,9 @@ import Testing
   let hits = ops.indices.filter { ops[$0].kind == .hit }
   #expect(hits.count == 2)
   let outer = s.source.snapshot.hits[Int(ops[hits[0]].paint)]
-  #expect(outer.end > Int32(hits[1]) && outer.end <= Int32(ops.count))
+  let inner = s.source.snapshot.hits[Int(ops[hits[1]].paint)]
+  #expect(outer.end == Int32(ops.count))                         // после всех op'ов поддерева
+  #expect(inner.end == Int32(hits[1] + 2))                       // свой hit-op и rect прямоугольника
 }
 
 /// Зеркало островов на main не дёргается от order (он сдвигается при прокрутке соседнего List), но видит interactive.
@@ -77,4 +79,97 @@ import Testing
   #expect(FrameSnapshot.IslandItem.sameMirror([a], [b]))
   b.interactive = false
   #expect(!FrameSnapshot.IslandItem.sameMirror([a], [b]))
+}
+
+/// Доводка M3: из двух подходящих предков — внутренний; вне внутреннего — внешний.
+@Test @UIActor func theInnermostOfTwoMatchingAncestorsWins() {
+  let log = Log()
+  let s = scene(Rectangle(fill: .white).onTapGesture {}.padding(5).onDrag { _ in log.names.append("inner") }
+    .padding(5).onDrag { _ in log.names.append("outer") })
+  fire(s, .dragChanged, at: SIMD2(50, 50))
+  fire(s, .dragChanged, at: SIMD2(2, 2))
+  #expect(log.names == ["inner", "outer"])
+}
+
+/// Доводка M3: верхний hit-op — строка внутри скролла, предок с драгом — снаружи скролла.
+@Test @UIActor func anAncestorOutsideTheScrollTakesTheGesture() {
+  let log = Log()
+  let s = scene(ScrollView {
+    VStack {
+      Rectangle(fill: .white).frame(height: 30).onTapGesture { log.names.append("row") }
+      Rectangle(fill: .white).frame(height: 500)
+    }
+  }.onDrag { _ in log.names.append("sheet") })
+  fire(s, .dragChanged, at: SIMD2(50, 10))
+  fire(s, .tap, at: SIMD2(50, 10))
+  #expect(log.names == ["sheet", "row"])
+}
+
+/// Доводка M3: плашка с тапом во внешнем скролле, нарисованная после вложенного, закрывает вложенный, но не внешний.
+@Test @UIActor func isCoveredWithNestedScrolls() {
+  let s = scene(ScrollView {
+    VStack {
+      ZStack {
+        ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 500, height: 40) }.frame(height: 40)
+        Rectangle(fill: .black).frame(width: 20, height: 20).onTapGesture {}
+      }
+      Rectangle(fill: .white).frame(height: 500)
+    }
+  })
+  let sc = s.source.snapshot.scrolls
+  #expect(sc.count == 2)
+  let outer = sc[0].id, inner = sc[1].id
+  #expect(s.source.isCovered(scroll: inner, island: nil, at: SIMD2(50, 20)))
+  #expect(!s.source.isCovered(scroll: outer, island: nil, at: SIMD2(50, 20)))
+  #expect(!s.source.isCovered(scroll: inner, island: nil, at: SIMD2(5, 20)))
+  #expect(!s.source.isCovered(scroll: 999, island: nil, at: SIMD2(50, 20)))
+}
+
+/// Остров без UIKit: на Mac его view — простой объект.
+private struct Probe: _Island {
+  @MainActor func _makeView() -> AnyObject { ProbeView() }
+  @MainActor func _updateView(_ view: AnyObject) {}
+}
+@MainActor private final class ProbeView {}
+
+/// Доводка M3: остров в скролле под плашкой вне скролла — закрыт под ней (и скролл тоже), мимо — нет.
+@Test @UIActor func isCoveredForAnIslandInsideAScroll() {
+  let s = scene(ZStack {
+    ScrollView { VStack { Probe().frame(height: 100); Rectangle(fill: .white).frame(height: 500) } }
+    Rectangle(fill: .black).frame(width: 20, height: 20).onTapGesture {}
+  })
+  let isl = s.source.snapshot.islands
+  #expect(isl.count == 1)
+  #expect(s.source.isCovered(scroll: nil, island: isl[0].id, at: SIMD2(50, 50)))
+  #expect(!s.source.isCovered(scroll: nil, island: isl[0].id, at: SIMD2(5, 5)))
+  #expect(s.source.isCovered(scroll: s.source.snapshot.scrolls[0].id, island: nil, at: SIMD2(50, 50)))
+}
+
+private struct Toggle: View {
+  var on: Bool
+  var body: some View { Rectangle(fill: .white).onTapGesture {}.allowsHitTesting(on) }
+}
+
+/// Доводка M3: allowsHitTesting false → true → false — hit-op пропадает и возвращается.
+@Test @UIActor func allowsHitTestingTogglesBack() {
+  let s = scene(Toggle(on: false))
+  #expect(s.source.snapshot.hits.isEmpty)
+  s.setContent(Toggle(on: true)); s.commit()
+  #expect(s.source.snapshot.hits.count == 1)
+  s.setContent(Toggle(on: false)); s.commit()
+  #expect(s.source.snapshot.hits.isEmpty)
+}
+
+/// Доводка M1: цель тапа под `.allowsHitTesting(false)` — не кнопка VoiceOver (активация — тап в центре — ушла бы цели
+/// под ней); цель под ней — кнопка.
+@Test @UIActor func aTapTargetWithoutHitTestingIsNotAnAccessibilityButton() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.enableAccessibility()
+  s.setContent(ZStack {
+    Rectangle(fill: .white).onTapGesture {}
+    Rectangle(fill: .black).frame(width: 40, height: 40).onTapGesture {}.allowsHitTesting(false)
+  })
+  s.commit()
+  let buttons = s.source.snapshot.accessibility.filter { $0.props.traits.contains(.button) }
+  #expect(buttons.map(\.size) == [SIMD2(100, 100)])
 }

@@ -341,7 +341,8 @@ public enum SnapshotBuilder {
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
     var muted = muted
     let access = access == noAccess || !live ? noAccess
-      : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, muted: &muted, into: &out)
+      : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, interactive: interactive,
+                      muted: &muted, into: &out)
     // Фон до края экрана (решение 3 плана 14): вне скролла и без трансформа, на краях, которых нода касается.
     var paintFrame = frame
     if p.safeAreaEdges.rawValue != 0, scroll < 0, xform == 0 {
@@ -477,7 +478,8 @@ public enum SnapshotBuilder {
   /// не пишутся (кроме подписи им нечего дать), у вложенных модификаторов подпись снята, traits/value/hint остаются.
   /// Culling — как у hit-op: запись только при пересечении frame с clip, иначе дети остаются при прежнем владельце.
   private static func accessibility(_ tree: RenderTree, _ i: Int32, frame: Rect, clip: Rect, scroll: Int32,
-                                    access: Int32, muted: inout Bool, into out: inout FrameSnapshot) -> Int32 {
+                                    access: Int32, interactive: Bool, muted: inout Bool,
+                                    into out: inout FrameSnapshot) -> Int32 {
     let n = Int(i)
     let node = tree.nodes[n]
     var props = AccessibilityProps()
@@ -495,7 +497,9 @@ public enum SnapshotBuilder {
       return access
     default:
       let p = tree.paint[n]
-      guard p.hitID != 0, p.hitMask.contains(.tap) else { return access }
+      // Под `.allowsHitTesting(false)` (решение 8 плана 14) цель тапа — не кнопка: активация VoiceOver — тап в центре,
+      // он ушёл бы цели под ней.
+      guard p.hitID != 0, p.hitMask.contains(.tap), interactive else { return access }
       props.traits = .button
     }
     guard frame.intersects(clip) else { return access }

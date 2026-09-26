@@ -324,6 +324,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// скролл уже прокручивали), вложить во view родительского скролла, выставить frame, contentSize и bounce по оси,
   /// удалить исчезнувшие. Смещения исчезнувших не трогаем: скролл мог выпасть из snapshot'а по culling'у; смещения
   /// удалённых из дерева убирает Scene. Родитель в snapshot'е всегда раньше ребёнка (pre-order).
+  /// Порядок у родителя — порядок отрисовки (доводка M2 задачи 5 плана 14): k-й скролл этого прохода у родителя встаёт на
+  /// индекс k его subviews (переезд — только если он ещё не там): поздний соседний скролл, нарисованный поверх раннего,
+  /// выше и в UIKit — касание доходит до него. Все зеркала — в начале subviews, под островами, оверлеями host'а и
+  /// индикаторами родителя (на этом держится `base` в syncIslands).
   ///
   /// Решение C1 финальной волны плана 13: UIScrollView в покое зажимает contentOffset, когда контент ужимается, рамка
   /// растёт или отступ сверху уменьшается, и сообщает о зажиме делегату. Поправка UIActor посчитана уже под новую
@@ -336,6 +340,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     guard let scene else { return }
     let infos = infos ?? scene.source.scrolls
     var alive = Set<UInt32>()
+    var rank = [Int](repeating: 0, count: infos.count + 1)   // сколько скроллов уже встало у родителя (индекс parent + 1)
     for info in infos {
       let v: BlinkScrollView
       let fresh = scrollViews[info.id] == nil
@@ -354,7 +359,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       let before = v.contentOffset
       v.mirroring = true
       let parent: UIView = info.parent >= 0 ? (scrollViews[infos[Int(info.parent)].id] ?? self) : self
-      if v.superview !== parent { parent.insertSubview(v, at: 0) }   // ниже оверлеев host'а и индикаторов родителя
+      let k = rank[Int(info.parent) + 1]
+      rank[Int(info.parent) + 1] = k + 1
+      if v.superview !== parent || parent.subviews.firstIndex(of: v) != k { parent.insertSubview(v, at: k) }
       let f = CGRect(x: info.origin.x, y: info.origin.y, width: CGFloat(info.frame.size.x), height: CGFloat(info.frame.size.y))
       if v.frame != f { v.frame = f }
       let cs = CGSize(width: CGFloat(info.contentSize.x), height: CGFloat(info.contentSize.y))
@@ -545,6 +552,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if slot.view.frame != f { slot.view.frame = f }
       slot.view.alpha = CGFloat(item.opacity)
       slot.view.isHidden = false
+      // ponytail: restore — значение до выключения; правки `_updateView` под выключением теряются (модель выключила view,
+      // пока остров был под `.allowsHitTesting(false)`, — при включении вернётся прежнее, до следующей версии острова).
+      // Апгрейд — при включении звать `_updateView` заново.
       if !item.interactive {
         if slot.restore == nil { slot.restore = slot.view.isUserInteractionEnabled }
         slot.view.isUserInteractionEnabled = false

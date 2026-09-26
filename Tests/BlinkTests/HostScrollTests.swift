@@ -496,4 +496,23 @@ private struct UnderStatusBar: View {
   #expect(!sv.isUserInteractionEnabled)
   #expect(view.hitTest(CGPoint(x: 50, y: 10), with: nil) === view)
 }
+
+/// Доводка M2 задачи 5 плана 14: соседние скроллы внахлёст — зеркало позднего (он нарисован поверх) выше раннего в
+/// subviews, касание в перекрытии — позднему.
+@MainActor
+@Test func laterSiblingScrollMirrorIsAboveTheEarlierOne() async throws {
+  let (view, scene, loop) = try await host {
+    $0.setContent(ZStack {
+      ScrollView { Rectangle(fill: .white).frame(height: 500) }
+      ScrollView(.horizontal) { Rectangle(fill: .black).frame(width: 500, height: 40).onTapGesture {} }.frame(height: 40)
+    })
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sc = scene.source.snapshot.scrolls
+  #expect(sc.count == 2)
+  let early = try #require(view.scrollViews[sc[0].id]), late = try #require(view.scrollViews[sc[1].id])
+  let ie = try #require(view.subviews.firstIndex(of: early)), il = try #require(view.subviews.firstIndex(of: late))
+  #expect(ie < il)
+  #expect(view.hitTest(CGPoint(x: 50, y: 50), with: nil) === late)
+}
 #endif
