@@ -6,10 +6,18 @@
 public struct ScrollView<Content: View>: PrimitiveView {
   public var axis: Axis
   public let content: Content
+  var controller: ScrollController? = nil
 
   public init(_ axis: Axis = .vertical, @ViewBuilder content: () -> Content) {
     self.axis = axis
     self.content = content()
+  }
+
+  /// Программная прокрутка этого ScrollView (решение 4 плана 13). Звать прямо на ScrollView.
+  public func scrollController(_ c: ScrollController) -> ScrollView {
+    var s = self
+    s.controller = c
+    return s
   }
 
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
@@ -18,6 +26,7 @@ public struct ScrollView<Content: View>: PrimitiveView {
     r.tree.setScroll(n, axis: view.axis)
     r.tree.setLayout(n, LayoutProps(flexGrow: 1))
     r.place(n)
+    view.controller?.bind(scene: r.owner as? Scene, scrollID: r.tree.scroll(n).id, row: nil)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
     r.children(of: e) { $0.child(view.content) }

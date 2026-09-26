@@ -27,6 +27,10 @@ public struct ScrollPayload: Sendable {
   /// Накопленная поправка смещения от UIActor (решение 3 плана 13): доводки к якорю List и мгновенные прокрутки. Main
   /// применяет её разницей к contentOffset; пока не применил — render thread и UIActor прибавляют недостающее.
   public internal(set) var shift: SIMD2<Double> = .zero
+  /// Анимированная прокрутка (решение 4 плана 13): номер запроса и цель в координатах UIScrollView; main едет к цели,
+  /// когда номер сменился.
+  public internal(set) var request: UInt32 = 0
+  public internal(set) var target: SIMD2<Double> = .zero
 }
 
 /// Side-массив .list-нод (решение 5). Дети ноды — строки first..<first+built по порядку; их frames отсчитаны от
@@ -54,6 +58,9 @@ public struct ListPayload: Sendable {
   public internal(set) var edge: Int8 = 0
   /// `.defaultScrollAnchor(.bottom)`: открывается внизу, у низа остаётся у низа.
   public internal(set) var bottomAnchored = false
+  /// Строка, к которой едет анимированная прокрутка (решение 4 плана 13): по окончании — доводка к ней по замерам. −1 — нет.
+  public internal(set) var pendingRow: Int32 = -1
+  public internal(set) var pendingAnchor: Float = 0
   /// Якорь снят с позиции вне допустимого (резинка за край, pull-to-refresh): доводка его не зажимает. Иначе цель зажата
   /// в допустимое — удалённые или ужавшиеся строки ниже якоря не оставляют пустоту за концом контента.
   public internal(set) var anchorFree = false
@@ -218,6 +225,7 @@ extension RenderTree {
     lists[p].heights.replace(h)
     lists[p].origin = remap(lists[p].origin)
     lists[p].anchorRow = remap(lists[p].anchorRow)
+    if lists[p].pendingRow >= 0 { lists[p].pendingRow = remap(lists[p].pendingRow) }
     markNeedsLayout(i)
   }
 
@@ -227,6 +235,7 @@ extension RenderTree {
     lists[p].heights.insertFront(k)
     lists[p].origin += Int32(k)
     lists[p].anchorRow += Int32(k)
+    if lists[p].pendingRow >= 0 { lists[p].pendingRow += Int32(k) }
     markNeedsLayout(i)
   }
 
@@ -293,6 +302,68 @@ extension RenderTree {
     scrolls[sp].shift.y += d
     paintGeneration &+= 1
     return true
+  }
+
+  /// y верха видимой части (координаты от строки 0), при котором строка row стоит в доле anchorY экрана (0 — верх строки у
+  /// верха, 1 — низ строки у низа, 0.5 — посередине), зажатый в допустимое (решение 4 плана 13).
+  public func listTarget(_ i: Int32, row: Int, anchorY: Float) -> Double {
+    let l = lists[Int(nodes[Int(i)].payload)]
+    let extent = Double(frames[Int(nodes[Int(i)].parent)].size.y)
+    let total = l.heights.total
+    let y = l.heights.prefix(row) - (extent - Double(l.heights.heights[row])) * Double(anchorY)
+    let lo = l.bottomAnchored ? min(0, total - extent) : 0
+    return min(max(y, lo), max(lo, total - extent))
+  }
+
+  /// Якорь на строку (решение 4 плана 13): доля anchorY строки — в той же доле экрана (при любых замерах этой строки и
+  /// строк выше); цель у края — край. Смещение доведёт settleList.
+  public mutating func setListAnchor(_ i: Int32, row: Int, anchorY: Float) {
+    let p = Int(nodes[Int(i)].payload)
+    let l = lists[p]
+    let extent = Double(frames[Int(nodes[Int(i)].parent)].size.y)
+    let total = l.heights.total
+    let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
+    let y = listTarget(i, row: row, anchorY: anchorY)
+    lists[p].anchorRow = Int32(row)
+    lists[p].anchorUnit = anchorY
+    lists[p].anchorFree = false                                   // программный якорь: цель зажата в допустимое
+    if l.bottomAnchored && y >= hi - 1 { lists[p].edge = 1; lists[p].anchorDelta = y - hi }
+    else if !l.bottomAnchored && y <= lo + 0.5 { lists[p].edge = -1; lists[p].anchorDelta = y - lo }
+    else { lists[p].edge = 0; lists[p].anchorDelta = 0 }
+  }
+
+  public mutating func setListPending(_ i: Int32, row: Int32, anchorY: Float) {
+    let p = Int(nodes[Int(i)].payload)
+    lists[p].pendingRow = row
+    lists[p].pendingAnchor = anchorY
+  }
+
+  /// Анимированная прокрутка к target (координаты UIScrollView, решение 4 плана 13): новый номер запроса.
+  public mutating func requestScroll(_ s: Int32, to target: SIMD2<Double>) {
+    let p = Int(nodes[Int(s)].payload)
+    scrolls[p].request &+= 1
+    scrolls[p].target = target
+    paintGeneration &+= 1
+  }
+
+  /// Мгновенная прокрутка к target через поправку (решение 4 плана 13): смещение и shift — на разницу.
+  public mutating func shiftScroll(_ s: Int32, to target: SIMD2<Double>) {
+    let p = Int(nodes[Int(s)].payload)
+    let d = target - scrolls[p].offset
+    guard d != .zero else { return }
+    scrolls[p].offset = target
+    scrolls[p].shift += d
+    paintGeneration &+= 1
+  }
+
+  /// Scroll-нода по id payload'а (id не переиспользуются); nil — скролла нет.
+  public func scrollNode(id: UInt32) -> Int32? {
+    var i = 0
+    while i < scrolls.count {
+      if scrolls[i].node != RenderTree.none, scrolls[i].id == id { return scrolls[i].node }
+      i += 1
+    }
+    return nil
   }
 
   /// Строки, которые должны быть построены (решение 5): под смещением скролла-родителя [offset − before,

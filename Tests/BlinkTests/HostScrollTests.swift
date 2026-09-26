@@ -113,4 +113,40 @@ private struct Presser: View {
   defer { loop2.stop() }
   #expect(view.scene == nil && view.scrollViews.isEmpty)
 }
+
+private struct Anchored: View {
+  var ids: [Int]
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }.defaultScrollAnchor(.bottom)
+  }
+}
+
+@MainActor
+@Test func mirrorOpensAnchoredListAtTheBottomAndKeepsItOnPrepend() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Anchored(ids: Array(0..<100))) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { sv.contentOffset.y == 1900 })             // 100 × 20 − 100: открыт внизу
+  await Task { @UIActor in scene.setContent(Anchored(ids: Array(-50..<100))) }.value
+  #expect(await eventuallyOnMain { sv.contentInset.top == 1000 })            // 50 строк — в отступ над origin
+  #expect(sv.contentOffset.y == 1900)                                        // видимое не сдвинулось
+}
+
+@MainActor
+@Test func mirrorAppliesCorrectionsAndAnimatedRequests() async throws {
+  let c = ScrollController()
+  let (view, scene, loop) = try await host { $0.setContent(Page2(c: c)) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  await Task { @UIActor in c.scrollTo(edge: .bottom, animated: false) }.value
+  #expect(await eventuallyOnMain { sv.contentOffset.y == 2900 && sv.appliedShift.y == 2900 })
+  #expect(await eventually { scene.tree.scroll(scene.tree.children(of: scene.root)[0]).offset.y == 2900 })
+  await Task { @UIActor in c.scrollTo(edge: .top, animated: true) }.value
+  #expect(await eventuallyOnMain { sv.request == 1 })
+}
+
+private struct Page2: View {
+  let c: ScrollController
+  var body: some View { ScrollView { ForEach(0..<60) { _ in Rectangle(fill: .white).frame(height: 50) } }.scrollController(c) }
+}
 #endif

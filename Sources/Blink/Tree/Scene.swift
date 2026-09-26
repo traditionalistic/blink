@@ -167,6 +167,9 @@ import Synchronization
     schedule()
   }
 
+  /// Запланировать commit (прокрутка контроллером, конец refresh — решения 4, 5 плана 13).
+  func setNeedsCommit() { schedule() }
+
   private func schedule() {
     guard commitTask == nil else { return }
     commitTask = Task { @UIActor [self] in

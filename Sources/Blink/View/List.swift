@@ -8,6 +8,7 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   let estimatedRowHeight: Float
   let row: (Data.Element) -> Content
   var bottomAnchored = false
+  var controller: ScrollController? = nil
 
   public init(_ data: Data, id: KeyPath<Data.Element, ID>, estimatedRowHeight: Float = 44,
               @ViewBuilder row: @escaping (Data.Element) -> Content) {
@@ -29,6 +30,13 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   public func defaultScrollAnchor(_ anchor: UnitPoint) -> List {
     var l = self
     l.bottomAnchored = anchor.y >= 1
+    return l
+  }
+
+  /// Программная прокрутка этого списка (решение 4 плана 13). Звать прямо на List.
+  public func scrollController(_ c: ScrollController) -> List {
+    var l = self
+    l.controller = c
     return l
   }
 
@@ -85,6 +93,12 @@ extension Reconciler {
     }
     tree.setListAnchoring(box.list, bottom: v.bottomAnchored, fresh: fresh)
     syncRows(box)
+    if let c = v.controller {
+      c.bind(scene: owner as? Scene, scrollID: tree.scroll(scroll).id) { [weak box] id in
+        guard let box, let id = id.base as? ID else { return nil }
+        return box.ids.firstIndex(of: id)
+      }
+    }
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)

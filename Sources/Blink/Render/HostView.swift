@@ -318,6 +318,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if v.frame != f { v.frame = f }
       let cs = CGSize(width: CGFloat(info.contentSize.x), height: CGFloat(info.contentSize.y))
       if v.contentSize != cs { v.contentSize = cs }
+      // Отступ над нулём координат (решение 2 плана 13): строки List над origin и место под коротким контентом.
+      let inset = UIEdgeInsets(top: CGFloat(info.leading), left: 0, bottom: 0, right: 0)
+      if v.contentInset != inset { v.contentInset = inset }
       v.axis = info.axis
       v.alwaysBounceVertical = info.axis == .vertical
       v.alwaysBounceHorizontal = info.axis == .horizontal
@@ -325,18 +328,38 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       // Только вертикальный: горизонтальная карусель под полем ввода клавиатуру не трогает.
       v.keyboardDismissMode = info.axis == .vertical ? .interactive : .none
       if fresh {
-        if let o = scene.scrollOffsets.offset(info.id) {
+        v.appliedShift = info.shift
+        v.request = info.request
+        if let o = scene.scrollOffsets.offset(info.id, shift: info.shift) {
           v.contentOffset = CGPoint(x: o.x, y: o.y)
         } else if info.rightToLeft && info.axis == .horizontal {
           // RTL (решение 2 плана 10): контент отражён — начало у правого края, туда и встаёт свежий скролл.
           v.contentOffset = CGPoint(x: max(0, cs.width - f.width), y: 0)
+        } else if info.offset != .zero {
+          // Смещение, под которое UIActor собрал кадр: прижатая к низу List открывается внизу (решение 3 плана 13).
+          v.contentOffset = CGPoint(x: info.offset.x, y: info.offset.y)
         }
-      } else if info.rightToLeft != v.rightToLeft && info.axis == .horizontal {
-        // Направление живого скролла сменилось: контент отразился — смещение тоже, видна та же его часть.
-        // ponytail: отражаются только живые UIScrollView зеркала — скролл, выпавший по culling'у в момент смены,
-        // вернётся с неотражённым смещением, а живой 1–2 кадра рисуется со старым. Апгрейд — отражать смещение в
-        // ScrollOffsets на стороне UIActor, где у скролла меняется флаг RTL.
-        v.contentOffset.x = max(0, cs.width - f.width - v.contentOffset.x)
+      } else {
+        if info.rightToLeft != v.rightToLeft && info.axis == .horizontal {
+          // Направление живого скролла сменилось: контент отразился — смещение тоже, видна та же его часть.
+          // ponytail: отражаются только живые UIScrollView зеркала — скролл, выпавший по culling'у в момент смены,
+          // вернётся с неотражённым смещением, а живой 1–2 кадра рисуется со старым. Апгрейд — отражать смещение в
+          // ScrollOffsets на стороне UIActor, где у скролла меняется флаг RTL.
+          v.contentOffset.x = max(0, cs.width - f.width - v.contentOffset.x)
+        }
+        // Поправка UIActor (решение 3 плана 13): разница накопленных поправок — в contentOffset. appliedShift — первым:
+        // scrollViewDidScroll внутри записи contentOffset отдаёт его вместе со смещением.
+        let d = info.shift - v.appliedShift
+        if d != .zero {
+          v.appliedShift = info.shift
+          v.contentOffset = CGPoint(x: v.contentOffset.x + CGFloat(d.x), y: v.contentOffset.y + CGFloat(d.y))
+        }
+      }
+      // Анимированная прокрутка (решение 4 плана 13): новый запрос — едем к цели.
+      if info.request != v.request {
+        v.request = info.request
+        v.requestAnimating = true
+        v.setContentOffset(CGPoint(x: info.target.x, y: info.target.y), animated: true)
       }
       v.rightToLeft = info.rightToLeft
       alive.insert(info.id)
@@ -350,8 +373,18 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   public func scrollViewDidScroll(_ v: UIScrollView) {
     guard let v = v as? BlinkScrollView, let scene else { return }
-    scene.scrollOffsets.set(v.id, SIMD2(Double(v.contentOffset.x), Double(v.contentOffset.y)))
+    scene.scrollOffsets.set(v.id, SIMD2(Double(v.contentOffset.x), Double(v.contentOffset.y)), shift: v.appliedShift)
     scene.scrollDidChange()
+  }
+
+  public func scrollViewWillBeginDragging(_ v: UIScrollView) {
+    (v as? BlinkScrollView)?.requestAnimating = false   // палец перехватил прокрутку — доводки не будет
+  }
+
+  public func scrollViewDidEndScrollingAnimation(_ v: UIScrollView) {
+    guard let v = v as? BlinkScrollView, v.requestAnimating, let scene else { return }
+    v.requestAnimating = false
+    scene.scrollAnimationEnded(v.id)
   }
 
   /// Контейнер записи зеркала (решения 3, 7 плана 7): host для −1, иначе UIScrollView скролла `s.scrolls[index]`;
@@ -496,6 +529,12 @@ public final class BlinkScrollView: UIScrollView {
   /// Ось и направление скролла из последнего snapshot'а (syncScrollViews).
   var axis = Axis.vertical
   var rightToLeft = false
+  /// Накопленная поправка UIActor, уже применённая к contentOffset (решение 3 плана 13).
+  var appliedShift = SIMD2<Double>.zero
+  /// Номер последнего исполненного запроса анимированной прокрутки и флаг «едем по нему» (решение 4 плана 13):
+  /// конец чужой анимации (раскрытие поля над клавиатурой) доводку не запускает, перетаскивание её отменяет.
+  var request: UInt32 = 0
+  var requestAnimating = false
 
   init(id: UInt32) {
     self.id = id
