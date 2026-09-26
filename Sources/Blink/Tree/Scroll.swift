@@ -44,6 +44,7 @@ public struct ListPayload: Sendable {
   /// (lead, contentInset.top), и вставки и замеры выше неё не двигают смещение.
   public internal(set) var origin: Int32 = 0
   /// Якорь видимой части (решение 3 плана 13): строка под верхом видимой части и сдвиг в ней (координаты от строки 0).
+  /// У края (`edge ≠ 0`) `anchorDelta` — сдвиг от цели края: резинка за край.
   public internal(set) var anchorRow: Int32 = 0
   public internal(set) var anchorDelta: Double = 0
   /// Доля экрана, где стоит та же доля строки якоря (решение 4 плана 13): 0 — верх строки у верха видимой части
@@ -53,6 +54,9 @@ public struct ListPayload: Sendable {
   public internal(set) var edge: Int8 = 0
   /// `.defaultScrollAnchor(.bottom)`: открывается внизу, у низа остаётся у низа.
   public internal(set) var bottomAnchored = false
+  /// Якорь снят с позиции пользователя (updateListAnchor): доводка его не зажимает — резинка за край и pull-to-refresh
+  /// не отбиваются. false — программный якорь (прокрутка к строке): цель зажата в допустимое.
+  public internal(set) var anchorUser = true
   /// Высота строк над origin — отступ над нулём координат UIScrollView.
   public var lead: Double { heights.prefix(Int(origin)) }
 }
@@ -230,29 +234,41 @@ extension RenderTree {
   public mutating func setListAnchoring(_ i: Int32, bottom: Bool, fresh: Bool) {
     let p = Int(nodes[Int(i)].payload)
     if lists[p].bottomAnchored != bottom { lists[p].bottomAnchored = bottom; markNeedsLayout(i) }
-    if fresh { lists[p].edge = bottom ? 1 : -1 }
+    if fresh { lists[p].edge = bottom ? 1 : -1; lists[p].anchorDelta = 0 }   // ровно у своего края
   }
 
   /// Якорь по нынешнему смещению (решение 3 плана 13): пользователь сдвинул скролл. У края (низ — у прижатой к низу,
-  /// верх — у остальных) — край, иначе строка под верхом видимой части и сдвиг в ней.
+  /// верх — у остальных) — край и сдвиг от него, иначе строка под верхом видимой части и сдвиг в ней. Позиция
+  /// пользователя, в том числе резинка за краем и pull-to-refresh, запоминается как есть: доводка её не отбивает.
   public mutating func updateListAnchor(_ i: Int32) {
     let p = Int(nodes[Int(i)].payload)
     let l = lists[p]
     let s = nodes[Int(i)].parent
     let extent = Double(frames[Int(s)].size.y)
+    let total = l.heights.total
+    let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
     let y = scrolls[Int(nodes[Int(s)].payload)].offset.y + l.lead
-    if l.bottomAnchored && y + extent >= l.heights.total - 1 { lists[p].edge = 1 }
-    else if !l.bottomAnchored && y <= 0.5 { lists[p].edge = -1 }
-    else { lists[p].edge = 0 }
-    let row = l.heights.index(at: y)
-    lists[p].anchorRow = Int32(row)
-    lists[p].anchorUnit = 0
-    lists[p].anchorDelta = y - l.heights.prefix(row)
+    if l.bottomAnchored && y + extent >= total - 1 {
+      lists[p].edge = 1
+      lists[p].anchorDelta = y - hi
+    } else if !l.bottomAnchored && y <= lo + 0.5 {
+      lists[p].edge = -1
+      lists[p].anchorDelta = y - lo
+    } else {
+      let row = l.heights.index(at: y)
+      lists[p].edge = 0
+      lists[p].anchorRow = Int32(row)
+      lists[p].anchorUnit = 0
+      lists[p].anchorDelta = y - l.heights.prefix(row)
+    }
+    lists[p].anchorUser = true
   }
 
-  /// Довести смещение до якоря после layout (решение 3 плана 13): у края — к краю, иначе строка якоря — туда же, где
-  /// была. Разница — в смещение скролла и в его поправку `shift`. Прижатая к низу с контентом меньше экрана стоит внизу
-  /// (смещение отрицательное, отступ снапшот даёт). true — сдвинул.
+  /// Довести смещение до якоря после layout (решение 3 плана 13): у края — к краю (плюс резинка пользователя), иначе
+  /// строка якоря — туда же, где была. Разница — в смещение скролла и в его поправку `shift`. Позицию пользователя
+  /// (резинку за краем, pull-to-refresh) не отбивает: смещение двигают только изменения контента; в допустимое зажат
+  /// лишь программный якорь. Прижатая к низу с контентом меньше экрана стоит внизу (смещение отрицательное, отступ
+  /// снапшот даёт). true — сдвинул.
   public mutating func settleList(_ i: Int32) -> Bool {
     let p = Int(nodes[Int(i)].payload)
     let l = lists[p]
@@ -263,12 +279,13 @@ extension RenderTree {
     let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
     let want: Double
     switch l.edge {
-    case 1: want = hi
-    case -1: want = lo
+    case 1: want = hi + l.anchorDelta
+    case -1: want = lo + l.anchorDelta
     default:
       let row = min(Int(l.anchorRow), l.heights.count)
       let h = row < l.heights.count ? Double(l.heights.heights[row]) : 0
-      want = min(max(l.heights.prefix(row) + (h - extent) * Double(l.anchorUnit) + l.anchorDelta, lo), hi)
+      let raw = l.heights.prefix(row) + (h - extent) * Double(l.anchorUnit) + l.anchorDelta
+      want = l.anchorUser ? raw : min(max(raw, lo), hi)
     }
     let d = want - (scrolls[sp].offset.y + l.lead)
     guard abs(d) >= 0.01 else { return false }

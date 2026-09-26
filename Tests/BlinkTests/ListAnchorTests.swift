@@ -110,3 +110,21 @@ private struct Chat: View {
   #expect(out[0].y == 100)
   #expect(o.offset(7, shift: SIMD2(0, 50)) == SIMD2(0, 150) && o.offset(7) == SIMD2(0, 130))
 }
+
+@Test @UIActor func pullingPastTheTopEdgeIsNotPulledBack() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<100), bottom: false)); settle(s)
+  userScroll(s, to: -50)                                            // резинка/pull-to-refresh над верхом
+  let (scroll, list) = nodes(s)
+  #expect(s.tree.scroll(scroll).offset.y == -50 && s.tree.scroll(scroll).shift.y == 0 && s.tree.list(list).edge == -1)
+}
+
+@Test @UIActor func pullingPastTheBottomEdgeIsNotPulledBackAndStaysPinned() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<100))); settle(s)
+  let (scroll, list) = nodes(s)
+  let shift = s.tree.scroll(scroll).shift.y
+  userScroll(s, to: s.tree.scroll(scroll).offset.y + 40)             // резинка под низом
+  #expect(s.tree.scroll(scroll).shift.y == shift && s.tree.list(list).edge == 1)
+  #expect(abs(bottomGap(s) + 40) < 0.01)                            // на 40 за низом — как тянет палец
+}
