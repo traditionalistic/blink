@@ -47,13 +47,20 @@ private let blue = RGBA(r: 0, g: 0, b: 1, a: 1)
   #expect(rects(s).first?.size.y == 100)
 }
 
-@Test @UIActor func rightToLeftMapsLeadingToThePhysicalRightEdge() {
+/// Ландшафт в RTL с вставкой только слева (физически): несимметрия ловит пропущенное зеркалирование краёв.
+@UIActor private func landscapeRTL(_ v: some View) -> Scene {
   let s = Scene(viewport: SIMD2(844, 390))
-  s.setSafeArea(Insets(top: 0, leading: 59, bottom: 21, trailing: 59))     // ландшафт: физические лево/право
+  s.setSafeArea(Insets(top: 0, leading: 59, bottom: 21, trailing: 0))     // физические лево/право
   s.updateEnvironment { $0.layoutDirection = .rightToLeft }
-  s.setContent(Rectangle(fill: .white).ignoresSafeArea(edges: .leading))
+  s.setContent(v)
   s.commit()
-  #expect(rects(s) == [Rect(x: 59, y: 0, width: 785, height: 369)])
+  return s
+}
+
+@Test @UIActor func rightToLeftMapsLeadingToThePhysicalRightEdge() {
+  // leading в RTL — правый край, вставки там нет: расширять некуда; trailing — левый, до края экрана.
+  #expect(rects(landscapeRTL(Rectangle(fill: .white).ignoresSafeArea(edges: .leading))) == [Rect(x: 59, y: 0, width: 785, height: 369)])
+  #expect(rects(landscapeRTL(Rectangle(fill: .white).ignoresSafeArea(edges: .trailing))) == [Rect(x: 0, y: 0, width: 844, height: 369)])
 }
 
 @Test @UIActor func backgroundReachesTheScreenEdgeItTouchesUnlessRounded() {
@@ -68,6 +75,62 @@ private let blue = RGBA(r: 0, g: 0, b: 1, a: 1)
 @Test @UIActor func backgroundKeepsItsFrameWhenEdgesAreNotIgnored() {
   let s = scene(VStack(spacing: 0) { Rectangle(fill: .clear).frame(height: 44).background(red, ignoresSafeAreaEdges: []); Spacer() })
   #expect(rects(s) == [Rect(x: 0, y: 59, width: 390, height: 44)])
+}
+
+@Test @UIActor func backgroundInsideAScrollKeepsItsFrame() {
+  let s = scene(ScrollView { Rectangle(fill: .clear).frame(height: 44).background(red) })
+  #expect(rects(s) == [Rect(x: 0, y: 59, width: 390, height: 44)])
+}
+
+@Test @UIActor func backgroundUnderATransformKeepsItsFrame() {
+  let s = scene(VStack(spacing: 0) { Rectangle(fill: .clear).frame(height: 44).background(red).scaleEffect(0.5); Spacer() })
+  #expect(rects(s) == [Rect(x: 0, y: 59, width: 390, height: 44)])      // рамка op'а — до трансформа
+}
+
+@Test @UIActor func backgroundExtendsByLogicalEdgesInRightToLeft() {
+  let bg = Rectangle(fill: .clear).background(red, ignoresSafeAreaEdges: .trailing)   // trailing в RTL — левый край
+  #expect(rects(landscapeRTL(bg)) == [Rect(x: 0, y: 0, width: 844, height: 369)])
+  let lead = Rectangle(fill: .clear).background(red, ignoresSafeAreaEdges: .leading)  // справа вставки нет
+  #expect(rects(landscapeRTL(lead)) == [Rect(x: 59, y: 0, width: 785, height: 369)])
+}
+
+/// Неанимируемое поле пишется и в анимируемой ветке setPaint: края меняются сразу, пока едет заливка.
+@Test @UIActor func backgroundEdgesChangeWhileItsFillAnimates() {
+  struct V: View {
+    let on: Bool
+    var body: some View {
+      VStack(spacing: 0) { Rectangle(fill: .clear).frame(height: 44).background(on ? blue : red, ignoresSafeAreaEdges: on ? [] : .all); Spacer() }
+    }
+  }
+  let s = scene(V(on: false))
+  #expect(rects(s) == [Rect(x: 0, y: 0, width: 390, height: 103)])
+  withAnimation(.linear(duration: 10)) { s.setContent(V(on: true)) }
+  s.commit()
+  #expect(s.tree.isAnimating)
+  #expect(rects(s) == [Rect(x: 0, y: 59, width: 390, height: 44)])
+}
+
+/// Фиксированное содержимое выше безопасной области, по центру: расширенная нода не уменьшается и не съезжает с края —
+/// settle сходится за commit, сцена затихает (было: колебание, 4 прохода и новый commit на каждом кадре).
+@UIActor private func settlesQuietly(_ v: some View) -> Scene {
+  let s = scene(v)
+  s.commitTask?.cancel(); s.commitTask = nil                      // commit, запланированный setContent'ом
+  let g = s.source.snapshot.generation
+  s.commit()
+  #expect(s.source.snapshot.generation == g)
+  #expect(s.commitTask == nil)
+  return s
+}
+
+@Test @UIActor func fixedContentTallerThanTheSafeAreaSettles() {
+  let s = settlesQuietly(VStack(spacing: 0) {
+    Spacer()
+    VStack(spacing: 0) { Rectangle(fill: .white).frame(height: 400); Rectangle(fill: .black).frame(height: 380) }.ignoresSafeArea()
+    Spacer()
+  })
+  // Слот — 780 от верха безопасной области; содержимое встало в (0, −59) — к краю экрана.
+  #expect(rects(s) == [Rect(x: 0, y: 0, width: 390, height: 400), Rect(x: 0, y: 400, width: 390, height: 380)])
+  _ = settlesQuietly(ZStack { Rectangle(fill: .clear); Rectangle(fill: .white).frame(height: 780).ignoresSafeArea() })
 }
 
 @Test @UIActor func materialBackdropExtendsTogetherWithItsTint() {

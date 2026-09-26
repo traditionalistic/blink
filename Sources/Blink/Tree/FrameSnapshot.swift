@@ -217,7 +217,7 @@ extension FrameSnapshot {
 }
 
 public enum SnapshotBuilder {
-  /// Чистая: `out` определяется деревом, root и viewport. Нода перед детьми, дети по nextSibling.
+  /// Чистая: `out` определяется деревом, root, viewport и safeArea. Нода перед детьми, дети по nextSibling.
   /// Culling: rect вне текущего clip не попадает (с тенью — по прямоугольнику, раздутому на blur + |offset|);
   /// поддерево ноды с clipsChildren и пустым clip пропускается целиком;
   /// эффективная opacity 0 пропускает поддерево; text/image — без rect'а. Все проверки — по ограничивающему

@@ -77,7 +77,8 @@ extension RenderTree {
   public mutating func settleSafeArea(viewport: SIMD2<Float>, safe: Insets, keyboard: Float,
                                       margins scratch: inout ContiguousArray<SIMD2<Float>>) -> Bool {
     scratch.removeAll(keepingCapacity: true)
-    scratch.append(contentsOf: repeatElement(SIMD2<Float>.zero, count: scrolls.count))
+    var s = 0
+    while s < scrolls.count { scratch.append(.zero); s += 1 }   // не append(contentsOf:): тот аллоцирует в Debug
     var changed = false
     var k = 0
     while k < safeAreas.count {
@@ -90,9 +91,10 @@ extension RenderTree {
         switch e.mode {
         case .ignore(let edges, let regions):
           let rtl = nodes[Int(n)].flags.contains(.rightToLeft)
-          let e = ignoredDepth(f, edges: edges, regions: regions, rtl: rtl, viewport: viewport, safe: safe, keyboard: keyboard)
-          want = Insets(top: -e.top, leading: -(rtl ? e.trailing : e.leading), bottom: -e.bottom,
-                        trailing: -(rtl ? e.leading : e.trailing))
+          let depth = ignoredDepth(f, edges: edges, regions: regions, rtl: rtl, viewport: viewport, safe: safe,
+                                   keyboard: keyboard)
+          want = Insets(top: -depth.top, leading: -(rtl ? depth.trailing : depth.leading), bottom: -depth.bottom,
+                        trailing: -(rtl ? depth.leading : depth.trailing))
           // Task 2: глубина верха/низа — в отступы скроллов содержимого, касающихся этих краёв.
         }
       }

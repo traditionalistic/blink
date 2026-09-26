@@ -1,6 +1,6 @@
 extension RenderTree {
   /// Раскладывает поддерево `root` под `constraints`: пишет frames (в координатах родителя), layoutCache,
-  /// снимает dirty-флаги. Чистая: результат зависит только от дерева и constraints. Нода без dirty-флагов
+  /// снимает dirty-флаги. Чистая: результат зависит только от дерева, constraints и origin. Нода без dirty-флагов
   /// и с теми же constraints пропускается вместе с поддеревом (кэш, спек §5). Origin корня — `origin` (safe area
   /// сцены, решение 1 плана 14).
   public mutating func layout(root: Int32, constraints: BoxConstraints, origin: SIMD2<Float> = .zero) {
@@ -79,6 +79,10 @@ extension RenderTree {
     return c.constrain(s.size)
   }
 
+  /// Отрицательный отступ по оси (расширение safe area, решение 2 плана 14): ребёнок получает constraints шире и встаёт в
+  /// (−left, −top), а размер ноды по этой оси — не меньше того, что ребёнок занял бы в её constraints: гибкое содержимое
+  /// (child = c.max + e) даёт прежние c.max, фиксированное — свой размер. Иначе нода, чьё содержимое расширение не
+  /// поглощает, уменьшалась бы, съезжала с края, и settleSafeArea колебался бы без конца.
   private mutating func layoutPadding(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
     let p = layoutProps[n].padding
     let inset = SIMD2(p.horizontal, p.vertical)
@@ -88,7 +92,10 @@ extension RenderTree {
     let cc = BoxConstraints(min: pointwiseMax(c.min - inset, .zero), max: pointwiseMax(c.max - inset, .zero))
     let cs = layoutNode(child, cc)
     frames[Int(child)].origin = SIMD2(p.leading, p.top)
-    return c.constrain(cs + inset)
+    var size = cs + inset
+    if inset.x < 0 { size.x = max(size.x, min(cs.x, c.max.x)) }
+    if inset.y < 0 { size.y = max(size.y, min(cs.y, c.max.y)) }
+    return c.constrain(size)
   }
 
   private mutating func layoutFrame(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
