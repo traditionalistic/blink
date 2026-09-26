@@ -12,6 +12,9 @@ public enum DisplayListBuilder {
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
                            scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
+    // Экран кадра (решение C1 финальной волны плана 12): слои не выходят за него дальше, чем на 3σ. Снимки, собранные
+    // руками в тестах, оставляют viewport нулевым — там список остаётся неограниченным (list.screen == .infinite).
+    if s.viewport.x > 0 && s.viewport.y > 0 { list.screen = Rect(origin: .zero, size: s.viewport) }
     if s.transforms.count > 1 { list.loadTransforms(s, deltas: scrollDeltas) }   // reset уже оставил [.identity]
     // Индексный цикл, а не for-in: в Debug for-in по ContiguousArray идёт через witness-корутину
     // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.

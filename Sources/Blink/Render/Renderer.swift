@@ -156,6 +156,8 @@ public final class Renderer: @unchecked Sendable {
   /// Вызывающий держит в полёте не больше кадров, чем слотов у RingBuffer (3), иначе запись
   /// затрёт буфер, который ещё читает GPU. Этот гейт — семафор `inflight` в FrameLoop.
   /// Шаги кадра (решение 2 плана 12): проходы сегментов, размытие групп, захват подложек — в порядке `frame.steps`.
+  /// `target` должен читаться шейдером (`.shaderRead`), когда у слоя 0 есть подложки (решение 3 плана 12: захват их
+  /// читает цель кадра) — для `CAMetalLayer` это `framebufferOnly = false` (решение M7 финальной волны плана 12).
   public func encode(_ frame: FrameBatches, uniforms u: Uniforms, into commandBuffer: MTLCommandBuffer,
                      target: MTLTexture, clear: RGBA) {
     let buffers = FrameBuffers(rects: rects.write(frame.rects), quads: quads.write(frame.quads),
@@ -329,6 +331,9 @@ public final class Renderer: @unchecked Sendable {
       srcMap = Sampling(texture: LayerTexture(texture: dst, depth: nil, size: SIMD2(w, h)))
     }
     let s = max(sigma / f, 0.3)
+    // ponytail (M8 финальной волны плана 12): радиус зажат в 12 тапов — при f, упёршемся в потолок 16 (σ выше ~21 pt
+    // на масштабе 3x, `blur(radius: 50)`), 3σ уровня превышает 12, и хвост ядра отрезается — размытие визуально
+    // слабее запрошенного. Апгрейд-путь: поднять потолок f до 64 или увеличить порог тапов выше 12.
     let radius = Int32(min(12, (3 * s).rounded(.up)))
     var hMap = srcMap
     hMap.step = SIMD2(1 / Float(src.width), 0)

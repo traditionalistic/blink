@@ -100,9 +100,9 @@ public struct FrameSnapshot: Sendable {
   }
 
   /// Эффект кадра (решения 5, 6 плана 12): у .pushGroup — blur (σ в points ноды; 0 — только композит), у .backdrop —
-  /// рамка ноды в op-пространстве её скролла, радиусы, σ и насыщенность подложки. `Op.paint` — индекс сюда.
+  /// радиусы и насыщенность подложки, σ. Рамка ноды — у самого `Op` (`op.frame`), здесь её не дублируем (решение M6
+  /// финальной волны плана 12: DisplayListBuilder всегда берёт рамку из op'а, поле было мёртвым). `Op.paint` — индекс сюда.
   public struct EffectInfo: Equatable, Sendable {
-    public var frame: Rect
     public var radii: SIMD4<Float>
     public var blur: Float
     public var saturation: Float
@@ -270,17 +270,27 @@ public enum SnapshotBuilder {
     // Подложка (решение 6 плана 12): перед группой и своим rect'ом — размывает нарисованное под нодой раньше.
     if p.backdropBlur > 0, box.intersects(clip) {
       out.ops.append(Op(kind: .backdrop, node: i, paint: Int32(out.effects.count), opacity: a, frame: frame, transform: xform))
-      out.effects.append(FrameSnapshot.EffectInfo(frame: frame, radii: p.radii, blur: p.backdropBlur,
-                                                  saturation: p.backdropSaturation))
+      out.effects.append(FrameSnapshot.EffectInfo(radii: p.radii, blur: p.backdropBlur, saturation: p.backdropSaturation))
     }
     // Группа (решение 5 плана 12): поддерево — в свою текстуру; op'ы внутри — с opacity относительно группы, её opacity —
     // у .pushGroup. Размытое поддерево культится по clip'у, раздутому на 3σ: содержимое за краем попадает в размытие.
-    let group = p.compositingGroup || p.blur > 0
+    // compositingGroup без размытия реально заводит группу только при a < 1 (решение M5 финальной волны плана 12):
+    // при composite-opacity == 1 результат пиксель-в-пиксель совпадает с прямым рисованием (блендов у Blink нет) —
+    // офскрин-проход не стоит своей цены, а переключение при анимации к 1/от 1 незаметно (M3/M4 — соседние потолки).
+    let group = (p.compositingGroup && a < 1) || p.blur > 0
     let inner: Float = group ? 1 : a
+    // ponytail (M3 финальной волны плана 12): запас 3σ — в points ноды, до масштаба; под scaleEffect > 1 контент в
+    // масштабированной полосе у края всё равно культится, хотя после масштаба он растёкся бы размытием в кадр.
+    // Апгрейд-путь: масштабировать запас на √|det| entry.cull (тот же множитель, что уже считает DisplayListBuilder
+    // для σ в экранных points).
+    // ponytail (M4 финальной волны плана 12): у `.blur(radius:).opacity(<1)` с перекрывающимися детьми в конце анимации
+    // размытия к нулю группа снимается вместе с σ (`p.blur > 0` становится false) — нода одним кадром переключается с
+    // opacity композита на поэлементную, и перекрытие детей проступает не постепенно, а рывком. Апгрейд-путь: держать
+    // группу, пока размытие анимируется (не только пока σ > 0).
     let drawClip = group ? clip.insetBy(-3 * p.blur) : clip
     if group {
       out.ops.append(Op(kind: .pushGroup, node: i, paint: Int32(out.effects.count), opacity: a, frame: frame, transform: xform))
-      out.effects.append(FrameSnapshot.EffectInfo(frame: frame, radii: .zero, blur: p.blur, saturation: 1))
+      out.effects.append(FrameSnapshot.EffectInfo(radii: .zero, blur: p.blur, saturation: 1))
     }
     defer {
       if group { out.ops.append(Op(kind: .popGroup, node: i, paint: -1, opacity: a, frame: frame, transform: xform)) }
@@ -308,12 +318,14 @@ public enum SnapshotBuilder {
       return
     case .island:
       // Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по образу (box) в
-      // op-пространстве текущего скролла.
+      // op-пространстве текущего скролла, но по исходному clip'у, не по drawClip (решение M2 финальной волны плана
+      // 12): drawClip раздут на 3σ для размытого поддерева Metal-содержимого, а остров в размытую текстуру вообще
+      // не попадает — раздутый clip пропустил бы его там, где реальный (неразмытый) clip уже отрезал.
       // ponytail: UIView острова не трансформируется. На уровне своего трансформа (тот же скролл) он встаёт в
       // ограничивающий прямоугольник образа: поворот делает его выше, масштаб перекладывает содержимое вместо
       // масштабирования; через границу скролла (трансформ снаружи) — в нетрансформированную рамку. Апгрейд-путь:
       // передавать аффинное преобразование на main и ставить UIView.transform.
-      if live, tree.nodes[n].payload != RenderTree.none, box.intersects(drawClip) {
+      if live, tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
         let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
         out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: tree.nodes[n].payload), container: scroll,
                                                     origin: origin, size: box.size, opacity: total))

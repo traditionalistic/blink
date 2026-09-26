@@ -124,12 +124,12 @@ import Synchronization
     return elements.environments[0]
   }
 
-  /// Меняет окружение корня (host: направление, Dynamic Type, Reduce Motion). Изменилось — дерево пересобирается целиком
-  /// без Equatable-пропусков (@Environment перепривязываются, листья переставляются с новыми props) и планируется commit;
-  /// не изменилось — ничего. До setContent — просто запоминается: первая сборка возьмёт его.
-  /// layoutDirection, dynamicTypeSize и accessibilityReduceMotion корня принадлежат host'у: BlinkHostView.syncEnvironment
-  /// переписывает все три при любой смене traits или Reduce Motion. Приложение переопределяет их `.environment(…)` на
-  /// корневой view, а не здесь.
+  /// Меняет окружение корня (host: направление, Dynamic Type, Reduce Motion, Reduce Transparency). Изменилось — дерево
+  /// пересобирается целиком без Equatable-пропусков (@Environment перепривязываются, листья переставляются с новыми
+  /// props) и планируется commit; не изменилось — ничего. До setContent — просто запоминается: первая сборка возьмёт его.
+  /// layoutDirection, dynamicTypeSize, accessibilityReduceMotion и accessibilityReduceTransparency корня принадлежат
+  /// host'у: BlinkHostView.syncEnvironment переписывает все четыре при любой смене traits, Reduce Motion или Reduce
+  /// Transparency. Приложение переопределяет их `.environment(…)` на корневой view, а не здесь.
   public func updateEnvironment(_ body: (inout EnvironmentValues) -> Void) {
     precondition(!committing, "окружение меняют во время реконсиляции: store выменян в Reconciler")
     var e = elements.environments[0]

@@ -55,6 +55,9 @@ public struct DisplayList: Sendable {
   /// поворотом/масштабом, вложенная или форма подложки: не проверять.
   private var bands: ContiguousArray<(h: Rect, v: Rect)> = [(.zero, .zero)]
 
+  /// Цель кадра на экране (решение C1 финальной волны плана 12): рамки слоёв не выходят за неё дальше, чем на 3σ.
+  public var screen: Rect = .infinite
+
   /// Слои кадра (решение 1 плана 12): 0 — сам кадр.
   public private(set) var layers: ContiguousArray<Layer> = [.frame]
   private var layerStack: ContiguousArray<Int32> = [0]
@@ -78,6 +81,7 @@ public struct DisplayList: Sendable {
   public var currentClip: Rect { clips[Int(clipStack[clipStack.count - 1])] }
 
   public mutating func reset() {
+    screen = .infinite
     rects.removeAll(keepingCapacity: true)
     quads.removeAll(keepingCapacity: true)
     items.removeAll(keepingCapacity: true)
@@ -197,7 +201,10 @@ public struct DisplayList: Sendable {
     var r = layerBounds[index]
     if !r.isEmpty {
       let pad = 3 * layers[index].blur
-      r = Self.pixelAligned(r.insetBy(-pad).intersection(layerOuter[index].insetBy(-pad)), scale: scale)
+      // Слои не выходят за экран дальше, чем на 3σ (решение C1 финальной волны плана 12): без этого группы на корне,
+      // где layerOuter == .infinite, не ограничены ничем и могут вылезти за maxLayerPixels в неверную сторону.
+      r = Self.pixelAligned(r.insetBy(-pad).intersection(layerOuter[index].insetBy(-pad)).intersection(screen.insetBy(-pad)),
+                            scale: scale)
       r.size = pointwiseMin(r.size, SIMD2(repeating: Float(Self.maxLayerPixels) / scale))
     }
     layers[index].rect = r
@@ -214,7 +221,14 @@ public struct DisplayList: Sendable {
   public mutating func addBackdrop(_ box: Rect, shape: ShapeClip?, blur: Float, saturation: Float, opacity: Float,
                                    scale: Float) {
     guard box.intersects(currentClip) else { return }
-    let region = Self.pixelAligned(box.insetBy(-3 * blur), scale: scale)
+    let pad = 3 * blur
+    // Захват ограничен clip'ом и экраном (решение C1 финальной волны плана 12): без этого высокий ScrollView-контент
+    // (rect.height тысячи pt) даёт текстуру захвата на весь рост ноды — Metal аборт по высоте текстуры. Части квада-
+    // композита за пределами region лежат за scissor элемента, а сэмплинг подложки всё равно зажат в занятую часть —
+    // видимый результат не меняется, меняется только размер захвата.
+    var region = Self.pixelAligned(box.insetBy(-pad).intersection(currentClip.insetBy(-pad)).intersection(screen.insetBy(-pad)),
+                                   scale: scale)
+    region.size = pointwiseMin(region.size, SIMD2(repeating: Float(Self.maxLayerPixels) / scale))
     let index = Int32(layers.count)
     layers.append(Layer(rect: region, blur: blur, saturation: saturation, parent: currentLayer, backdrop: true,
                         item: Int32(items.count)))

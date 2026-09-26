@@ -25,6 +25,28 @@ public struct _GroupModifier<Content: View>: PrimitiveView {
   }
 }
 
+/// `.background(_: Material, cornerRadius:)` (решение I1 финальной волны плана 12): читает
+/// `accessibilityReduceTransparency` окружения в момент reconcile — обычный `_GroupModifier` носил бы готовый paint,
+/// собранный до того, как окружение известно. Корень меняет это значение через `envChanged` (полная пересборка
+/// поддерева), так что отдельной инвалидации не нужно — paint пересчитывается заново при каждом commit после смены.
+public struct _MaterialModifier<Content: View>: PrimitiveView {
+  let material: Material
+  let radius: Float
+  let content: Content
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let t = view.material.tint
+    let paint: PaintProps
+    if r.store.environments[Int(r.env)].accessibilityReduceTransparency {
+      // Reduce Transparency (решение I1): непрозрачная тонировка, подложки нет вовсе.
+      paint = PaintProps(fill: RGBA(r: t.r, g: t.g, b: t.b, a: 1), radii: SIMD4(repeating: view.radius))
+    } else {
+      paint = PaintProps(fill: t, radii: SIMD4(repeating: view.radius), backdropBlur: view.material.radius,
+                         backdropSaturation: view.material.saturation)
+    }
+    r.container(Self.self, kind: .zstack, paint: paint, content: view.content)
+  }
+}
+
 /// Смещение поддерева (решение 3 плана 6): нода .zstack со смещением, анимируется. Что обёртка делает с layout —
 /// см. `View.offset(x:y:)`.
 public struct _OffsetModifier<Content: View>: PrimitiveView {
@@ -112,19 +134,25 @@ extension View {
 
   /// Честная opacity (как `.compositingGroup()` у SwiftUI, решение 5 плана 12): поддерево рисуется в свою текстуру, и
   /// opacity снаружи (`.compositingGroup().opacity(0.5)`) применяется к результату — перекрытия детей не просвечивают.
-  /// Стоит отдельного прохода: без opacity или перекрытий не нужна.
+  /// Группа реально заводится только пока composite-opacity < 1 (решение M5 финальной волны плана 12): при opacity
+  /// == 1 результат пиксель-в-пиксель совпадает с прямым рисованием (у Blink нет blend-мод), офскрин-проход не нужен
+  /// и переключение при анимации к 1/от 1 незаметно. Материал (`.background(_: Material)`) внутри группы видит
+  /// только содержимое той же группы, не то, что снаружи (решение M9 финальной волны плана 12).
   public func compositingGroup() -> _GroupModifier<Self> { .init(paint: PaintProps(compositingGroup: true), content: self) }
 
   /// Гауссово размытие поддерева, σ = radius points (как `.blur(radius:)` у SwiftUI); анимируется; 0 — без прохода.
-  /// ponytail: острова (UIView) не размываются.
+  /// ponytail: острова (UIView) не размываются. Материал (`.background(_: Material)`) внутри размытого поддерева
+  /// видит только его содержимое (решение M9 финальной волны плана 12).
   public func blur(radius: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(blur: radius), content: self) }
 
   /// Материал под содержимым (как `.background(.regularMaterial)` у SwiftUI, решение 6 плана 12): размытое то, что
   /// нарисовано под рамкой раньше, с насыщенностью и тонировкой; cornerRadius скругляет. ponytail: острова под
-  /// материалом не размываются — они поверх Metal.
-  public func background(_ material: Material, cornerRadius: Float = 0) -> _GroupModifier<Self> {
-    .init(paint: PaintProps(fill: material.tint, radii: SIMD4(repeating: cornerRadius), backdropBlur: material.radius,
-                            backdropSaturation: material.saturation), content: self)
+  /// материалом не размываются — они поверх Metal. Внутри группы (`.compositingGroup()`) или размытого поддерева
+  /// (`.blur(radius:)`) подложка видит только содержимое той же группы (снаружи оно прозрачно) — материал рисуется
+  /// как голая тонировка (решение M9 финальной волны плана 12). Reduce Transparency (решение I1 финальной волны
+  /// плана 12) делает материал непрозрачной тонировкой без подложки вовсе.
+  public func background(_ material: Material, cornerRadius: Float = 0) -> _MaterialModifier<Self> {
+    .init(material: material, radius: cornerRadius, content: self)
   }
 
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }

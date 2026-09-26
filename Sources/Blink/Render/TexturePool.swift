@@ -17,6 +17,11 @@ final class TexturePool {
     var lastUsed: UInt64
   }
   static let idleFrames: UInt64 = 120
+  /// ponytail (M10b финальной волны плана 12): потолок по количеству записей, не по байтам — самый простой предохранитель
+  /// от неограниченного роста пула (сцена с быстро меняющимся числом слоёв разных размеров). Выселение — на `endFrame`,
+  /// то есть только у отрисованных кадров: статичная сцена без рисования держит свои текстуры до следующего кадра, даже
+  /// если их больше maxEntries. Апгрейд-путь — бюджет в байтах текстур вместо числа записей.
+  static let maxEntries = 64
   private let device: MTLDevice
   private var entries: ContiguousArray<Entry> = []
   private var frame: UInt64 = 0
@@ -61,7 +66,9 @@ final class TexturePool {
     return Target(color: entries[best].color, depth: entries[best].depth)
   }
 
-  /// Конец кадра: всё снова свободно; не нужные idleFrames кадров — освобождаются.
+  /// Конец кадра: всё снова свободно; не нужные idleFrames кадров — освобождаются, а если записей всё равно больше
+  /// maxEntries (решение M10b финальной волны плана 12) — вытесняются наименее недавно использованные, до потолка.
+  /// Все записи после цикла выше не busy — можно вытеснять любую.
   func endFrame() {
     frame &+= 1
     var i = 0
@@ -72,6 +79,15 @@ final class TexturePool {
         entries[i].busy = false
         i += 1
       }
+    }
+    while entries.count > Self.maxEntries {
+      var worst = 0
+      var j = 1
+      while j < entries.count {
+        if entries[j].lastUsed < entries[worst].lastUsed { worst = j }
+        j += 1
+      }
+      entries.remove(at: worst)
     }
   }
 }

@@ -9,7 +9,8 @@ public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
 }
 
 /// Окружение (спек §8). Слот 0 в ElementStore.environments — окружение корня: значения по умолчанию, поверх которых
-/// host пишет направление, Dynamic Type и Reduce Motion (Scene.updateEnvironment, решение 1 плана 10).
+/// host пишет направление, Dynamic Type, Reduce Motion и Reduce Transparency (Scene.updateEnvironment, решение 1
+/// плана 10, решение I1 финальной волны плана 12).
 public struct EnvironmentValues: Equatable, Sendable {
   public var font = Font.body
   public var foregroundColor = RGBA.white
@@ -19,6 +20,8 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var dynamicTypeSize = DynamicTypeSize.large
   /// Reduce Motion (решение 5 плана 10): переходы растворяются вместо движения, соседи не съезжают (FLIP выключен).
   public var accessibilityReduceMotion = false
+  /// Reduce Transparency (решение I1 финальной волны плана 12): материалы — непрозрачная тонировка без подложки.
+  public var accessibilityReduceTransparency = false
   public nonisolated init() {}
 }
 

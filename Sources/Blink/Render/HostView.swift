@@ -56,15 +56,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     metalLayer.device = MTLCreateSystemDefaultDevice()
     metalLayer.pixelFormat = Renderer.colorFormat
     // Подложка (решение 3 плана 12) читает кадр: захват из drawable. ponytail: цена — drawable без framebufferOnly
-    // (на части GPU без сжатия); апгрейд — включать только в сценах с подложками.
+    // (на части GPU без сжатия); апгрейд-путь (рекомендация 1 финальной волны плана 12) — для подложек слоя 0
+    // не читать drawable вовсе, а повторно проиграть в текстуру захвата пакеты сегментов этого слоя, которые уже
+    // нарисовали нужную область (origin = region, со сдвигом scissor'а): кадр остаётся одним проходом без
+    // full-frame store/load, и framebufferOnly = true возвращается; цена — только повторная работа вершинного этапа.
     metalLayer.framebufferOnly = false
     metalLayer.maximumDrawableCount = 3
     metalLayer.presentsWithTransaction = false
     // Окружение корня (решение 1 плана 10): направление и Dynamic Type — traits, Reduce Motion — уведомление.
+    // Reduce Transparency (решение I1 финальной волны плана 12) — так же, отдельным уведомлением.
     _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self],
                                 action: #selector(environmentChanged))
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
                                            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
+                                           name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
     // Клавиатура (решение 6 плана 10): вставка сцены и открытие поля; селекторные наблюдатели снимаются сами.
     let nc = NotificationCenter.default
     nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -200,18 +206,20 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   @objc private func environmentChanged() { syncEnvironment() }
 
-  /// Main: направление, Dynamic Type и Reduce Motion из UIKit → окружение корня сцены (прыжком на UIActor; не
-  /// изменилось — сцена ничего не делает). internal: тесты зовут напрямую.
+  /// Main: направление, Dynamic Type, Reduce Motion и Reduce Transparency из UIKit → окружение корня сцены (прыжком
+  /// на UIActor; не изменилось — сцена ничего не делает). internal: тесты зовут напрямую.
   func syncEnvironment() {
     guard let scene else { return }
     let direction: LayoutDirection = traitCollection.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
     let size = DynamicTypeSize(traitCollection.preferredContentSizeCategory)
     let reduceMotion = UIAccessibility.isReduceMotionEnabled
+    let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
     Task { @UIActor in
       scene.updateEnvironment { e in
         e.layoutDirection = direction
         e.dynamicTypeSize = size
         e.accessibilityReduceMotion = reduceMotion
+        e.accessibilityReduceTransparency = reduceTransparency
       }
     }
   }
