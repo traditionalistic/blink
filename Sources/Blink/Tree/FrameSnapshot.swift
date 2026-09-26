@@ -60,6 +60,9 @@ public struct FrameSnapshot: Sendable {
     /// Анимированная прокрутка: номер и цель в координатах UIScrollView (решение 4 плана 13).
     public var request: UInt32 = 0
     public var target: SIMD2<Double> = .zero
+    /// pull-to-refresh (решение 5 плана 13).
+    public var refreshable = false
+    public var refreshEpoch: UInt32 = 0
 
     /// Сдвиг op-пространства при смещении o: экран = op − delta. Разность в Double — и o, и anchor бывают ~10^6.
     public func delta(_ o: SIMD2<Double>) -> SIMD2<Float> { SIMD2<Float>(o - anchor) }
@@ -69,7 +72,7 @@ public struct FrameSnapshot: Sendable {
     public func sameGeometry(_ o: ScrollInfo) -> Bool {
       id == o.id && axis == o.axis && parent == o.parent && origin == o.origin && frame.size == o.frame.size
         && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading
-        && shift == o.shift && request == o.request
+        && shift == o.shift && request == o.request && refreshable == o.refreshable && refreshEpoch == o.refreshEpoch
     }
 
     public static func sameGeometry(_ a: ContiguousArray<ScrollInfo>, _ b: ContiguousArray<ScrollInfo>) -> Bool {
@@ -500,7 +503,8 @@ public enum SnapshotBuilder {
     out.scrolls.append(FrameSnapshot.ScrollInfo(id: sp.id, axis: sp.axis, parent: parent, frame: frame, origin: origin,
                                                 contentSize: sp.contentSize, anchor: anchor, offset: sp.offset,
                                                 rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft), leading: leading,
-                                                shift: sp.shift, request: sp.request, target: sp.target))
+                                                shift: sp.shift, request: sp.request, target: sp.target,
+                                                refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch))
     if access == -1 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,
                                                                 origin: origin, size: frame.size, index: index,

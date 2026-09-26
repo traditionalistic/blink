@@ -331,6 +331,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         v.appliedShift = info.shift
         v.request = info.request
         v.requestTarget = info.target
+        v.refreshEpoch = info.refreshEpoch
         if let o = scene.scrollOffsets.offset(info.id, shift: info.shift) {
           v.contentOffset = CGPoint(x: o.x, y: o.y)
         } else if info.rightToLeft && info.axis == .horizontal {
@@ -376,6 +377,18 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         v.requestTarget = info.target
         animateRequest(v, scene)
       }
+      // Pull-to-refresh (решение 5 плана 13): спиннер UIKit на UIScrollView зеркала; конец действия — эпоха выросла.
+      if info.refreshable, v.refreshControl == nil {
+        let rc = UIRefreshControl()
+        rc.addTarget(self, action: #selector(refreshTriggered(_:)), for: .valueChanged)
+        v.refreshControl = rc
+      } else if !info.refreshable, v.refreshControl != nil {
+        v.refreshControl = nil
+      }
+      if info.refreshEpoch != v.refreshEpoch {
+        v.refreshEpoch = info.refreshEpoch
+        v.refreshControl?.endRefreshing()
+      }
       v.rightToLeft = info.rightToLeft
       alive.insert(info.id)
     }
@@ -413,6 +426,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     guard let v = v as? BlinkScrollView, v.requestAnimating, let scene else { return }
     v.requestAnimating = false
     scene.scrollAnimationEnded(v.id)
+  }
+
+  @objc private func refreshTriggered(_ rc: UIRefreshControl) {
+    guard let v = rc.superview as? BlinkScrollView, let scene else { return }
+    scene.beginRefresh(v.id)
   }
 
   /// Контейнер записи зеркала (решения 3, 7 плана 7): host для −1, иначе UIScrollView скролла `s.scrolls[index]`;
@@ -565,6 +583,8 @@ public final class BlinkScrollView: UIScrollView {
   var requestAnimating = false
   /// Цель, к которой едем по запросу: поправки UIActor по дороге сдвигают её вместе с contentOffset.
   var requestTarget = SIMD2<Double>.zero
+  /// Эпоха pull-to-refresh, снятая с последнего snapshot'а (решение 5 плана 13): сменилась — конец action, снять спиннер.
+  var refreshEpoch: UInt32 = 0
 
   init(id: UInt32) {
     self.id = id

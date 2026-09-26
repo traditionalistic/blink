@@ -7,6 +7,8 @@ public struct ScrollView<Content: View>: PrimitiveView {
   public var axis: Axis
   public let content: Content
   var controller: ScrollController? = nil
+  var watches: [_ScrollWatch] = []
+  var refresh: (@UIActor () async -> Void)? = nil
 
   public init(_ axis: Axis = .vertical, @ViewBuilder content: () -> Content) {
     self.axis = axis
@@ -20,15 +22,32 @@ public struct ScrollView<Content: View>: PrimitiveView {
     return s
   }
 
+  /// Как `.onScrollGeometryChange(for:of:action:)` у SwiftUI (решение 5 плана 13). Звать прямо на ScrollView.
+  public func onScrollGeometryChange<T: Equatable>(for _: T.Type, of: @escaping @UIActor (ScrollGeometry) -> T,
+                                                   action: @escaping @UIActor (T, T) -> Void) -> ScrollView {
+    var s = self
+    s.watches.append(.make(of, action))
+    return s
+  }
+
+  /// Pull-to-refresh (решение 5 плана 13). Звать прямо на ScrollView.
+  public func refreshable(action: @escaping @UIActor () async -> Void) -> ScrollView {
+    var s = self
+    s.refresh = action
+    return s
+  }
+
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    let (e, _) = r.match(Self.self, node: .scroll) { nil }
+    let (e, _) = r.match(Self.self, node: .scroll) { ScrollViewBox() }
     let n = r.store.elements[Int(e)].node
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: ScrollViewBox.self)
     r.tree.setScroll(n, axis: view.axis)
     r.tree.setLayout(n, LayoutProps(flexGrow: 1))
     r.place(n)
     if let c = view.controller, !c.isBound(to: nil, scrollID: r.tree.scroll(n).id) {
       c.bind(scene: r.owner as? Scene, scrollID: r.tree.scroll(n).id, owner: nil, row: nil)
     }
+    box.configure(&r, scroll: n, watches: view.watches, refresh: view.refresh)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
     r.children(of: e) { $0.child(view.content) }

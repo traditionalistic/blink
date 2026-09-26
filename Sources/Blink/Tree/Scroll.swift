@@ -14,6 +14,25 @@ public enum ScrollTuning {
   public static let snapshotOverscan: Float = 2
 }
 
+/// Геометрия скролла для наблюдателей (решение 5 плана 13). У List координаты — от верха строки 0 (с учётом строк над
+/// origin; у короткого прижатого к низу контента смещение отрицательное); у ScrollView — как у UIScrollView.
+public struct ScrollGeometry: Equatable, Sendable {
+  /// Верхний левый угол видимой части в координатах контента.
+  public var contentOffset: SIMD2<Double>
+  public var contentSize: SIMD2<Double>
+  public var containerSize: SIMD2<Double>
+  /// List — строки, пересекающие видимую часть; ScrollView — пусто.
+  public var visibleRows: Range<Int>
+  public init(contentOffset: SIMD2<Double>, contentSize: SIMD2<Double>, containerSize: SIMD2<Double>, visibleRows: Range<Int>) {
+    self.contentOffset = contentOffset; self.contentSize = contentSize; self.containerSize = containerSize
+    self.visibleRows = visibleRows
+  }
+  /// Сколько контента ниже видимой части (вертикально).
+  public var distanceToBottom: Double { contentSize.y - containerSize.y - contentOffset.y }
+  public var isAtTop: Bool { contentOffset.y <= 1 }
+  public var isAtBottom: Bool { distanceToBottom <= 1 }
+}
+
 /// Side-массив scroll-нод (решение 1). `id` стабилен на время жизни ноды и не переиспользуется в дереве: ключ
 /// ScrollOffsets и UIScrollView на main. `offset` — последнее смещение, которое видел UIActor (culling snapshot'а,
 /// окно List); правда о смещении — ScrollOffsets (решение 2).
@@ -31,6 +50,9 @@ public struct ScrollPayload: Sendable {
   /// когда номер сменился.
   public internal(set) var request: UInt32 = 0
   public internal(set) var target: SIMD2<Double> = .zero
+  /// Pull-to-refresh (решение 5 плана 13): есть ли действие и сколько раз оно закончилось (main снимает спиннер).
+  public internal(set) var refreshable = false
+  public internal(set) var refreshEpoch: UInt32 = 0
 }
 
 /// Side-массив .list-нод (решение 5). Дети ноды — строки first..<first+built по порядку; их frames отсчитаны от
@@ -368,6 +390,41 @@ extension RenderTree {
       i += 1
     }
     return nil
+  }
+
+  /// Геометрия скролла s (решение 5 плана 13).
+  public func scrollGeometry(_ s: Int32) -> ScrollGeometry {
+    let sp = scroll(s)
+    let size = frames[Int(s)].size
+    let container = SIMD2(Double(size.x), Double(size.y))
+    let c = nodes[Int(s)].firstChild
+    if c != RenderTree.none, nodes[Int(c)].kind == .list {
+      let l = list(c)
+      let y = sp.offset.y + l.lead
+      var rows = 0..<0
+      if l.heights.count > 0 {
+        rows = l.heights.index(at: max(0, y))..<(l.heights.index(at: max(0, y + container.y - 0.001)) + 1)
+      }
+      return ScrollGeometry(contentOffset: SIMD2(sp.offset.x, y), contentSize: SIMD2(container.x, l.heights.total),
+                            containerSize: container, visibleRows: rows)
+    }
+    return ScrollGeometry(contentOffset: sp.offset, contentSize: SIMD2(Double(sp.contentSize.x), Double(sp.contentSize.y)),
+                          containerSize: container, visibleRows: 0..<0)
+  }
+
+  public mutating func setScrollRefreshable(_ s: Int32, _ on: Bool) {
+    let p = Int(nodes[Int(s)].payload)
+    guard scrolls[p].refreshable != on else { return }
+    scrolls[p].refreshable = on
+    paintGeneration &+= 1
+  }
+
+  /// Refresh скролла с id кончился (решение 5 плана 13).
+  public mutating func bumpRefreshEpoch(scrollID id: UInt32) {
+    guard let s = scrollNode(id: id) else { return }
+    let p = Int(nodes[Int(s)].payload)
+    scrolls[p].refreshEpoch &+= 1
+    paintGeneration &+= 1
   }
 
   /// Строки, которые должны быть построены (решение 5): под смещением скролла-родителя [offset − before,

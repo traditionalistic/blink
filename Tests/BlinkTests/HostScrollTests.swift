@@ -218,4 +218,18 @@ private struct Page2: View {
   let c: ScrollController
   var body: some View { ScrollView { ForEach(0..<60) { _ in Rectangle(fill: .white).frame(height: 50) } }.scrollController(c) }
 }
+
+private struct Pullable: View {
+  var body: some View {
+    ScrollView { ForEach(0..<20) { _ in Rectangle(fill: .white).frame(height: 50) } }.refreshable {}
+  }
+}
+
+@MainActor
+@Test func refreshableScrollGetsARefreshControl() async throws {
+  let (view, _, loop) = try await host { $0.setContent(Pullable()) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(sv.refreshControl != nil)
+}
 #endif

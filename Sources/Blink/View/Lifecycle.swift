@@ -3,6 +3,10 @@
 /// Scene.commit разбирает очередь последним шагом. Только UIActor.
 @UIActor final class SceneHooks {
   private var queue: [@UIActor () -> Void] = []
+  /// Наблюдатели геометрии скроллов по боксу-владельцу (решение 5 плана 13).
+  var watchers: [ObjectIdentifier: ScrollWatcher] = [:]
+  /// Действия pull-to-refresh по id скролла.
+  var refreshers: [UInt32: @UIActor () async -> Void] = [:]
 
   /// nonisolated: Scene заводит очередь в своём nonisolated init.
   nonisolated init() {}

@@ -413,6 +413,7 @@ import Synchronization
     // упасть на его старое смещение из ScrollOffsets при смене version; после publish — уже не ссылается.
     dropFreedScrolls()
     notifyMirror(published: true)
+    evaluateScrollWatchers()
     // ponytail: окно, в котором render thread внутри nextFrame ещё держит буфер, куда UI сейчас начнёт писать, —
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)
@@ -491,6 +492,26 @@ import Synchronization
       i += 1
       guard l.node != RenderTree.none, tree.nodes[Int(l.node)].parent != RenderTree.none else { continue }
       _ = tree.settleList(l.node)
+    }
+  }
+
+  /// После publish (решение 5 плана 13): наблюдатели считают значения по геометрии своих скроллов; сменилось — действие
+  /// в очередь (её разбирает конец commit'а). Без наблюдателей — ничего.
+  private func evaluateScrollWatchers() {
+    guard !hooks.watchers.isEmpty else { return }
+    for w in hooks.watchers.values { w.evaluate(tree.scrollGeometry(w.watchedScroll), into: hooks) }
+  }
+
+  /// Main (UIRefreshControl, решение 5 плана 13): пользователь потянул скролл с id.
+  public nonisolated func beginRefresh(_ id: UInt32) { Task { @UIActor [self] in _ = startRefresh(id) } }
+
+  /// Действие refresh скролла; по его концу эпоха refresh растёт — host снимает спиннер. nil — действия нет.
+  @discardableResult func startRefresh(_ id: UInt32) -> Task<Void, Never>? {
+    guard let action = hooks.refreshers[id] else { return nil }
+    return Task { @UIActor [self] in
+      await action()
+      tree.bumpRefreshEpoch(scrollID: id)
+      schedule()
     }
   }
 }

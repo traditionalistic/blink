@@ -9,6 +9,8 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   let row: (Data.Element) -> Content
   var bottomAnchored = false
   var controller: ScrollController? = nil
+  var watches: [_ScrollWatch] = []
+  var refresh: (@UIActor () async -> Void)? = nil
 
   public init(_ data: Data, id: KeyPath<Data.Element, ID>, estimatedRowHeight: Float = 44,
               @ViewBuilder row: @escaping (Data.Element) -> Content) {
@@ -40,6 +42,22 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
     return l
   }
 
+  /// Как `.onScrollGeometryChange(for:of:action:)` у SwiftUI (решение 5 плана 13): of — выжимка из геометрии скролла,
+  /// action(old, new) — после commit'а, в котором она сменилась (первое значение — точка отсчёта). Звать прямо на List.
+  public func onScrollGeometryChange<T: Equatable>(for _: T.Type, of: @escaping @UIActor (ScrollGeometry) -> T,
+                                                   action: @escaping @UIActor (T, T) -> Void) -> List {
+    var l = self
+    l.watches.append(.make(of, action))
+    return l
+  }
+
+  /// Pull-to-refresh (как `.refreshable` у SwiftUI, решение 5 плана 13): спиннер UIRefreshControl, пока идёт action.
+  public func refreshable(action: @escaping @UIActor () async -> Void) -> List {
+    var l = self
+    l.refresh = action
+    return l
+  }
+
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, _) = r.match(Self.self, node: .scroll) { ListBox(view) }
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: ListBox<Data, ID, Content>.self)
@@ -58,7 +76,7 @@ public struct _ListRow<Content: View>: PrimitiveView {
 }
 
 /// Бокс элемента List: значение view (для пересборки окна без родителя) и его .list-нода.
-final class ListBox<Data: RandomAccessCollection, ID: Hashable, Content: View>: ElementBox {
+final class ListBox<Data: RandomAccessCollection, ID: Hashable, Content: View>: ScrollBox {
   var view: List<Data, ID, Content>
   var list: Int32 = RenderTree.none
   /// id всех строк на прошлой реконсиляции (решение 2 плана 13); пусто до первой.
@@ -102,6 +120,7 @@ extension Reconciler {
         }
       }
     }
+    box.configure(&self, scroll: scroll, watches: v.watches, refresh: v.refresh)
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)
