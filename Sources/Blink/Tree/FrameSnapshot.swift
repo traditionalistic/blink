@@ -53,8 +53,11 @@ public struct FrameSnapshot: Sendable {
     public var offset: SIMD2<Double>
     /// Скролл в RTL (решение 2 плана 10): свежий горизонтальный UIScrollView встаёт в конец контента.
     public var rightToLeft = false
-    /// Отступ над нулём координат UIScrollView (решение 2 плана 13): у List — высота строк над origin (contentInset.top).
+    /// Отступ над нулём координат UIScrollView (решение 2 плана 13): у List — высота строк над origin, верхний отступ
+    /// контента и место под коротким прижатым к низу контентом; у ScrollView — верхний отступ (contentInset.top).
     public var leading: Double = 0
+    /// Отступы контента по вертикали (решение 4 плана 14): x — сверху, y — снизу (contentInset.bottom, индикатор).
+    public var margins: SIMD2<Float> = .zero
     /// Накопленная поправка смещения (решение 3 плана 13): ScrollOffsets прибавляет к смещению main'а то, что main ещё
     /// не применил; main применяет разницу к contentOffset.
     public var shift: SIMD2<Double> = .zero
@@ -75,7 +78,7 @@ public struct FrameSnapshot: Sendable {
     /// кадре прокрутки, и main не должен дёргаться от них.
     public func sameGeometry(_ o: ScrollInfo) -> Bool {
       id == o.id && axis == o.axis && parent == o.parent && origin == o.origin && frame.size == o.frame.size
-        && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading
+        && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading && margins == o.margins
         && shift == o.shift && request == o.request && jump == o.jump && refreshable == o.refreshable
         && refreshEpoch == o.refreshEpoch
     }
@@ -492,13 +495,15 @@ public enum SnapshotBuilder {
     let first = tree.nodes[n].firstChild
     let list = first != RenderTree.none && tree.nodes[Int(first)].kind == .list ? first : RenderTree.none
     var anchor = SIMD2<Double>.zero
-    var leading = 0.0
+    var leading = Double(sp.margins.x)                            // верхний отступ контента (решение 4 плана 14)
     if list != RenderTree.none {
       let l = tree.lists[Int(tree.nodes[Int(list)].payload)]
       let lead = l.lead
       anchor[m] = l.base - lead                                   // координаты UIScrollView: ноль — верх origin
       // Отступ под коротким прижатым к низу контентом (решение 3 плана 13): UIScrollView доезжает до смещения < 0.
-      leading = lead + (l.bottomAnchored ? max(0, Double(frame.size[m]) - l.heights.total) : 0)
+      // Экран — видимая часть под барами (решение 4 плана 14).
+      let extent = Double(frame.size[m]) - Double(sp.margins.x) - Double(sp.margins.y)
+      leading += lead + (l.bottomAnchored ? max(0, extent - l.heights.total) : 0)
     }
     // Призрак (решение 2 плана 9) — не цель прокрутки: в `scrolls` его нет, зеркало UIScrollView снимается. Контент
     // рисуется в op-пространстве объемлющего контекста под смещением, которое видел UIActor.
@@ -522,6 +527,7 @@ public enum SnapshotBuilder {
     out.scrolls.append(FrameSnapshot.ScrollInfo(id: sp.id, axis: sp.axis, parent: parent, frame: frame, origin: origin,
                                                 contentSize: sp.contentSize, anchor: anchor, offset: sp.offset,
                                                 rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft), leading: leading,
+                                                margins: sp.margins,
                                                 shift: sp.shift, request: sp.request, target: sp.target, jump: sp.jump,
                                                 refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch))
     if access == -1 {

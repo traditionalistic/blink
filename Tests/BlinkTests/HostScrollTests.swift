@@ -418,4 +418,24 @@ private struct FarRows: View {
   let c: ScrollController
   var body: some View { List(0..<400, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 60) }.scrollController(c) }
 }
+
+/// Решение 4 плана 14: бары `.safeAreaInset` — отступы контента и индикатора зеркала; List в покое стоит под верхним баром.
+private struct Barred: View {
+  var body: some View {
+    List(0..<50, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }
+      .safeAreaInset(edge: .top) { Rectangle(fill: .black).frame(height: 20) }
+      .safeAreaInset(edge: .bottom) { Rectangle(fill: .black).frame(height: 30) }
+  }
+}
+
+@MainActor
+@Test func mirrorGetsTheBarsAsContentAndIndicatorInsets() async throws {
+  let (view, _, loop) = try await host(size: SIMD2(100, 200)) { $0.setContent(Barred()) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain {
+    sv.contentInset.top == 20 && sv.contentInset.bottom == 30 && sv.contentOffset.y == -20
+      && sv.verticalScrollIndicatorInsets == UIEdgeInsets(top: 20, left: 0, bottom: 30, right: 0)
+  })
+}
 #endif

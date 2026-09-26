@@ -6,17 +6,25 @@ private struct Line: View, Equatable {
   var body: some View { Rectangle(fill: .white).frame(height: id % 2 == 0 ? 30 : 50) }
 }
 
+/// Лента под статус-баром и над композером (решения 2, 4, 5 плана 14): safe area, ignore и inset в работе.
 private struct Chat: View {
   var ids: [Int]
-  var body: some View { List(ids, id: \.self, estimatedRowHeight: 40) { Line(id: $0) }.defaultScrollAnchor(.bottom) }
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 40) { Line(id: $0) }
+      .defaultScrollAnchor(.bottom)
+      .ignoresSafeArea(edges: .top)
+      .safeAreaInset(edge: .bottom) { Rectangle(fill: .white).frame(height: 60) }
+  }
 }
 
 final class ChatBenchmark: XCTestCase {
-  /// Подпроект 13: лента на 1000+ сообщений, прижатая к низу — commit дописки одного и подгрузки 40 сверху.
+  /// Подпроект 13: лента на 1000+ сообщений, прижатая к низу — commit дописки одного и подгрузки 40 сверху. План 14:
+  /// с safe area, `.ignoresSafeArea` и `.safeAreaInset` — settleSafeArea и тихий commit без аллокаций.
   func testChatAppendAndPrepend() async {
-    let (append, prepend) = await Task { @UIActor () -> (Double, Double) in
+    let (append, prepend, settle, quiet, margins) = await Task { @UIActor () -> (Double, Double, Int, Int, SIMD2<Float>) in
       func seconds(_ d: Duration) -> Double { Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18 }
       let s = Scene(viewport: SIMD2(393, 852))
+      s.setSafeArea(Insets(top: 59, leading: 0, bottom: 34, trailing: 0))
       var ids = Array(0..<1000)
       s.setContent(Chat(ids: ids))
       for _ in 0..<6 { s.commit() }
@@ -33,9 +41,22 @@ final class ChatBenchmark: XCTestCase {
         s.setContent(Chat(ids: ids)); s.commit()
         p.append(seconds(ContinuousClock.now - t1))
       }
-      return (a.sorted()[10], p.sorted()[10])
+      // Проход safe area по дереву ленты (ignore + inset → отступы скролла) — на прогретом скретче.
+      var scratch = ContiguousArray<SIMD2<Float>>()
+      s.tree.settleSafeArea(viewport: s.viewport, safe: s.safeArea, keyboard: s.keyboardInset, margins: &scratch)
+      let settle = MallocCounter.mallocs {
+        s.tree.settleSafeArea(viewport: s.viewport, safe: s.safeArea, keyboard: s.keyboardInset, margins: &scratch)
+      }
+      s.commit()
+      let quiet = MallocCounter.mallocs { _ = s.commit() }
+      let margins = s.tree.scrolls.first { $0.node != RenderTree.none }!.margins
+      return (a.sorted()[10], p.sorted()[10], settle, quiet, margins)
     }.value
     print("chat 1k: append commit median \(append * 1000) ms, prepend 40 median \(prepend * 1000) ms")
+    print("chat 1k safe area: settle allocs \(settle), quiet commit allocs \(quiet)")
+    XCTAssertEqual(margins, SIMD2(59, 60), "лента без отступов: settle мерили вхолостую")
+    XCTAssertEqual(settle, 0, "settleSafeArea аллоцирует")
+    XCTAssertEqual(quiet, 0, "тихий commit с safe area аллоцирует")
     #if os(iOS) && !targetEnvironment(simulator)
     XCTAssertLessThan(append, 0.004, "chat 1k: append commit > 4 ms")
     XCTAssertLessThan(prepend, 0.004, "chat 1k: prepend commit > 4 ms")

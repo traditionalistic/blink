@@ -92,7 +92,7 @@ extension Scene {
   }
 
   /// К краю скролла s: у List — первая/последняя строка; у ScrollView — начало/конец контента (в RTL начало
-  /// горизонтального — справа).
+  /// горизонтального — справа), по вертикали — с отступами контента (решение 4 плана 14): край не уходит под бар.
   func scrollEdge(_ s: Int32, _ edge: Edge, animated: Bool) {
     precondition(!committing, "прокрутка во время реконсиляции: дерево выменяно в Reconciler")
     syncScrolls()
@@ -112,8 +112,8 @@ extension Scene {
     let rtl = tree.nodes[Int(s)].flags.contains(.rightToLeft)
     var t = sp.offset
     switch edge {
-    case .top: t.y = 0
-    case .bottom: t.y = max(0, Double(sp.contentSize.y - size.y))
+    case .top: t.y = -Double(sp.margins.x)
+    case .bottom: t.y = max(-Double(sp.margins.x), Double(sp.contentSize.y - size.y + sp.margins.y))
     case .leading: t.x = rtl ? end : 0
     case .trailing: t.x = rtl ? 0 : end
     }

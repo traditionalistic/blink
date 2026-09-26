@@ -31,6 +31,9 @@ public struct SafeAreaPayload: Sendable {
   public enum Mode: Equatable, Sendable {
     /// `.ignoresSafeArea`: расширить до края экрана на касающихся краях.
     case ignore(edges: Edge.Set, regions: SafeAreaRegions)
+    /// `.safeAreaInset(edge:)`: бар — следующий живой сосед ноды; его высота + spacing — отступ контента касающимся
+    /// скроллам содержимого, без них — отступ ноды на этом крае.
+    case inset(edge: VerticalEdge, spacing: Float)
   }
   public internal(set) var node: Int32
   public internal(set) var mode: Mode
@@ -53,9 +56,16 @@ extension RenderTree {
     }
   }
 
-  /// Нужен ли проход settleSafeArea: есть записи. (Task 2 добавит: или у скролла остались отступы — запись удалили,
-  /// их надо снять.)
-  public var hasSafeAreaWork: Bool { safeAreas.count > freeSafeAreas.count }
+  /// Нужен ли проход settleSafeArea: есть записи или у живого скролла остались отступы (записи удалили — снять). O(скроллов).
+  public var hasSafeAreaWork: Bool {
+    if safeAreas.count > freeSafeAreas.count { return true }
+    var s = 0
+    while s < scrolls.count {
+      if scrolls[s].node != RenderTree.none, scrolls[s].margins != .zero { return true }
+      s += 1
+    }
+    return false
+  }
 
   /// Рамка ноды в координатах сцены по раскладке (без `.offset` и трансформов); nil — нода внутри скролла.
   public func sceneFrame(_ i: Int32) -> Rect? {
@@ -95,7 +105,18 @@ extension RenderTree {
                                    keyboard: keyboard)
           want = Insets(top: -depth.top, leading: -(rtl ? depth.trailing : depth.leading), bottom: -depth.bottom,
                         trailing: -(rtl ? depth.leading : depth.trailing))
-          // Task 2: глубина верха/низа — в отступы скроллов содержимого, касающихся этих краёв.
+          // Глубина верха/низа — в отступы скроллов содержимого, касающихся этих краёв (как contentInsetAdjustment UIKit).
+          let child = live(nodes[Int(n)].firstChild)
+          if child != RenderTree.none {
+            if depth.top > 0 { _ = edgeScrolls(child, top: true, amount: depth.top, into: &scratch) }
+            if depth.bottom > 0 { _ = edgeScrolls(child, top: false, amount: depth.bottom, into: &scratch) }
+          }
+        case .inset(let edge, let spacing):
+          let bar = live(nodes[Int(n)].nextSibling)
+          let h = bar == RenderTree.none || frames[Int(bar)].size.y <= 0 ? 0 : frames[Int(bar)].size.y + spacing
+          let child = live(nodes[Int(n)].firstChild)
+          let found = h > 0 && child != RenderTree.none && edgeScrolls(child, top: edge == .top, amount: h, into: &scratch)
+          if h > 0, !found { if edge == .top { want.top = h } else { want.bottom = h } }
         }
       }
       if layoutProps[Int(n)].padding != want {
@@ -105,8 +126,34 @@ extension RenderTree {
         changed = true
       }
     }
-    // Task 2: применить scratch к scrolls (setScrollMargins).
+    s = 0
+    while s < scrolls.count {
+      if scrolls[s].node != RenderTree.none, scrolls[s].margins != scratch[s] { setScrollMargins(scrolls[s].node, scratch[s]) }
+      s += 1
+    }
     return changed
+  }
+
+  /// Вертикальные скроллы поддерева c, касающиеся края (top — верх c, иначе низ): им amount в отступ этого края. Спуск —
+  /// только в детей, касающихся края (±0.5 pt в координатах родителя); в скролл не заходит, горизонтальный пропускает.
+  /// true — нашёлся хоть один. Без аллокаций (рекурсия по глубине дерева).
+  mutating func edgeScrolls(_ c: Int32, top: Bool, amount m: Float, into scratch: inout ContiguousArray<SIMD2<Float>>) -> Bool {
+    let n = Int(c)
+    if nodes[n].kind == .scroll {
+      let p = Int(nodes[n].payload)
+      guard scrolls[p].axis == .vertical else { return false }
+      if top { scratch[p].x += m } else { scratch[p].y += m }
+      return true
+    }
+    let h = frames[n].size.y
+    var found = false
+    var k = live(nodes[n].firstChild)
+    while k != RenderTree.none {
+      let f = frames[Int(k)]
+      if top ? f.origin.y <= 0.5 : f.maxY >= h - 0.5 { found = edgeScrolls(k, top: top, amount: m, into: &scratch) || found }
+      k = live(nodes[Int(k)].nextSibling)
+    }
+    return found
   }
 
   /// Глубина расширения по физическим краям (leading — левый): край, которого рамка касается (±0.5 pt от края безопасной

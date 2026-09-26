@@ -24,14 +24,17 @@ public struct ScrollGeometry: Equatable, Sendable {
   public var containerSize: SIMD2<Double>
   /// List — строки, пересекающие видимую часть; ScrollView — пусто.
   public var visibleRows: Range<Int>
-  public init(contentOffset: SIMD2<Double>, contentSize: SIMD2<Double>, containerSize: SIMD2<Double>, visibleRows: Range<Int>) {
+  /// Отступы контента (бары, safe area; решение 4 плана 14): x — сверху, y — снизу, как contentInset UIScrollView.
+  public var contentInsets: SIMD2<Double>
+  public init(contentOffset: SIMD2<Double>, contentSize: SIMD2<Double>, containerSize: SIMD2<Double>, visibleRows: Range<Int>,
+              contentInsets: SIMD2<Double> = .zero) {
     self.contentOffset = contentOffset; self.contentSize = contentSize; self.containerSize = containerSize
-    self.visibleRows = visibleRows
+    self.visibleRows = visibleRows; self.contentInsets = contentInsets
   }
-  /// Сколько контента ниже видимой части (по вертикали).
-  public var distanceToBottom: Double { contentSize.y - containerSize.y - contentOffset.y }
-  /// У верха (по вертикали, до 1 pt).
-  public var isAtTop: Bool { contentOffset.y <= 1 }
+  /// Сколько контента ниже видимой части над нижним отступом (по вертикали).
+  public var distanceToBottom: Double { contentSize.y + contentInsets.y - containerSize.y - contentOffset.y }
+  /// У верха под верхним отступом (по вертикали, до 1 pt).
+  public var isAtTop: Bool { contentOffset.y <= -contentInsets.x + 1 }
   /// У низа (по вертикали, до 1 pt).
   public var isAtBottom: Bool { distanceToBottom <= 1 }
 }
@@ -59,6 +62,9 @@ public struct ScrollPayload: Sendable {
   /// Pull-to-refresh (решение 5 плана 13): есть ли действие и сколько раз оно закончилось (main снимает спиннер).
   public internal(set) var refreshable = false
   public internal(set) var refreshEpoch: UInt32 = 0
+  /// Отступы контента по вертикали (решение 4 плана 14): x — сверху, y — снизу; пишет settleSafeArea. Видимая часть под
+  /// барами — [верх + x, низ − y].
+  public internal(set) var margins: SIMD2<Float> = .zero
 }
 
 /// Side-массив .list-нод (решение 5). Дети ноды — строки first..<first+built по порядку; их frames отсчитаны от
@@ -218,6 +224,30 @@ extension RenderTree {
     paintGeneration &+= 1
   }
 
+  /// Отступы контента скролла s (решение 4 плана 14). ScrollView у верха остаётся у верха — смещение едет поправкой
+  /// (shift), контент не уходит под бар; List доводит settleList по якорю и краю.
+  public mutating func setScrollMargins(_ s: Int32, _ m: SIMD2<Float>) {
+    let p = Int(nodes[Int(s)].payload)
+    let old = scrolls[p].margins
+    guard old != m else { return }
+    scrolls[p].margins = m
+    let c = nodes[Int(s)].firstChild
+    let isList = c != RenderTree.none && nodes[Int(c)].kind == .list
+    if !isList, scrolls[p].axis == .vertical, scrolls[p].offset.y <= -Double(old.x) + 0.5 {
+      let d = -Double(m.x) - scrolls[p].offset.y
+      if abs(d) >= 0.01 { scrolls[p].offset.y += d; scrolls[p].shift.y += d }
+    }
+    paintGeneration &+= 1
+  }
+
+  /// Видимая часть List под барами (решение 4 плана 14): высота без отступов и верхний отступ. Координаты y' = y + top —
+  /// от верха видимой части; края и якорь считаются в них, как раньше без отступов.
+  private func listViewport(_ i: Int32) -> (extent: Double, top: Double) {
+    let s = nodes[Int(i)].parent
+    let m = scrolls[Int(nodes[Int(s)].payload)].margins
+    return (Double(frames[Int(s)].size.y) - Double(m.x) - Double(m.y), Double(m.x))
+  }
+
   /// .list-нода — строки List (решение 5). Должна быть единственным ребёнком вертикальной .scroll.
   public mutating func makeList(count: Int = 0, estimate: Float = 44) -> Int32 {
     let n = makeNode(.list)
@@ -284,10 +314,10 @@ extension RenderTree {
     let p = Int(nodes[Int(i)].payload)
     let l = lists[p]
     let s = nodes[Int(i)].parent
-    let extent = Double(frames[Int(s)].size.y)
+    let (extent, top) = listViewport(i)
     let total = l.heights.total
     let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
-    let y = scrolls[Int(nodes[Int(s)].payload)].offset.y + l.lead
+    let y = scrolls[Int(nodes[Int(s)].payload)].offset.y + l.lead + top
     if l.bottomAnchored && y + extent >= total - 1 {
       lists[p].edge = 1
       lists[p].anchorDelta = y - hi
@@ -314,7 +344,7 @@ extension RenderTree {
     let l = lists[p]
     let s = nodes[Int(i)].parent
     let sp = Int(nodes[Int(s)].payload)
-    let extent = Double(frames[Int(s)].size.y)
+    let (extent, top) = listViewport(i)
     let total = l.heights.total
     let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
     let want: Double
@@ -327,7 +357,7 @@ extension RenderTree {
       let raw = l.heights.prefix(row) + (h - extent) * Double(l.anchorUnit) + l.anchorDelta
       want = l.anchorFree ? raw : min(max(raw, lo), hi)
     }
-    let d = want - (scrolls[sp].offset.y + l.lead)
+    let d = want - (scrolls[sp].offset.y + l.lead + top)
     guard abs(d) >= 0.01 else { return false }
     scrolls[sp].offset.y += d
     scrolls[sp].shift.y += d
@@ -335,15 +365,16 @@ extension RenderTree {
     return true
   }
 
-  /// y верха видимой части (координаты от строки 0), при котором строка row стоит в доле anchorY экрана (0 — верх строки у
-  /// верха, 1 — низ строки у низа, 0.5 — посередине), зажатый в допустимое (решение 4 плана 13).
+  /// y верха рамки скролла (координаты от строки 0), при котором строка row стоит в доле anchorY экрана (0 — верх строки у
+  /// верха, 1 — низ строки у низа, 0.5 — посередине), зажатый в допустимое (решение 4 плана 13). Экран — видимая часть
+  /// под барами (решение 4 плана 14): её верх ниже рамки на верхний отступ.
   public func listTarget(_ i: Int32, row: Int, anchorY: Float) -> Double {
     let l = lists[Int(nodes[Int(i)].payload)]
-    let extent = Double(frames[Int(nodes[Int(i)].parent)].size.y)
+    let (extent, top) = listViewport(i)
     let total = l.heights.total
     let y = l.heights.prefix(row) - (extent - Double(l.heights.heights[row])) * Double(anchorY)
     let lo = l.bottomAnchored ? min(0, total - extent) : 0
-    return min(max(y, lo), max(lo, total - extent))
+    return min(max(y, lo), max(lo, total - extent)) - top
   }
 
   /// Якорь на строку (решение 4 плана 13): доля anchorY строки — в той же доле экрана (при любых замерах этой строки и
@@ -351,10 +382,10 @@ extension RenderTree {
   public mutating func setListAnchor(_ i: Int32, row: Int, anchorY: Float) {
     let p = Int(nodes[Int(i)].payload)
     let l = lists[p]
-    let extent = Double(frames[Int(nodes[Int(i)].parent)].size.y)
+    let (extent, top) = listViewport(i)
     let total = l.heights.total
     let lo = l.bottomAnchored ? min(0, total - extent) : 0, hi = max(lo, total - extent)
-    let y = listTarget(i, row: row, anchorY: anchorY)
+    let y = listTarget(i, row: row, anchorY: anchorY) + top
     lists[p].anchorRow = Int32(row)
     lists[p].anchorUnit = anchorY
     lists[p].anchorFree = false                                   // программный якорь: цель зажата в допустимое
@@ -402,7 +433,7 @@ extension RenderTree {
     let n = l.heights.count
     guard l.pendingRow >= 0, n > 0 else { return }
     let s = nodes[Int(i)].parent
-    let extent = Double(frames[Int(s)].size.y)
+    let extent = listViewport(i).extent
     let row = l.pendingEdge > 0 ? n - 1 : l.pendingEdge < 0 ? 0 : Int(l.pendingRow)
     guard extent > 0, row < n else { return }
     let y = listTarget(i, row: row, anchorY: l.pendingAnchor) - l.lead
@@ -426,6 +457,7 @@ extension RenderTree {
     let sp = scroll(s)
     let size = frames[Int(s)].size
     let container = SIMD2(Double(size.x), Double(size.y))
+    let insets = SIMD2(Double(sp.margins.x), Double(sp.margins.y))
     let c = nodes[Int(s)].firstChild
     if c != RenderTree.none, nodes[Int(c)].kind == .list {
       let l = list(c)
@@ -435,10 +467,10 @@ extension RenderTree {
         rows = l.heights.index(at: max(0, y))..<(l.heights.index(at: max(0, y + container.y - 0.001)) + 1)
       }
       return ScrollGeometry(contentOffset: SIMD2(sp.offset.x, y), contentSize: SIMD2(container.x, l.heights.total),
-                            containerSize: container, visibleRows: rows)
+                            containerSize: container, visibleRows: rows, contentInsets: insets)
     }
     return ScrollGeometry(contentOffset: sp.offset, contentSize: SIMD2(Double(sp.contentSize.x), Double(sp.contentSize.y)),
-                          containerSize: container, visibleRows: 0..<0)
+                          containerSize: container, visibleRows: 0..<0, contentInsets: insets)
   }
 
   public mutating func setScrollRefreshable(_ s: Int32, _ on: Bool) {

@@ -354,9 +354,12 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if v.frame != f { v.frame = f }
       let cs = CGSize(width: CGFloat(info.contentSize.x), height: CGFloat(info.contentSize.y))
       if v.contentSize != cs { v.contentSize = cs }
-      // Отступ над нулём координат (решение 2 плана 13): строки List над origin и место под коротким контентом.
-      let inset = UIEdgeInsets(top: CGFloat(info.leading), left: 0, bottom: 0, right: 0)
+      // Отступ над нулём координат (решение 2 плана 13): строки List над origin и место под коротким контентом; плюс
+      // отступы контента под бары (решение 4 плана 14) — верхний уже в leading, нижний и индикатор — из margins.
+      let inset = UIEdgeInsets(top: CGFloat(info.leading), left: 0, bottom: CGFloat(info.margins.y), right: 0)
       if v.contentInset != inset { v.contentInset = inset }
+      let indicators = UIEdgeInsets(top: CGFloat(info.margins.x), left: 0, bottom: CGFloat(info.margins.y), right: 0)
+      if v.verticalScrollIndicatorInsets != indicators { v.verticalScrollIndicatorInsets = indicators }
       v.axis = info.axis
       v.alwaysBounceVertical = info.axis == .vertical
       v.alwaysBounceHorizontal = info.axis == .horizontal

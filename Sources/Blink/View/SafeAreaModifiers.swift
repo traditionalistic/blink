@@ -27,3 +27,27 @@ extension View {
     .init(mode: .ignore(edges: edges, regions: regions), content: self)
   }
 }
+
+/// `.safeAreaInset(edge:)` (решение 5 плана 14): бар у края поверх содержимого; вертикальные скроллы содержимого,
+/// касающиеся края, получают высоту бара отступом контента (лента уходит под бар), без скроллов — содержимое над баром.
+public struct _SafeAreaInsetModifier<Content: View, Bar: View>: View {
+  let edge: VerticalEdge
+  let spacing: Float
+  let content: Content
+  let bar: Bar
+  public var body: some View {
+    ZStack(alignment: edge == .top ? .top : .bottom) {
+      _SafeAreaModifier(mode: .inset(edge: edge, spacing: spacing), content: content)
+      bar
+    }
+  }
+}
+
+extension View {
+  /// Как `.safeAreaInset(edge:spacing:content:)` у SwiftUI — только верх и низ. ponytail: внутри скролла отступа нет
+  /// (бар поверх).
+  public func safeAreaInset<Bar: View>(edge: VerticalEdge, spacing: Float = 0,
+                                       @ViewBuilder content: () -> Bar) -> _SafeAreaInsetModifier<Self, Bar> {
+    .init(edge: edge, spacing: spacing, content: self, bar: content())
+  }
+}
