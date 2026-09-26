@@ -89,6 +89,25 @@ private typealias Step = FrameBatches.Step
   #expect(f.transparent.isEmpty && f.opaque.isEmpty)
 }
 
+/// Смешанный порядок слоя 0 (доп. тест обзора финальной волны плана 12): группа, подложка, снова группа — сегменты
+/// слоя 0 рвутся захватом подложки, и обе группы рисуются раньше своих сегментов кадра (ребёнок в `layers` позже
+/// родителя — его текстура готова к композиту), в порядке убывания индекса слоя.
+@Test func mixedLayer0OrderingInterleavesGroupsAndABackdrop() {
+  var list = DisplayList()
+  list.pushGroup(opacity: 0.5, blur: 0)                // слой 1
+  list.addRect(rect(0, 0, 10, 10))
+  list.popGroup(scale: 1)
+  list.addBackdrop(Rect(x: 0, y: 0, width: 20, height: 20), shape: nil, blur: 2, saturation: 1, opacity: 1, scale: 1)   // слой 2
+  list.pushGroup(opacity: 0.5, blur: 0)                // слой 3
+  list.addRect(rect(0, 0, 10, 10))
+  list.popGroup(scale: 1)
+  var f = FrameBatches()
+  BatchBuilder.build(list, into: &f)
+  // Сегменты: 0 — кадр до подложки, 1 — первая группа, 2 — кадр после захвата, 3 — вторая группа.
+  #expect(f.steps == [Step(kind: .draw, index: 3), Step(kind: .draw, index: 1), Step(kind: .draw, index: 0),
+                      Step(kind: .capture, index: 2), Step(kind: .draw, index: 2)])
+}
+
 @Test func blurredGroupIsBlurredAfterItsLastSegment() {
   var list = DisplayList()
   list.pushGroup(opacity: 1, blur: 4)

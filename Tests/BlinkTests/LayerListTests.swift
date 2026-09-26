@@ -83,3 +83,23 @@ private func rect(_ x: Float, _ y: Float, _ w: Float, _ h: Float) -> RectInstanc
   #expect(list.layers.count == 3)   // вне clip'а — ничего
   list.popClip()
 }
+
+@Test func backdropRegionIsBoundedByTheClipAndTheScreen() {
+  var list = DisplayList()
+  list.pushClip(Rect(x: 0, y: 0, width: 100, height: 100))
+  list.addBackdrop(Rect(x: 0, y: -5000, width: 100, height: 20000), shape: nil, blur: 2, saturation: 1, opacity: 1, scale: 1)
+  list.popClip()
+  #expect(list.layers[1].rect == Rect(x: -6, y: -6, width: 112, height: 112))
+  list.screen = Rect(x: 0, y: 0, width: 50, height: 50)
+  list.addBackdrop(Rect(x: 0, y: 0, width: 1000, height: 1000), shape: nil, blur: 0, saturation: 1, opacity: 1, scale: 1)
+  #expect(list.layers[2].rect == Rect(x: 0, y: 0, width: 50, height: 50))
+}
+
+@Test func groupLayerIsBoundedByTheScreen() {
+  var list = DisplayList()
+  list.screen = Rect(x: 0, y: 0, width: 50, height: 50)
+  list.pushGroup(opacity: 0.5, blur: 0)
+  list.addRect(RectInstance(origin: .zero, size: SIMD2(500, 500), color0: SIMD4(1, 1, 1, 1)))
+  list.popGroup(scale: 1)
+  #expect(list.layers[1].rect == Rect(x: 0, y: 0, width: 50, height: 50))
+}

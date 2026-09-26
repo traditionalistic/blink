@@ -7,6 +7,13 @@ private func rect(_ x: Float, _ y: Float, _ w: Float, _ h: Float, _ c: SIMD4<Flo
 }
 private let red = SIMD4<Float>(1, 0, 0, 1), blue = SIMD4<Float>(0, 0, 1, 1), white = SIMD4<Float>(1, 1, 1, 1)
 
+// В симуляторе нет Metal 3 (см. ClipShapePixelTests.swift) — bindless-таблица текстур там не работает.
+#if targetEnvironment(simulator)
+private let onSimulator = true
+#else
+private let onSimulator = false
+#endif
+
 @Test func groupOpacityDoesNotShowTheOverlap() throws {
   let honest = try PixelHarness.render(size: (40, 20)) { list in
     list.pushGroup(opacity: 0.5, blur: 0)
@@ -80,6 +87,22 @@ private let red = SIMD4<Float>(1, 0, 0, 1), blue = SIMD4<Float>(0, 0, 1, 1), whi
   #expect(p[10, 20].r > 245 && p[30, 20].r < 10)
 }
 
+/// Пин на bindTextures в оффскрин-проходах (доп. тест обзора финальной волны плана 12): квад с bindless-текстурой
+/// внутри группы должен видеть таблицу текстур в своём собственном render pass'е, не только в проходе кадра.
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func groupCompositesATexturedQuad() throws {
+  let ctx = try MetalContext.make()
+  let renderer = try Renderer(context: ctx)
+  let tex = PixelHarness.makeTexture(ctx.device, width: 1, height: 1, bgra: [255, 255, 255, 255])
+  let slot = renderer.textures.register(tex)
+  let p = try PixelHarness.render(size: (20, 20), renderer: renderer) { list in
+    list.pushGroup(opacity: 0.5, blur: 0)
+    list.addQuad(QuadInstance(origin: .zero, size: SIMD2(20, 20), slot: slot))
+    list.popGroup(scale: 1)
+  }
+  #expect(near(p[10, 10], 128, 128, 128, tol: 3))
+}
+
 @Test func layerTexturesAreReusedFromFrameToFrame() throws {
   let renderer = try Renderer(context: MetalContext.make())
   for _ in 0..<3 {
@@ -90,4 +113,15 @@ private let red = SIMD4<Float>(1, 0, 0, 1), blue = SIMD4<Float>(0, 0, 1, 1), whi
     }
   }
   #expect(renderer.pool.count == 1)
+}
+
+@Test func texturePoolCapsItsEntries() throws {
+  let pool = TexturePool(device: MTLCreateSystemDefaultDevice()!)
+  var i = 0
+  while i < 70 {
+    _ = pool.acquire(width: 64 * (i + 1), height: 64, depth: false)
+    i += 1
+  }
+  pool.endFrame()
+  #expect(pool.count == 64)
 }

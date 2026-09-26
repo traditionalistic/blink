@@ -56,7 +56,18 @@ private struct Probe: _Island {
   #expect(snap.ops.map(\.kind) == [.backdrop, .rect])
   let e = snap.effects[Int(snap.ops[0].paint)]
   #expect(e.blur == Material.regular.radius && e.saturation == Material.regular.saturation && e.radii == SIMD4(repeating: 10))
-  #expect(e.frame.size == SIMD2(60, 30) && snap.paint[Int(snap.ops[1].paint)].fill == Material.regular.tint)
+  #expect(snap.ops[0].frame.size == SIMD2(60, 30) && snap.paint[Int(snap.ops[1].paint)].fill == Material.regular.tint)
+}
+
+@Test @UIActor func reduceTransparencyMakesMaterialsOpaqueWithoutBackdrop() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Rectangle(fill: .clear).frame(width: 60, height: 30).background(.regular, cornerRadius: 10))
+  s.commit()
+  #expect(s.source.snapshot.ops.map(\.kind) == [.backdrop, .rect])
+  s.updateEnvironment { $0.accessibilityReduceTransparency = true }
+  s.commit()
+  let snap = s.source.snapshot
+  #expect(snap.ops.map(\.kind) == [.rect] && snap.paint[Int(snap.ops[0].paint)].fill.a == 1)
 }
 
 @Test @UIActor func islandInsideAGroupKeepsItsFullOpacity() {
@@ -83,6 +94,26 @@ private struct Probe: _Island {
           && list.layers[2].saturation == Material.thin.saturation)
   let composite = list.quads[Int(list.items[Int(list.layers[2].item)].index)]
   #expect(composite.shape != 0 && list.shapes[Int(composite.shape)].radii == SIMD4(repeating: 8))
+}
+
+@Test @UIActor func groupInsideAScrollViewFollowsTheScrollDelta() {
+  // 50-pt распорка держит карточку внутри clip'а viewport'а при обоих сдвигах — иначе рамка слоя обрезана по y = 0 в обоих.
+  let snap = snapshot(
+    ScrollView {
+      VStack {
+        Rectangle(fill: .white).frame(height: 50)
+        Rectangle(fill: .white).frame(height: 40).compositingGroup().opacity(0.5)
+        Rectangle(fill: .white).frame(height: 400)
+      }
+    })
+  var a = DisplayList(), b = DisplayList()
+  DisplayListBuilder.build(snap, into: &a)
+  DisplayListBuilder.build(snap, scrollDeltas: [SIMD2(0, 30)], into: &b)
+  #expect(b.layers[1].rect.origin.y == a.layers[1].rect.origin.y - 30)
+  for r in [a.layers[1].rect, b.layers[1].rect] {
+    #expect(r.origin.x == r.origin.x.rounded() && r.origin.y == r.origin.y.rounded())
+    #expect(r.size.x == r.size.x.rounded() && r.size.y == r.size.y.rounded())
+  }
 }
 
 @Test @UIActor func blurRadiusAnimates() {
