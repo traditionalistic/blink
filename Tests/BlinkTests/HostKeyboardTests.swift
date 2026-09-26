@@ -65,8 +65,11 @@ private struct Card: View {
   ])
 }
 
-/// Уведомления клавиатуры глобальны: host'ы здесь высотой 844 — больше, чем у host'ов других тестов (≤ 400), и
-/// уведомление, дошедшее до тех, их не задевает; между собой тесты идут по очереди, каждый кончается keyboardWillHide.
+/// Решение R2 доводки плана 13: уведомления клавиатуры глобальны и доходят до КАЖДОГО живого host'а, в том числе
+/// маленьких host'ов других тестов (≤ 400, вне окна) — keyboardWillHide безусловно сбрасывает вставку сцены каждого
+/// из них в 0; keyboardWillChangeFrame таким host'ам без окна даёт 0 (overlap(ofKeyboard:in:) считает по bounds,
+/// а не по экрану — маленький bounds с клавиатурой screen-координат не пересекается), так что их не задевает не
+/// уведомление, а геометрия. Между собой тесты этого файла идут по очереди, каждый кончается keyboardWillHide.
 @Suite(.serialized) @MainActor struct HostKeyboardTests {
   @Test func keyboardNotificationsDriveSceneInset() async throws {
     let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Rectangle(fill: .white)) }

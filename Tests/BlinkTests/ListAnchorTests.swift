@@ -20,6 +20,13 @@ private struct Chat: View {
   return (scroll, s.tree.children(of: scroll)[0])
 }
 
+/// Как `Chat`, но с программной прокруткой (решение 4 плана 13) — для сценария R3 со «строкой в ожидании».
+private struct ControlledChat: View {
+  var ids: [Int]
+  let c: ScrollController
+  var body: some View { List(ids, id: \.self, estimatedRowHeight: 25) { Msg(id: $0) }.scrollController(c) }
+}
+
 @UIActor private final class AppearLog { var ids: [Int] = [] }
 
 private struct LoggedChat: View {
@@ -195,4 +202,51 @@ private struct LoggedChat: View {
   l = s.tree.list(list)
   let row = ids.firstIndex(of: id)!
   #expect(abs(l.heights.prefix(row) - (s.tree.scroll(scroll).offset.y + l.lead) - screenY) < 0.01)
+}
+
+/// Решение R3 доводки плана 13 (дополняет M5 — ListIdentityTests.replacingAllRowsResetsTheOriginAndTheAnchor):
+/// прижатая к низу List, прокрученная в середину (край снят), при полной замене данных (ни один старый id не
+/// уцелел) открывается заново у своего края — низа, а не «повисает» посередине пустого нового контента — и без
+/// нового номера анимированной прокрутки (перезапроса к строке 0 не было).
+@Test @UIActor func fullyReplacingRowsMidScrollReopensAtTheBottomWhenBottomAnchored() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<100))); settle(s)                     // bottom: true по умолчанию
+  let (scroll, list) = nodes(s)
+  userScroll(s, to: s.tree.scroll(scroll).offset.y - 400)
+  #expect(s.tree.list(list).edge == 0)                                    // край снят — где-то в середине
+  let requestBefore = s.tree.scroll(scroll).request
+  s.setContent(Chat(ids: Array(1000..<1030))); settle(s)                  // ни один id не уцелел
+  let l = s.tree.list(list)
+  #expect(l.edge == 1 && abs(bottomGap(s)) < 0.01 && l.origin == 0 && l.anchorRow == 0)
+  #expect(s.tree.scroll(scroll).request == requestBefore)
+}
+
+/// Та же замена у списка, прижатого к верху (`.defaultScrollAnchor(.top)`, как по умолчанию): открывается у верха —
+/// смещение 0, не за концом пустого нового контента.
+@Test @UIActor func fullyReplacingRowsMidScrollReopensAtTheTopWhenNotBottomAnchored() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Chat(ids: Array(0..<100), bottom: false)); settle(s)
+  let (scroll, list) = nodes(s)
+  userScroll(s, to: 400)
+  #expect(s.tree.list(list).edge == 0)
+  s.setContent(Chat(ids: Array(1000..<1030), bottom: false)); settle(s)
+  let l = s.tree.list(list)
+  #expect(l.edge == -1 && s.tree.scroll(scroll).offset.y == 0 && l.origin == 0 && l.anchorRow == 0)
+}
+
+/// Решение R3: полная замена данных со «строкой в ожидании» анимированной прокрутки — снимается (pendingRow == −1),
+/// без нового запроса: цель была в прежних id, которых больше нет — новый запрос к строке 0 был бы виден пользователю
+/// незапрошенным скачком.
+@Test @UIActor func fullyReplacingRowsCancelsAPendingAnimatedRowRequest() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(ControlledChat(ids: Array(0..<500), c: c)); settle(s)
+  let (scroll, list) = nodes(s)
+  c.scrollTo(id: 300, animated: true); s.commit()
+  #expect(s.tree.list(list).pendingRow >= 0)
+  let requestBefore = s.tree.scroll(scroll).request
+  s.setContent(ControlledChat(ids: Array(1000..<1500), c: c)); settle(s)
+  let l = s.tree.list(list)
+  #expect(l.pendingRow == -1 && s.tree.scroll(scroll).request == requestBefore)
+  #expect(l.edge == -1 && l.origin == 0 && l.anchorRow == 0)               // верх по умолчанию (без .defaultScrollAnchor)
 }

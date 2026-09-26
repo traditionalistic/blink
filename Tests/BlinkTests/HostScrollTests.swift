@@ -339,23 +339,83 @@ private struct Older: View {
   #expect(st.edge == -1 && st.offset == Double(sv.contentOffset.y) && sv.contentOffset.y == -sv.contentInset.top)
 }
 
-/// Решение C1: клавиатура при прижатой к низу List — рамка ужимается и растёт обратно (UIKit зажимает), List у низа на
-/// обеих сторонах. Вставка — прямо сцене: уведомление клавиатуры дошло бы до всех живых host'ов параллельных тестов.
-/// Их уведомления доходят и сюда (host вне окна — вставка 0), поэтому после паузы проверяется инвариант прижатия при
-/// той рамке, что вышла: низ контента у низа, UIActor видит то же смещение.
+/// Решение C1 (детерминизм — R2 доводки плана 13): клавиатура при прижатой к низу List — рамка ужимается и растёт
+/// обратно (UIKit зажимает), List у низа на обеих сторонах. Вставка — прямо сцене; host отписан от глобальных
+/// уведомлений клавиатуры сразу после host() (решение R2), иначе уведомление от параллельного теста этого файла
+/// (`showKeyboard`/`hideKeyboard` в HostKeyboardTests.swift — NotificationCenter общий) могло бы дописать вставку сцены
+/// поверх той, что задаёт этот тест, и он прошёл бы даже без перехода show/hide. Геометрия — как у пробника
+/// (100 строк × 20, host 100×100, прижат к низу): 1900 в покое, 1940 при вставке 40.
 @MainActor
 @Test func pinnedListStaysPinnedAcrossKeyboardShowAndHide() async throws {
   let (view, scene, loop) = try await host { $0.setContent(Anchored(ids: Array(0..<100))) }
   defer { loop.stop() }
+  NotificationCenter.default.removeObserver(view, name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+  NotificationCenter.default.removeObserver(view, name: UIResponder.keyboardWillHideNotification, object: nil)
   let sv = try #require(view.scrollViews.values.first)
   #expect(await eventuallyOnMain { sv.contentOffset.y == 1900 })
   for inset: Float in [40, 0] {
     await Task { @UIActor in scene.setKeyboardInset(inset, duration: 0) }.value
-    _ = await eventuallyOnMain { sv.frame.height == CGFloat(100 - inset) && sv.contentOffset.y == CGFloat(1900 + inset) }
+    #expect(await eventuallyOnMain { sv.frame.height == CGFloat(100 - inset) && sv.contentOffset.y == CGFloat(1900 + inset) })
     try await Task.sleep(for: .milliseconds(100))
     let (st, kb) = await Task { @UIActor in (listEdge(scene), scene.keyboardInset) }.value
     #expect(sv.contentOffset.y == 2000 - sv.frame.height && st.offset == Double(sv.contentOffset.y) && st.edge == 1,
             "inset \(inset) (сцена \(kb)): рамка \(sv.frame.height), main \(sv.contentOffset.y), UIActor \(st.offset), край \(st.edge)")
   }
+}
+
+/// Решение R1 доводки плана 13: перезапрос анимированной прокрутки посреди прежней ноги — UIKit шлёт
+/// scrollViewDidEndScrollingAnimation ПРЕРВАННОЙ анимации СИНХРОННО внутри setContentOffset(animated:) новой ноги;
+/// без сброшенного заранее requestAnimating делегат увидел бы флаг ещё поднятым от прежней ноги и завершил бы
+/// прокрутку немедленно, не доехав до новой цели (было: посадка далеко от строки). Настоящий (асинхронный) конец
+/// анимации бывает только в окне — host здесь в UIWindow, а анимацию UIKit «катает» сам тест кадрами (сдвигами
+/// contentOffset), как палец, — так же, как реальные касания не синтезируются в этом тестовом окружении.
+@MainActor
+@Test func reRequestMidAnimationDoesNotFinishEarlyOnTheInterruptedAnimationsSyncEnd() async throws {
+  let c = ScrollController()
+  let (view, scene, loop) = try await host(size: SIMD2(100, 400)) { $0.setContent(FarRows(c: c)) }
+  defer { loop.stop() }
+  let w = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 400))
+  w.isHidden = false
+  w.addSubview(view)
+  let sv = try #require(view.scrollViews.values.first)
+  await Task { @UIActor in c.scrollTo(id: 300, animated: true) }.value
+  #expect(await eventuallyOnMain { sv.request == 1 && sv.requestAnimating })
+  var y = sv.contentOffset.y
+  var sawReRequest = false
+  for _ in 0..<120 {
+    y += 100
+    sv.contentOffset.y = y
+    try await Task.sleep(for: .milliseconds(20))
+    if sv.request >= 2 { sawReRequest = true; break }
+  }
+  #expect(sawReRequest)                                                       // перенацелилось (RenderTree.reaimListRequest)
+  #expect(sv.requestAnimating)   // решение R1: вторая нога «едет» — синхронный конец первой не погасил флаг заранее
+  let pendingMidLeg2 = await Task { @UIActor in
+    let s = scene.tree.children(of: scene.root)[0]
+    return scene.tree.list(scene.tree.children(of: s)[0]).pendingRow
+  }.value
+  #expect(pendingMidLeg2 >= 0)    // решение R1: строка «в ожидании» не снята раньше срока — вторая нога не доехала
+  let target2 = await Task { @UIActor in scene.tree.scroll(scene.tree.children(of: scene.root)[0]).target.y }.value
+  while abs(Double(sv.contentOffset.y) - target2) > 1 {
+    let step = min(100, abs(target2 - Double(sv.contentOffset.y)))
+    sv.contentOffset.y += target2 > Double(sv.contentOffset.y) ? CGFloat(step) : -CGFloat(step)
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  view.scrollViewDidEndScrollingAnimation(sv)                                 // настоящий (не синхронный) конец второй ноги
+  #expect(await eventually {
+    let s = scene.tree.children(of: scene.root)[0]
+    return scene.tree.list(scene.tree.children(of: s)[0]).pendingRow == -1
+  })
+  let rowY = await Task { @UIActor in
+    let s = scene.tree.children(of: scene.root)[0]
+    let l = scene.tree.list(scene.tree.children(of: s)[0])
+    return l.heights.prefix(300) - l.lead
+  }.value
+  #expect(abs(Double(sv.contentOffset.y) - rowY) < 1)                         // на строке 300, а не за 1200+ pt от неё
+}
+
+private struct FarRows: View {
+  let c: ScrollController
+  var body: some View { List(0..<400, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 60) }.scrollController(c) }
 }
 #endif

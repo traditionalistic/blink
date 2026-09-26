@@ -390,7 +390,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       // (перезапрос UIActor'а мог разминуться со снятием строки «в ожидании» по началу перетаскивания).
       if info.request != v.request {
         v.request = info.request
-        if !v.isDragging { animateRequest(v, to: info.target, scene) }
+        // Решение R4 доводки плана 13: перезапрос гасится перетаскиванием так же, как начало жеста (см.
+        // scrollViewWillBeginDragging) — снимаем строку «в ожидании» и там, иначе она виснет до конца пальца и
+        // получившееся зеркало прыгнет к устаревшей цели.
+        if !v.isDragging { animateRequest(v, to: info.target, scene) } else { scene.scrollDragBegan(v.id) }
       }
       // Pull-to-refresh (решение 5 плана 13): спиннер UIKit на UIScrollView зеркала; конец действия — эпоха выросла.
       if info.refreshable, v.refreshControl == nil {
@@ -423,8 +426,14 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       scene.scrollAnimationEnded(v.id)
       return
     }
-    v.requestAnimating = true
+    // Решение R1 доводки плана 13: didEndScrollingAnimation прерванной (прежней) анимации приходит СИНХРОННО внутри
+    // этого вызова setContentOffset(animated:) — делегат (ниже) увидел бы requestAnimating ещё поднятым от прежней
+    // ноги и завершил бы прокрутку немедленно, не доехав до новой цели (было: посадка за 1200+ pt от строки). Флаг
+    // снимаем заранее — синхронный конец прерванной ноги молча пропадает (guard там же не пройдёт).
+    v.requestAnimating = false
     v.setContentOffset(t, animated: true)
+    if abs(t.x - v.contentOffset.x) < 0.5 && abs(t.y - v.contentOffset.y) < 0.5 { scene.scrollAnimationEnded(v.id) }  // без окна — доехал синхронно, доводка сразу
+    else { v.requestAnimating = true }
   }
 
   /// Смещение UIScrollView с применённой им поправкой → ScrollOffsets; запись изменилась — commit на UIActor.
