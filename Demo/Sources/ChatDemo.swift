@@ -27,19 +27,35 @@ struct ChatPalette: Equatable, Sendable {
   }
 }
 
-/// Пузырь по тексту: исходящие справа синие (белый текст), входящие слева по палитре; ширина — до 280. Палитра —
-/// параметром (решение 10 плана 14): копия в контекстном меню рисуется вне ленты, своего окружения `foregroundColor` нет.
-struct Bubble: View, Equatable {
+/// Пузырь по тексту: исходящие синие (белый текст), входящие по палитре; ширина — до 280. Палитра — параметром (решение
+/// 10 плана 14): копия в контекстном меню рисуется вне ленты, своего окружения `foregroundColor` нет.
+struct Pill: View, Equatable {
   let message: ChatMessage
   let palette: ChatPalette
   var body: some View {
+    Text(message.text)
+      .foregroundColor(message.outgoing ? .white : palette.text)
+      .padding(Insets(top: 8, leading: 12, bottom: 8, trailing: 12))
+      .background(message.outgoing ? palette.outgoing : palette.incoming, cornerRadius: 18)
+      .frame(maxWidth: 280)
+  }
+}
+
+/// Строка ленты: пузырь у своего края (исходящие справа). Рамку пишет сам пузырь, не строка (решение 11 финальной волны
+/// плана 14): копия и панель меню встают по пузырю, и у исходящего панель — у правого края, под ним.
+struct Bubble: View, Equatable {
+  let message: ChatMessage
+  let palette: ChatPalette
+  let book: FrameBook
+  nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
+    a.message == b.message && a.palette == b.palette && a.book === b.book
+  }
+  var body: some View {
+    let id = message.id, book = book
     HStack(spacing: 0) {
       if message.outgoing { Spacer() }
-      Text(message.text)
-        .foregroundColor(message.outgoing ? .white : palette.text)
-        .padding(Insets(top: 8, leading: 12, bottom: 8, trailing: 12))
-        .background(message.outgoing ? palette.outgoing : palette.incoming, cornerRadius: 18)
-        .frame(maxWidth: 280)
+      Pill(message: message, palette: palette)
+        .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
       if !message.outgoing { Spacer() }
     }
     .padding(Insets(top: 3, leading: 10, bottom: 3, trailing: 10))
@@ -97,17 +113,22 @@ struct ChatFieldIsland: UIViewRepresentable {
   nonisolated init() {}
 }
 
-/// Книжка рамок сообщений вне @State (решение 7 плана 14): пишется на каждом кадре прокрутки (onGeometryChange
-/// строки List), запись в @State пересобирала бы экран каждый кадр.
+/// Книжка рамок вне @State (решение 7 плана 14): пузыри пишут её на каждом кадре прокрутки, композер — на каждом кадре
+/// клавиатуры; запись в @State пересобирала бы экран каждый кадр (решение M6 финальной волны плана 14).
+/// ponytail: рамки ушедших сообщений не вытесняются — на масштабе демо это десятки записей; апгрейд — снимать в
+/// onDisappear строки.
 @UIActor final class FrameBook {
   var frames: [Int: Rect] = [:]
+  var composer = Rect.zero
   nonisolated init() {}
 }
 
-/// Контекстное меню сообщения: сама запись, экземпляр и рамка пузыря на момент долгого нажатия (решение 10 плана 14).
+/// Контекстное меню сообщения: сама запись, рамка пузыря и верх композера на момент долгого нажатия (решение 10 плана
+/// 14; верх — граница, до которой панель помещается под пузырём).
 struct ChatMenu: Equatable {
   let message: ChatMessage
   let frame: Rect
+  let composerTop: Float
 }
 
 /// Лента чата (планы 13–14): прижата к низу; шапка и композер — бары в безопасной области (материал до края экрана),
@@ -124,9 +145,9 @@ struct ChatScreen: View {
   @State private var next = 100_000
   @State private var typing = false
   @State private var book = FrameBook()
-  /// Рамка композера в координатах сцены (решение 7 плана 14): высота — отступ «↓» от низа, верх — граница, до которой
-  /// панель меню помещается под пузырём.
-  @State private var composerFrame = Rect.zero
+  /// Высота композера — отступ «↓» от низа (решение 7 плана 14). Только высота: рамка едет с клавиатурой каждый кадр, её
+  /// держит FrameBook (решение M6 финальной волны плана 14).
+  @State private var composerHeight: Float = 0
   @State private var origin = SIMD2<Float>.zero
   @State private var menu: ChatMenu?
   @Environment(\.colorScheme) private var colorScheme
@@ -140,8 +161,7 @@ struct ChatScreen: View {
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       List(messages, estimatedRowHeight: 44) { m in
-        Bubble(message: m, palette: palette)
-          .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[m.id] = $0 }
+        Bubble(message: m, palette: palette, book: book)
           .onLongPressGesture { openMenu(m) }
           .onAppear { if m.id == oldest { loadOlder() } }
       }
@@ -151,7 +171,10 @@ struct ChatScreen: View {
       .ignoresSafeArea(.container, edges: .top)
       .safeAreaInset(edge: .top) { header }
       .safeAreaInset(edge: .bottom) {
-        composer.onGeometryChange(for: Rect.self, of: { $0.frame }) { composerFrame = $0 }
+        composer.onGeometryChange(for: Rect.self, of: { $0.frame }) { f in
+          book.composer = f
+          if composerHeight != f.size.y { composerHeight = f.size.y }
+        }
       }
       if !atBottom {
         ZStack { Text("↓").font(Font(size: 20, weight: 700)) }
@@ -159,7 +182,7 @@ struct ChatScreen: View {
           .background(RGBA(r: 0.3, g: 0.3, b: 0.35), cornerRadius: 22)
           .onTapGesture { scroller.scrollTo(edge: .bottom, animated: true) }
           .accessibilityLabel("Вниз")
-          .padding(Insets(bottom: composerFrame.size.y + 12, trailing: 16))
+          .padding(Insets(bottom: composerHeight + 12, trailing: 16))
       }
       if let menu { menuOverlay(menu) }
     }
@@ -172,18 +195,24 @@ struct ChatScreen: View {
     }
   }
 
+  /// Шапка на всю ширину: Spacer'ы по бокам — `.frame(maxWidth: .infinity)` в Blink не растягивает (ConstrainedBox
+  /// Flutter: ребёнок в свободных constraints остаётся своего размера), и бар был шириной с текст — заслон тоже (I3).
   private var header: some View {
-    VStack(spacing: 2) {
-      Text("Blink").font(Font(size: 17, weight: 600))
-      if typing {
-        HStack(spacing: 4) { Text("печатает").foregroundColor(palette.secondaryText); TypingDots(color: palette.secondaryText) }
-      } else {
-        Text("в сети").foregroundColor(palette.secondaryText)
+    HStack(spacing: 0) {
+      Spacer()
+      VStack(spacing: 2) {
+        Text("Blink").font(Font(size: 17, weight: 600))
+        if typing {
+          HStack(spacing: 4) { Text("печатает").foregroundColor(palette.secondaryText); TypingDots(color: palette.secondaryText) }
+        } else {
+          Text("в сети").foregroundColor(palette.secondaryText)
+        }
       }
+      Spacer()
     }
-    .frame(maxWidth: .infinity)
     .padding(Insets(top: 8, leading: 16, bottom: 8, trailing: 16))
     .background(.bar)
+    .contentShape()   // фон касаний не заслоняет: без заслона долгое нажатие и прокрутка шли бы ленте под баром (I3)
   }
 
   private var composer: some View {
@@ -202,16 +231,19 @@ struct ChatScreen: View {
     }
     .padding(Insets(top: 10, leading: 12, bottom: 10, trailing: 12))
     .background(.bar)
+    .contentShape()   // заслон ленты под баром (I3); поле и «↑» — выше него в порядке отрисовки, касания получают
   }
 
   /// Оверлей меню (решение 10 плана 14): затемнение на весь экран (тап закрывает), копия пузыря на месте оригинала
-  /// (рамки — в координатах сцены, `origin` переводит их в координаты корневого ZStack) и панель действий.
+  /// (рамки — в координатах сцены, `origin` переводит их в координаты корневого ZStack) и панель действий. Жест
+  /// затемнения — ВНУТРИ `.ignoresSafeArea()`: снаружи он ловил бы только слот, и полоса статус-бара открывала бы ленту
+  /// под меню (решение I2 финальной волны плана 14).
   private func menuOverlay(_ m: ChatMenu) -> some View {
     ZStack(alignment: .topLeading) {
       Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0.35))
-        .ignoresSafeArea()
         .onTapGesture { closeMenu() }
-      Bubble(message: m.message, palette: palette)
+        .ignoresSafeArea()
+      Pill(message: m.message, palette: palette)
         .frame(width: m.frame.size.x, height: m.frame.size.y)
         .offset(x: m.frame.origin.x - origin.x, y: m.frame.origin.y - origin.y)
         .scaleEffect(1.03)
@@ -220,13 +252,15 @@ struct ChatScreen: View {
     .transition(.opacity)
   }
 
-  /// Панель «Ответить / Копировать / Удалить»: под пузырём, если помещается над композером, иначе над ним.
+  /// Панель «Ответить / Копировать / Удалить»: под пузырём, если помещается над композером, иначе над ним; у края
+  /// пузыря — у исходящего правого, у входящего левого.
   private func menuPanel(_ m: ChatMenu) -> some View {
     let height = ChatScreen.panelItemHeight * 3
     let gap: Float = 8
     let below = m.frame.maxY + gap
-    let fits = below + height <= composerFrame.origin.y
+    let fits = below + height <= m.composerTop
     let y = fits ? below : m.frame.origin.y - gap - height
+    let x = m.message.outgoing ? m.frame.maxX - ChatScreen.panelWidth : m.frame.origin.x
     return VStack(spacing: 0) {
       menuItem("Ответить") { closeMenu() }
       menuItem("Копировать") { closeMenu() }
@@ -238,7 +272,7 @@ struct ChatScreen: View {
     .frame(width: ChatScreen.panelWidth)
     .background(.regular, cornerRadius: 14)
     .contentShape()
-    .offset(x: m.frame.origin.x - origin.x, y: y - origin.y)
+    .offset(x: x - origin.x, y: y - origin.y)
   }
 
   private func menuItem(_ title: String, destructive: Bool = false, action: @escaping @UIActor () -> Void) -> some View {
@@ -251,7 +285,8 @@ struct ChatScreen: View {
 
   private func openMenu(_ m: ChatMessage) {
     guard let f = book.frames[m.id] else { return }
-    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = ChatMenu(message: m, frame: f) }
+    let top = book.composer.origin.y
+    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = ChatMenu(message: m, frame: f, composerTop: top) }
   }
 
   private func closeMenu() {
@@ -327,5 +362,6 @@ struct ChatScreen: View {
     }
   }
 
-  func stop() { task?.cancel(); task = nil }
+  /// «Печатает…» гасится вместе с лентой: иначе остановка посреди 1.5 с оставила бы его висеть до следующего цикла.
+  func stop() { task?.cancel(); task = nil; feed.typing?(false) }
 }
