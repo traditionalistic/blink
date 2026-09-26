@@ -105,6 +105,49 @@ private struct Stack: View {
   _ = scene
 }
 
+/// Остров, который UIKit находит hit-test'ом (UILabel касаний не принимает).
+private struct Knob: UIViewRepresentable {
+  @MainActor func makeUIView() -> UIView { UIView() }
+  @MainActor func updateUIView(_ v: UIView) {}
+}
+
+/// Решение 8 плана 14: остров на весь host, над ним плашка с жестом (75…125) — касание острова под плашкой host'у, мимо
+/// неё — острову.
+@MainActor
+@Test func touchOnAnIslandUnderAnOverlayGoesToTheHost() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 200)) {
+    $0.setContent(ZStack { Knob(); Rectangle(fill: .black).frame(height: 50).onTapGesture {} })
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let knob = try #require(view.islandViews.values.first?.view)
+  #expect(view.hitTest(CGPoint(x: 50, y: 100), with: nil) === view)
+  #expect(view.hitTest(CGPoint(x: 50, y: 10), with: nil) === knob)
+}
+
+private struct Gated: View {
+  var on: Bool
+  var body: some View {
+    VStack {
+      Knob().allowsHitTesting(on).frame(height: 50)
+      Badge(text: "L").frame(height: 20)
+    }
+  }
+}
+
+/// `.allowsHitTesting(false)` у острова: его UIView касаний не принимает; включили снова — принимает. Остров, который
+/// касаний не принимает сам (UILabel), своё значение сохраняет — включённый, он съел бы тап строки под ним.
+@MainActor
+@Test func islandWithoutHitTestingTakesNoTouchesUntilEnabledAgain() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 200)) { $0.setContent(Gated(on: false)) }
+  defer { loop.stop() }
+  let knob = try #require(view.islandViews.values.first { !($0.view is UILabel) }?.view)
+  let l = try #require(label(view, "L"))
+  #expect(!knob.isUserInteractionEnabled && !l.isUserInteractionEnabled)
+  await Task { @UIActor in scene.setContent(Gated(on: true)) }.value
+  #expect(await eventuallyOnMain { knob.isUserInteractionEnabled })
+  #expect(!l.isUserInteractionEnabled)
+}
+
 /// detach() снимает зеркало целиком: острова вне superview, словари пусты, accessibility host'а — уже не список сцены;
 /// новый commit сцены зеркало не возвращает (наблюдатель снят).
 @MainActor

@@ -351,7 +351,7 @@ import Synchronization
         notifiedScrolls.append(contentsOf: back.scrolls)
         changed = true
       }
-      if back.islands != notifiedIslands {
+      if !FrameSnapshot.IslandItem.sameMirror(back.islands, notifiedIslands) {
         notifiedIslands.removeAll(keepingCapacity: true)
         notifiedIslands.append(contentsOf: back.islands)
         changed = true

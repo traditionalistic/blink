@@ -468,4 +468,32 @@ private struct UnderStatusBar: View {
     sv.verticalScrollIndicatorInsets == UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0) && sv.contentInset.top == 20
   })
 }
+
+/// Решение 8 плана 14: плашка с жестом над скроллом (по центру, 75…125) — касание под ней host'у (прокрутка под
+/// оверлеем молчит, цель найдут распознаватели host'а), мимо — UIScrollView зеркала.
+@MainActor
+@Test func touchUnderAnOverlayGoesToTheHostNotTheScrollMirror() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 200)) {
+    $0.setContent(ZStack {
+      ScrollView { Rectangle(fill: .white).frame(height: 1000) }
+      Rectangle(fill: .black).frame(height: 50).onTapGesture {}
+    })
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(view.hitTest(CGPoint(x: 50, y: 100), with: nil) === view)
+  #expect(view.hitTest(CGPoint(x: 50, y: 10), with: nil) === sv)
+}
+
+/// `.allowsHitTesting(false)` у скролла: UIScrollView зеркала касаний не принимает — UIKit его пропускает.
+@MainActor
+@Test func scrollWithoutHitTestingMirrorsAsNonInteractive() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 200)) {
+    $0.setContent(ScrollView { Rectangle(fill: .white).frame(height: 1000) }.allowsHitTesting(false))
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(!sv.isUserInteractionEnabled)
+  #expect(view.hitTest(CGPoint(x: 50, y: 10), with: nil) === view)
+}
 #endif

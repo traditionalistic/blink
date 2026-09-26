@@ -36,6 +36,8 @@
   public static let rightToLeft        = NodeFlags(rawValue: 32)
   /// SnapshotBuilder пишет рамку ноды в `geometry` (решение 7 плана 14).
   public static let watchesGeometry    = NodeFlags(rawValue: 64)
+  /// `.allowsHitTesting(false)` (решение 8 плана 14): поддерево без hit-op'ов, острова и скроллы без касаний.
+  public static let noHits             = NodeFlags(rawValue: 128)
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 
@@ -245,6 +247,13 @@ public struct RenderTree: Sendable {
   public mutating func setWatchesGeometry(_ i: Int32, _ on: Bool) {
     guard nodes[Int(i)].flags.contains(.watchesGeometry) != on else { return }
     if on { nodes[Int(i)].flags.insert(.watchesGeometry) } else { nodes[Int(i)].flags.remove(.watchesGeometry) }
+    paintGeneration &+= 1
+  }
+
+  /// `.allowsHitTesting(_:)` на ноде (решение 8 плана 14): false — флаг noHits. Сменилось — пересборка snapshot'а.
+  public mutating func setHitTesting(_ i: Int32, _ enabled: Bool) {
+    guard nodes[Int(i)].flags.contains(.noHits) == enabled else { return }
+    if enabled { nodes[Int(i)].flags.remove(.noHits) } else { nodes[Int(i)].flags.insert(.noHits) }
     paintGeneration &+= 1
   }
 

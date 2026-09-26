@@ -17,8 +17,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   public private(set) weak var scene: Scene?
   /// Зеркало скроллов (решение 9): UIScrollView по ScrollInfo.id.
   private(set) var scrollViews: [UInt32: BlinkScrollView] = [:]
-  /// Острова (решение 7 плана 7): UIView по id острова и версия содержимого, с которой звали _updateView.
-  private(set) var islandViews: [UInt32: (view: UIView, version: UInt64)] = [:]
+  /// Острова (решение 7 плана 7): UIView по id острова и версия содержимого, с которой звали _updateView; restore —
+  /// собственный isUserInteractionEnabled view, пока остров под `.allowsHitTesting(false)` (решение 8 плана 14), nil — не
+  /// трогали: UILabel/UIImageView касаний не принимают сами, и включать их нельзя — остров съел бы тап строки под ним.
+  private(set) var islandViews: [UInt32: (view: UIView, version: UInt64, restore: Bool?)] = [:]
   /// Цель текущего drag (0 — нет): берётся в точке касания, держится до конца жеста.
   private var dragTarget: UInt32 = 0
   private var gesturesInstalled = false
@@ -369,6 +371,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       // Палец, дошедший при прокрутке до клавиатуры, дальше тянет её вниз и закрывает (вверх — отмена), как в Сообщениях.
       // Только вертикальный: горизонтальная карусель под полем ввода клавиатуру не трогает.
       v.keyboardDismissMode = info.axis == .vertical ? .interactive : .none
+      // `.allowsHitTesting(false)` (решение 8 плана 14): UIKit пропускает зеркало, касание — тому, что под ним.
+      if v.isUserInteractionEnabled != info.interactive { v.isUserInteractionEnabled = info.interactive }
       var p = before
       var jumped = false
       if fresh {
@@ -517,14 +521,14 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     for item in s.islands {
       guard let entry = scene.islands.entry(item.id) else { continue }
       guard let container = mirrorContainer(item.container, in: s) else { continue }
-      var slot: (view: UIView, version: UInt64)
+      var slot: (view: UIView, version: UInt64, restore: Bool?)
       if let old = islandViews[item.id] {
         slot = old
       } else {
         guard let v = entry.content._makeView() as? UIView else {
           preconditionFailure("\(type(of: entry.content)) вернул не UIView")
         }
-        slot = (v, 0)
+        slot = (v, 0, nil)
       }
       if slot.version != entry.version {
         entry.content._updateView(slot.view)
@@ -541,6 +545,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if slot.view.frame != f { slot.view.frame = f }
       slot.view.alpha = CGFloat(item.opacity)
       slot.view.isHidden = false
+      if !item.interactive {
+        if slot.restore == nil { slot.restore = slot.view.isUserInteractionEnabled }
+        slot.view.isUserInteractionEnabled = false
+      } else if let r = slot.restore {
+        slot.view.isUserInteractionEnabled = r
+        slot.restore = nil
+      }
       islandViews[item.id] = slot
       seen.insert(item.id)
     }
@@ -555,6 +566,24 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   }
 
   // MARK: - Жесты (решение 8)
+
+  /// Модальная блокировка (решение 8 плана 14): UIKit нашёл UIScrollView зеркала или остров, а над ним нарисовано
+  /// hit-testable — касание host'у (его распознаватели найдут цель по snapshot'у), прокрутка и поле под оверлеем молчат.
+  /// ponytail: вложенный скролл под заслоном внутри внешнего — касание уходит host'у целиком (внешний тоже не едет).
+  open override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let v = super.hitTest(point, with: event)
+    guard let scene, let v, v !== self else { return v }
+    let q = SIMD2(Float(point.x), Float(point.y))
+    var u: UIView? = v
+    while let w = u, w !== self {
+      if let sv = w as? BlinkScrollView { return scene.source.isCovered(scroll: sv.id, island: nil, at: q) ? self : v }
+      if let id = islandViews.first(where: { $0.value.view === w })?.key {
+        return scene.source.isCovered(scroll: nil, island: id, at: q) ? self : v
+      }
+      u = w.superview
+    }
+    return v
+  }
 
   private func installGestures() {
     guard !gesturesInstalled else { return }

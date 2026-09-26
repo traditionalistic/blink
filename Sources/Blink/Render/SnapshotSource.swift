@@ -91,6 +91,22 @@ public final class SnapshotSource: FrameSource, Sendable {
     return HitTester.hit(s, deltas: deltas, at: p, mask: mask)
   }
 
+  /// Main (host hitTest, решение 8 плана 14): нарисовано ли hit-testable над UIScrollView скролла `scroll` (после его
+  /// popScroll) или над островом `island` (op'ы с индексом ≥ его order) в точке p — тогда касание host'у.
+  public func isCovered(scroll: UInt32?, island: UInt32?, at p: SIMD2<Float>) -> Bool {
+    let s = latest.withLock { $0 }
+    var deltas = ContiguousArray<SIMD2<Float>>()
+    _ = scrollOffsets.deltas(for: s.scrolls, into: &deltas)
+    guard let top = HitTester.topmost(s, deltas: deltas, at: p) else { return false }
+    if let island {
+      guard let item = s.islands.first(where: { $0.id == island }) else { return false }
+      return top >= Int(item.order)
+    }
+    guard let scroll, let k = s.scrolls.firstIndex(where: { $0.id == scroll }) else { return false }
+    guard let pop = s.ops.firstIndex(where: { $0.kind == .popScroll && $0.paint == Int32(k) }) else { return false }
+    return top > pop
+  }
+
   /// Скроллы последнего snapshot'а (main: зеркало UIScrollView).
   public var scrolls: ContiguousArray<FrameSnapshot.ScrollInfo> { latest.withLock { $0.scrolls } }
 

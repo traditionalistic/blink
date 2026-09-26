@@ -51,6 +51,8 @@
   public static let tap       = GestureMask(rawValue: 1)
   public static let longPress = GestureMask(rawValue: 2)
   public static let drag      = GestureMask(rawValue: 4)
+  /// Заслон без жестов (`.contentShape()`, решение 8 плана 14): hit-op есть, ни одной маске жеста не отвечает.
+  public static let occluder  = GestureMask(rawValue: 8)
 }
 
 /// Paint-свойства ноды. Любая нода (и контейнер) рисует свой rect, если isVisible.

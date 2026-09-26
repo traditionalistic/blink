@@ -70,6 +70,8 @@ public struct FrameSnapshot: Sendable {
     /// pull-to-refresh (решение 5 плана 13).
     public var refreshable = false
     public var refreshEpoch: UInt32 = 0
+    /// UIScrollView зеркала принимает касания (решение 8 плана 14): false — скролл под `.allowsHitTesting(false)`.
+    public var interactive = true
 
     /// Сдвиг op-пространства при смещении o: экран = op − delta. Разность в Double — и o, и anchor бывают ~10^6.
     public func delta(_ o: SIMD2<Double>) -> SIMD2<Float> { SIMD2<Float>(o - anchor) }
@@ -80,7 +82,7 @@ public struct FrameSnapshot: Sendable {
       id == o.id && axis == o.axis && parent == o.parent && origin == o.origin && frame.size == o.frame.size
         && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading && margins == o.margins
         && shift == o.shift && request == o.request && jump == o.jump && refreshable == o.refreshable
-        && refreshEpoch == o.refreshEpoch
+        && refreshEpoch == o.refreshEpoch && interactive == o.interactive
     }
 
     public static func sameGeometry(_ a: ContiguousArray<ScrollInfo>, _ b: ContiguousArray<ScrollInfo>) -> Bool {
@@ -98,6 +100,10 @@ public struct FrameSnapshot: Sendable {
   public struct HitTarget: Equatable, Sendable {
     public var id: UInt32
     public var mask: GestureMask
+    /// Индекс op'а сразу за поддеревом цели: hit-op'ы с индексом в (свой, end) — её потомки (решение 8 плана 14).
+    public var end: Int32
+    /// id заслона `.contentShape()` (решение 8 плана 14): обработчика нет, цели ниже он закрывает.
+    public static let occluder: UInt32 = .max
   }
 
   /// Остров кадра (решение 7 плана 7): видимый лист .island. Main кладёт его UIView в контейнер (сцена или контент
@@ -108,6 +114,24 @@ public struct FrameSnapshot: Sendable {
     public var origin: SIMD2<Double>
     public var size: SIMD2<Float>
     public var opacity: Float
+    /// Число op'ов кадра до острова (решение 8 плана 14): hit-op с индексом ≥ order нарисован над ним.
+    public var order: Int32
+    /// UIView острова принимает касания (решение 8 плана 14): false — остров под `.allowsHitTesting(false)`.
+    public var interactive: Bool
+
+    /// То, что нужно зеркалу островов на main: всё, кроме order — он сдвигается, когда соседний List при прокрутке
+    /// меняет число op'ов перед островом, а host читает его из свежего snapshot'а (`SnapshotSource.isCovered`).
+    public static func sameMirror(_ a: ContiguousArray<IslandItem>, _ b: ContiguousArray<IslandItem>) -> Bool {
+      guard a.count == b.count else { return false }
+      var i = 0
+      while i < a.count {
+        var x = a[i]
+        x.order = b[i].order
+        if x != b[i] { return false }
+        i += 1
+      }
+      return true
+    }
   }
 
   /// Форма clip'а кадра (решение 4 плана 11): рамка ноды в op-пространстве её скролла, радиусы и ПОЛНЫЙ индекс её
@@ -251,17 +275,18 @@ public enum SnapshotBuilder {
     out.viewport = viewport
     out.safeArea = safeArea
     visit(tree, root, origin: .zero, opacity: 1, absolute: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
-          xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, into: &out)
+          xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, interactive: true, into: &out)
   }
 
   /// `access` у visit: −1 — записи accessibility свободны (элемент верхнего уровня), ≥ 0 — индекс владельца (части),
   /// noAccess — не писать (accessibility выключена или поддерево скрыто). `muted` — поддерево ноды со своей подписью
-  /// (решение 2 плана 7): подписи внутри не нужны, тексты не пишутся.
+  /// (решение 2 плана 7): подписи внутри не нужны, тексты не пишутся. `interactive` — поддерево принимает касания
+  /// (решение 8 плана 14): под `.allowsHitTesting(false)` ни hit-op'ов, острова и скроллы без касаний.
   private static let noAccess: Int32 = -2
 
   private static func visit(_ tree: RenderTree, _ i: Int32, origin: SIMD2<Float>, opacity: Float, absolute: Float,
                             clip: Rect, scroll: Int32, xform: Int32, access: Int32, muted: Bool, live: Bool,
-                            into out: inout FrameSnapshot) {
+                            interactive: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     let p = tree.paint[n]
     // opacity — в пространстве объемлющей группы (решение 5 плана 12: opacity группы — у её композита), absolute — от
@@ -273,6 +298,7 @@ public enum SnapshotBuilder {
     let frame = tree.frames[n].offset(by: origin + tree.offsets[n])
     // Призрак (решение 2 плана 9): рисуется, но без целей жестов, accessibility и островов — вместе с поддеревом.
     let live = live && !tree.nodes[n].flags.contains(.ghost)
+    let interactive = interactive && !tree.nodes[n].flags.contains(.noHits)
     // Трансформ (решение 2 плана 8): op'ы ноды и поддерева — в прежних координатах плюс индекс преобразования;
     // экранное преобразование считается позже, со сдвигами скроллов на момент кадра (screenTransforms/HitTester).
     var xform = xform
@@ -294,16 +320,24 @@ public enum SnapshotBuilder {
     // того же скролла, остаток — на render thread/hit-test'е (screenTransforms), как у .hit (решение 5).
     let clipXform: Int32 = transformedHere ? entry.outer : xform
     // Геометрия (решение 7 плана 14): рамка (под трансформом — образ в своём скролле) минус сдвиги объемлющих скроллов.
+    // ponytail: под трансформом — ограничивающий прямоугольник образа в своём скролле (box), не экранная рамка: поворот
+    // её раздувает, трансформ предка из внешнего скролла не учтён. Апгрейд — экранное преобразование (screenTransforms)
+    // или точные углы образа.
     if live, tree.nodes[n].flags.contains(.watchesGeometry) {
       var f = box
       var k = scroll
       while k >= 0 { f.origin -= out.scrolls[Int(k)].delta(out.scrolls[Int(k)].offset); k = out.scrolls[Int(k)].parent }
       out.geometry.append(FrameSnapshot.GeometryItem(node: i, frame: f))
     }
-    if live, p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
+    var hitIndex = -1
+    if live, interactive, p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
-      out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask))
+      out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask, end: 0))
+      hitIndex = out.hits.count - 1
     }
+    // Конец поддерева цели (решение 8 плана 14). На уровне функции, ДО defer'а группы: defer'ы — LIFO, этот отработает
+    // последним — после детей и popGroup (defer внутри if отработал бы сразу на выходе из блока).
+    defer { if hitIndex >= 0 { out.hits[hitIndex].end = Int32(out.ops.count) } }
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
     var muted = muted
     let access = access == noAccess || !live ? noAccess
@@ -380,7 +414,8 @@ public enum SnapshotBuilder {
       if live, tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
         let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
         out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: tree.nodes[n].payload), container: scroll,
-                                                    origin: origin, size: box.size, opacity: total))
+                                                    origin: origin, size: box.size, opacity: total,
+                                                    order: Int32(out.ops.count), interactive: interactive))
         if access == -1 {
           out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .island, node: i, owner: -1, container: scroll,
                                                                     origin: origin, size: box.size,
@@ -408,7 +443,7 @@ public enum SnapshotBuilder {
     if tree.nodes[n].kind == .scroll {
       visitScroll(tree, i, frame: frame, box: box, transformedHere: transformedHere, opacity: inner, absolute: total,
                   clip: drawClip, parent: scroll, xform: xform, clipXform: clipXform, access: access, muted: muted, live: live,
-                  into: &out)
+                  interactive: interactive, into: &out)
       return
     }
     var childClip = drawClip
@@ -427,7 +462,7 @@ public enum SnapshotBuilder {
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
       visit(tree, c, origin: frame.origin, opacity: inner, absolute: total, clip: childClip, scroll: scroll, xform: xform,
-            access: access, muted: muted, live: live, into: &out)
+            access: access, muted: muted, live: live, interactive: interactive, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     if p.clipsChildren {
@@ -492,7 +527,7 @@ public enum SnapshotBuilder {
   /// thread/hit-test'е (screenTransforms), как у clip'ов clipsChildren.
   private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, box: Rect, transformedHere: Bool,
                                   opacity a: Float, absolute: Float, clip: Rect, parent: Int32, xform: Int32, clipXform: Int32,
-                                  access: Int32, muted: Bool, live: Bool, into out: inout FrameSnapshot) {
+                                  access: Int32, muted: Bool, live: Bool, interactive: Bool, into out: inout FrameSnapshot) {
     let n = Int(i)
     // Повёрнутый/трансформированный ScrollView/List (решение M1 финальной волны плана 11): viewport режется не
     // только scissor'ом по bbox образа, но и формой (ClipShapeInfo, радиусы 0, полный xform) — overscan-строки в
@@ -529,7 +564,7 @@ public enum SnapshotBuilder {
       var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
       while c != RenderTree.none {
         visit(tree, c, origin: shifted, opacity: a, absolute: absolute, clip: viewport, scroll: parent, xform: xform,
-              access: access, muted: muted, live: false, into: &out)
+              access: access, muted: muted, live: false, interactive: interactive, into: &out)
         c = tree.nodes[Int(c)].nextSibling
       }
       out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
@@ -545,7 +580,8 @@ public enum SnapshotBuilder {
                                                 rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft), leading: leading,
                                                 margins: sp.margins,
                                                 shift: sp.shift, request: sp.request, target: sp.target, jump: sp.jump,
-                                                refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch))
+                                                refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch,
+                                                interactive: interactive))
     if access == -1 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,
                                                                 origin: origin, size: frame.size, index: index,
@@ -560,7 +596,7 @@ public enum SnapshotBuilder {
     var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
     while c != RenderTree.none {
       visit(tree, c, origin: frame.origin, opacity: a, absolute: absolute, clip: visible, scroll: index, xform: xform,
-            access: access, muted: muted, live: live, into: &out)
+            access: access, muted: muted, live: live, interactive: interactive, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))
