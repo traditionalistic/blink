@@ -2,10 +2,12 @@ import CoreText
 import Foundation
 import Synchronization
 
-/// Шрифт v1: размер и вес 100…900 (как CSS). Hashable — ключ кэшей шейпинга и FontTable. textStyle ≠ nil — размер
-/// следует Dynamic Type (решение 4 плана 10): `size` — при `.large`, настоящий даёт `resolved(for:)`; в TextProps и
-/// FontTable идут только разрешённые (textStyle nil).
+/// Шрифт v1: размер, вес 100…900 (как CSS), курсив и дизайн (решение 1 плана 15). Hashable — ключ кэшей шейпинга и
+/// FontTable. textStyle ≠ nil — размер следует Dynamic Type (решение 4 плана 10): `size` — при `.large`, настоящий даёт
+/// `resolved(for:)`; в TextProps и FontTable идут только разрешённые (textStyle nil).
 public struct Font: Hashable, Sendable {
+  /// Дизайн системного шрифта: обычный (SF) или моноширинный (SF Mono).
+  public enum Design: UInt8, Hashable, Sendable { case `default`, monospaced }
   /// Текстовые стили iOS (HIG Typography).
   public enum TextStyle: UInt8, CaseIterable, Sendable {
     case largeTitle, title, title2, title3, headline, body, callout, subheadline, footnote, caption, caption2
@@ -13,15 +15,21 @@ public struct Font: Hashable, Sendable {
   public var size: Float
   public var weight: Float
   public var textStyle: TextStyle?
+  public var italic: Bool
+  public var design: Design
   /// Фиксированный размер (как `.system(size:)` у SwiftUI) или, с relativeTo, свой размер, масштабируемый как стиль.
-  public init(size: Float = 17, weight: Float = 400, relativeTo style: TextStyle? = nil) {
-    self.size = size; self.weight = weight; self.textStyle = style
+  public init(size: Float = 17, weight: Float = 400, relativeTo style: TextStyle? = nil, italic: Bool = false,
+              design: Design = .default) {
+    self.size = size; self.weight = weight; self.textStyle = style; self.italic = italic; self.design = design
   }
-  public static func system(size: Float, weight: Float = 400) -> Font { Font(size: size, weight: weight) }
+  public static func system(size: Float, weight: Float = 400, italic: Bool = false, design: Design = .default) -> Font {
+    Font(size: size, weight: weight, italic: italic, design: design)
+  }
   /// Системный шрифт стиля: размер стиля при `.large`, вес стиля (headline — 600) или свой; масштабируется Dynamic Type.
-  public static func system(_ style: TextStyle, weight: Float? = nil) -> Font {
+  public static func system(_ style: TextStyle, weight: Float? = nil, italic: Bool = false,
+                            design: Design = .default) -> Font {
     Font(size: sizes[Int(style.rawValue) * 12 + Int(DynamicTypeSize.large.rawValue)],
-         weight: weight ?? (style == .headline ? 600 : 400), relativeTo: style)
+         weight: weight ?? (style == .headline ? 600 : 400), relativeTo: style, italic: italic, design: design)
   }
   public static let largeTitle = system(.largeTitle)
   public static let title = system(.title)
@@ -41,7 +49,7 @@ public struct Font: Hashable, Sendable {
     guard let style = textStyle else { return self }
     let row = Int(style.rawValue) * 12
     return Font(size: size * Font.sizes[row + Int(d.rawValue)] / Font.sizes[row + Int(DynamicTypeSize.large.rawValue)],
-                weight: weight)
+                weight: weight, italic: italic, design: design)
   }
 
   /// Размеры стилей (HIG, iOS): по 12 на стиль в порядке TextStyle, внутри — xSmall … accessibility5.
@@ -81,14 +89,28 @@ public final class FontTable: Sendable {
 
   private init() {}
 
-  /// Системный шрифт (SF) с весом через дескриптор — без UIKit, работает и на macOS в тестах.
+  /// Системный шрифт (SF) с весом через дескриптор — без UIKit, работает и на macOS в тестах. Моноширинный — системный
+  /// дизайн monospaced (SF Mono) тем же дескриптором; нет его — `kCTFontUIFontUserFixedPitch` (Menlo/Courier). Курсив —
+  /// symbolic trait; у шрифта без курсивного начертания — прямой.
   static func makeCTFont(_ f: Font) -> CTFont {
-    let base = CTFontCreateUIFontForLanguage(.system, CGFloat(f.size), nil)!
+    let size = CGFloat(f.size)
     // Шкала CT: −1…1, regular 0, bold 0.4. 100 → −0.8, 300 → −0.27, 600 → 0.27, 700 → 0.4, 900 → 0.67.
     let w = f.weight <= 400 ? (f.weight - 400) / 375 : (f.weight - 400) / 750
-    let traits: [CFString: Any] = [kCTFontWeightTrait: CGFloat(max(-1, min(1, w)))]
-    let desc = CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute: traits] as CFDictionary)
-    return CTFontCreateCopyWithAttributes(base, CGFloat(f.size), nil, desc)
+    var traits: [CFString: Any] = [kCTFontWeightTrait: CGFloat(max(-1, min(1, w)))]
+    func copy(_ ui: CTFontUIFontType) -> CTFont {
+      let desc = CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute: traits] as CFDictionary)
+      return CTFontCreateCopyWithAttributes(CTFontCreateUIFontForLanguage(ui, size, nil)!, size, nil, desc)
+    }
+    // Ключ дизайна — тот, что ставит UIFontDescriptor.withDesign(.monospaced); публичной CT-константы у него нет.
+    let design = "NSCTFontUIFontDesignTrait" as CFString
+    if f.design == .monospaced { traits[design] = "NSCTFontUIFontDesignMonospaced" }
+    var font = copy(.system)
+    if f.design == .monospaced, !CTFontGetSymbolicTraits(font).contains(.traitMonoSpace) {
+      traits[design] = nil
+      font = copy(.userFixedPitch)
+    }
+    if f.italic { font = CTFontCreateCopyWithSymbolicTraits(font, 0, nil, .traitItalic, .traitItalic) ?? font }
+    return font
   }
 
   /// Слот для Font (создаёт CTFont при первом обращении).
