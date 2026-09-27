@@ -12,16 +12,20 @@ actor DemoMedia {
   static let shared = DemoMedia()
   private init() {}
 
-  private var gifData: Data?
+  private var gifURL: URL?
   private var videoURL: URL?
 
   /// GIF ~12 кадров 96×96: горизонтальный градиент со сдвигом на кадр, задержка 0.1 с (тот же приём, что в
-  /// `MediaBenchmark.gif`, — сообщение-GIF демо).
-  func gif() -> Data {
-    if let gifData { return gifData }
-    let d = Self.makeGIF()
-    gifData = d
-    return d
+  /// `MediaBenchmark.gif`, — сообщение-GIF демо). В tmp файлом, как видео (ревью Task 5 плана 17, ruling):
+  /// `AnimatedImage(.file(url))`, не `.data` — `ImageRegistry` держит источники вечно, `.data` раздул бы его байтами
+  /// GIF навсегда, `.file` — только путём. `nil` — записать не удалось (диск) — `GifBubble` останется плашкой.
+  func gif() -> URL? {
+    if let gifURL { return gifURL }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("blink-demo-gif.gif")
+    if FileManager.default.fileExists(atPath: url.path) { gifURL = url; return url }   // между запусками — не перекодировать
+    guard (try? Self.makeGIF().write(to: url)) != nil else { return nil }
+    gifURL = url
+    return url
   }
 
   /// Видео 2 с 240×240 H.264: движущийся цветной круг на тёмном фоне, кадры рисует CoreGraphics прямо в pixel
@@ -67,12 +71,15 @@ actor DemoMedia {
     writer.add(input)
     guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     writer.startSession(atSourceTime: .zero)
+    // Ревью Task 5 плана 17 (I1): force-unwrap `pixelBufferPool!` трапал бы вместо `throw` — `try?` в `video()` его
+    // не поймал бы, и весь процесс демо падал бы вместо мягкой деградации в плашку-заглушку.
+    guard let pool = adaptor.pixelBufferPool else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     let space = CGColorSpaceCreateDeviceRGB()
     let total = Int(fps) * seconds
     for k in 0..<total {
       while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
       var pb: CVPixelBuffer?
-      CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pb)
+      CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
       guard let buffer = pb else { continue }
       CVPixelBufferLockBaseAddress(buffer, [])
       if let base = CVPixelBufferGetBaseAddress(buffer),

@@ -75,6 +75,9 @@ private struct PhotoThumb: View, Equatable {
   let message: ChatMessage
   @State private var uploadProgress: Float = 0
   @State private var ringOpacity: Float = 1
+  /// Ревью Task 5 плана 17 (минор M3): строку могла переиспользовать виртуализация List внутри окна аплоада
+  /// (≤ 1.3 с) — без отмены таск дописал бы в уже отброшенный `@State`.
+  @State private var uploadTask: Task<Void, Never>?
 
   nonisolated static func == (a: PhotoThumb, b: PhotoThumb) -> Bool { a.message == b.message }
 
@@ -95,11 +98,12 @@ private struct PhotoThumb: View, Equatable {
       }
     }
     .onAppear { if message.outgoing { startUpload() } }
+    .onDisappear { uploadTask?.cancel(); uploadTask = nil }
   }
 
   private func startUpload() {
     withAnimation(.linear(duration: 0.8)) { uploadProgress = 1 }
-    Task { @UIActor in
+    uploadTask = Task { @UIActor in
       try? await Task.sleep(for: .milliseconds(900))
       guard !Task.isCancelled else { return }
       withAnimation(.easeOut(duration: 0.4)) { ringOpacity = 0 }
@@ -137,18 +141,21 @@ private struct VideoPoster: View {
 
 /// Кружок-видео (решение 5 плана 17): `VideoLayer` в `.clipShape(.capsule)` 200×200; тап — play/pause (тот же
 /// вложенный одиночный тап, что у `PhotoThumb.onOpenPhoto`, — не конфликтует с двойным тапом ❤️ у `Bubble` снаружи).
-/// Кольцо прогресса — по времени показа, повёрнутое на −90° (начало сверху). Прогресс тянет свой `Task` на UIActor
-/// 10 Гц (решение 5 плана 17: «не по кадру, иначе шторм пересборок») — не `player.addPeriodicTimeObserver`: тот отдаёт
-/// callback на GCD-очередь, которая не была бы статически изолирована в UIActor (свой `@globalActor`, не MainActor);
-/// опрос из Task, как у таймера записи голоса выше — тот же приём, безопасный в Swift 6. AVPlayer — `AVQueuePlayer` с
+/// Кольцо прогресса — по времени показа, повёрнутое на −90° (начало сверху). Без своего `@State` (ревью Task 5
+/// плана 17, C1): плеер, `playing` и `progress` — у `ChatScreen` (через `Bubble`), опрос 10 Гц — её же `Task`, который
+/// `ChatDemo.stop()` умеет остановить вместе со сценой (`.onDisappear` этой строки не приходит при смене сцены демо —
+/// тот же корень, что у записи голоса). Не `player.addPeriodicTimeObserver`: тот отдаёт callback на GCD-очередь, не
+/// изолированную статически в UIActor (свой `@globalActor`, не MainActor). AVPlayer — `AVQueuePlayer` с
 /// `AVPlayerLooper`: 2-секундное видео крутится по кругу родной петлёй AVFoundation, без ручного seek на конец.
 private struct VideoBubble: View, Equatable {
   let player: AVPlayer?
-  @State private var playing = false
-  @State private var progress: Float = 0
-  @State private var pollTask: Task<Void, Never>?
+  let playing: Bool
+  let progress: Float
+  let onToggle: @UIActor () -> Void
 
-  nonisolated static func == (a: VideoBubble, b: VideoBubble) -> Bool { a.player === b.player }
+  nonisolated static func == (a: VideoBubble, b: VideoBubble) -> Bool {
+    a.player === b.player && a.playing == b.playing && a.progress == b.progress
+  }
 
   var body: some View {
     ZStack {
@@ -166,32 +173,10 @@ private struct VideoBubble: View, Equatable {
         .frame(width: 200, height: 200)
         .allowsHitTesting(false)
     }
-    .onTapGesture { toggle() }   // на всём кружке, не только на VideoLayer: работает и до готовности плеера (no-op)
+    .onTapGesture { onToggle() }   // на всём кружке, не только на VideoLayer: работает и до готовности плеера (no-op)
     // До готовности плеера (DemoMedia генерирует видео в фоне) — просто «Видео»: Maestro ждёт точную метку паузы
     // отдельным шагом, а не гадает по подстроке (Maestro матчит целиком, см. openLink выше).
     .accessibilityLabel(player == nil ? "Видео" : (playing ? "Видео, играет" : "Видео, пауза"))
-    .onAppear { startPolling() }
-    .onDisappear { pollTask?.cancel(); pollTask = nil }
-  }
-
-  private func toggle() {
-    guard let player else { return }
-    if playing { player.pause() } else { player.play() }
-    playing.toggle()
-  }
-
-  private func startPolling() {
-    guard pollTask == nil, let player else { return }
-    pollTask = Task { @UIActor in
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(100))
-        guard !Task.isCancelled else { return }
-        if let item = player.currentItem {
-          let d = item.duration.seconds
-          if d.isFinite, d > 0 { progress = Float(min(max(player.currentTime().seconds / d, 0), 1)) }
-        }
-      }
-    }
   }
 }
 
@@ -211,14 +196,21 @@ struct Bubble: View, Equatable {
   /// демо в фоне (`DemoMedia`) и приходят снаружи, а не из самого сообщения: до готовности оба `nil`.
   let gifSource: ImageSource?
   let videoPlayer: AVPlayer?
+  /// `playing`/`progress` кружка-видео — тоже снаружи (ревью Task 5, C1): у ЧУЖИХ строк (не `.video`) вызывающий
+  /// (`ChatScreen.body`) подставляет константы (`false`/`0`) независимо от реального состояния, поэтому смена
+  /// прогресса 10 раз в секунду не задевает их `==` и не пересобирает всю ленту — меняется только строка видео.
+  let videoPlaying: Bool
+  let videoProgress: Float
   let onToggleLike: @UIActor (Int) -> Void
   let onReply: @UIActor (ChatMessage) -> Void
   let onOpenPhoto: @UIActor (ChatMessage) -> Void
+  let onToggleVideo: @UIActor () -> Void
   @State private var offset: Float = 0
 
   nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
     a.message == b.message && a.palette == b.palette && a.book === b.book && a.liked == b.liked
       && a.gifSource == b.gifSource && a.videoPlayer === b.videoPlayer
+      && a.videoPlaying == b.videoPlaying && a.videoProgress == b.videoProgress
   }
 
   var body: some View {
@@ -236,7 +228,7 @@ struct Bubble: View, Equatable {
           GifBubble(source: gifSource)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         case .video:
-          VideoBubble(player: videoPlayer)
+          VideoBubble(player: videoPlayer, playing: videoPlaying, progress: videoProgress, onToggle: onToggleVideo)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         case .none:
           Pill(message: message, palette: palette)
@@ -335,6 +327,10 @@ struct ChatTextView: UIViewRepresentable {
   var typing: (@UIActor (Bool) -> Void)?
   /// Гасит «открыто: …» в шапке и отменяет её 2‑секундный таймер (план 15, решение 5) — вместе со сценой, как typing.
   var stopOpened: (@UIActor () -> Void)?
+  /// Останавливает кружок-видео и его 10 Гц опрос прогресса (ревью Task 5 плана 17, C1) — вместе со сценой, как
+  /// `stopOpened`: `.onDisappear` не приходит при смене сцены демо (тот же корень, что у записи голоса, решение
+  /// 6fe49ba), а плеер и бесконечный `Task` без этого крючка продолжали бы жить и дёргать UIActor после переключения.
+  var stopVideo: (@UIActor () -> Void)?
   nonisolated init() {}
 }
 
@@ -392,6 +388,12 @@ struct ChatScreen: View {
   @State private var videoPlayer: AVQueuePlayer?
   /// `AVPlayerLooper` должен жить, пока крутится петля — иначе видео останавливается на конце (решение 5 плана 17).
   @State private var videoLooper: AVPlayerLooper?
+  @State private var videoPlaying = false
+  @State private var videoProgress: Float = 0
+  /// Опрос прогресса видео 10 Гц (ревью Task 5 плана 17, C1): у `ChatScreen`, не у `VideoBubble` — свою строку List
+  /// вправе пересобрать заново в любой момент (виртуализация), а этот `Task` должен остановиться по одному явному
+  /// сигналу (`stopVideo()`, из `ChatDemo.stop()`), не по чужому `.onDisappear`, который при смене сцены не приходит.
+  @State private var videoPollTask: Task<Void, Never>?
   @State private var loading = false
   @State private var draft = ""
   @State private var atBottom = true
@@ -452,9 +454,14 @@ struct ChatScreen: View {
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       List(messages, estimatedRowHeight: 44) { m in
+        // videoPlaying/videoProgress — константы (false/0) для всех строк, кроме самой .video (см. Bubble): иначе
+        // 10 Гц прогресса пересобирала бы всю ленту, а не одну строку кружка.
         Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
                gifSource: gifSource, videoPlayer: videoPlayer,
-               onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) })
+               videoPlaying: m.media == .video ? videoPlaying : false,
+               videoProgress: m.media == .video ? videoProgress : 0,
+               onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) },
+               onToggleVideo: { toggleVideo() })
           .onLongPressGesture { openMenu(m) }
           .onAppear { if m.id == oldest { loadOlder() } }
       }
@@ -489,6 +496,7 @@ struct ChatScreen: View {
       feed.deliver = { receive() }
       feed.typing = { typing = $0 }
       feed.stopOpened = { openedTask?.cancel(); opened = nil; if recording { stopRecording() } }   // и запись: onDisappear при смене сцены не приходит
+      feed.stopVideo = { stopVideo() }   // видео и его опрос — тоже со сценой (ревью Task 5 плана 17, C1)
       loadDemoMedia()
     }
     .onDisappear { stopRecording() }   // Task таймера записи сам с экраном не уходит (минор ревью задачи 5)
@@ -496,10 +504,14 @@ struct ChatScreen: View {
 
   /// GIF и видео демо-чата (решение 5 плана 17): `DemoMedia` — actor, кодирование идёт на его исполнителе, а не на
   /// UIActor — не блокирует сборку кадров. `guard` — на случай повторного `onAppear` (переключение сцен демо):
-  /// TASK'и не плодятся, `DemoMedia` всё равно кеширует результат.
+  /// TASK'и не плодятся, `DemoMedia` всё равно кеширует результат. GIF — файлом в tmp, как видео (ревью Task 5,
+  /// ruling): `.data`-источник `ImageRegistry` держит вечно, `.file` — только путь.
   private func loadDemoMedia() {
     if gifSource == nil {
-      Task { @UIActor in gifSource = .data(await DemoMedia.shared.gif()) }
+      Task { @UIActor in
+        guard let url = await DemoMedia.shared.gif() else { return }
+        gifSource = .file(url)
+      }
     }
     if videoPlayer == nil {
       Task { @UIActor in
@@ -510,6 +522,44 @@ struct ChatScreen: View {
         videoPlayer = q
       }
     }
+  }
+
+  /// Play/pause кружка-видео (решение 5 плана 17): опрос прогресса 10 Гц стартует только пока видео играет — на
+  /// паузе перестраивать (невидимо неизменное) кольцо незачем.
+  private func toggleVideo() {
+    guard let player = videoPlayer else { return }
+    if videoPlaying {
+      player.pause()
+      videoPollTask?.cancel(); videoPollTask = nil
+    } else {
+      player.play()
+      startVideoPolling()
+    }
+    videoPlaying.toggle()
+  }
+
+  private func startVideoPolling() {
+    guard videoPollTask == nil, let player = videoPlayer else { return }
+    videoPollTask = Task { @UIActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled else { return }
+        if let item = player.currentItem {
+          let d = item.duration.seconds
+          if d.isFinite, d > 0 { videoProgress = Float(min(max(player.currentTime().seconds / d, 0), 1)) }
+        }
+      }
+    }
+  }
+
+  /// Останавливает видео и его опрос вместе со сценой (ревью Task 5 плана 17, C1): вызывается из
+  /// `feed.stopVideo` — `ChatDemo.stop()` зовёт его при смене сцены демо, когда `.onDisappear` строки не приходит
+  /// (сцена не размонтируется, только перестаёт рисоваться) — иначе плеер и Task крутились бы вечно, деля UIActor
+  /// с той сценой, что сейчас на экране.
+  private func stopVideo() {
+    videoPollTask?.cancel(); videoPollTask = nil
+    videoPlayer?.pause()
+    videoPlaying = false
   }
 
   /// Шапка на всю ширину (`.frame(maxWidth: .infinity)`, решение 1 плана 16): бар шириной с текст дал бы и заслон
@@ -893,5 +943,5 @@ struct ChatScreen: View {
 
   /// «Печатает…» и «открыто: …» гасятся вместе с лентой: иначе остановка посреди их окна оставила бы висеть до
   /// следующего цикла/тапа.
-  func stop() { task?.cancel(); task = nil; feed.typing?(false); feed.stopOpened?() }
+  func stop() { task?.cancel(); task = nil; feed.typing?(false); feed.stopOpened?(); feed.stopVideo?() }
 }

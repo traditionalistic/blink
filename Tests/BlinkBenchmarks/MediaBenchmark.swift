@@ -39,6 +39,18 @@ private struct Gifs: View {
   }
 }
 
+/// Ревью Task 5 плана 17 (I2): 20 GIF и 1 видео резидентны в одном кадре одновременно.
+private struct GifsAndVideo: View {
+  let sources: [ImageSource]
+  let player: AVPlayer
+  var body: some View {
+    VStack(spacing: 4) {
+      Gifs(sources: sources)
+      VideoLayer(player: player).frame(width: 200, height: 200)
+    }
+  }
+}
+
 /// Видео side×side, `frames` кадров по 1/30 с (H.264): горизонтальный градиент, сдвинутый на кадр.
 private func movie(frames: Int, side: Int) async throws -> URL {
   let url = FileManager.default.temporaryDirectory.appendingPathComponent("blink-bench-\(UUID().uuidString).mov")
@@ -215,5 +227,70 @@ final class MediaBenchmark: XCTestCase {
     // стеки сняты при разработке, Blink — 0); опрос без нового кадра — 0 целиком.
     XCTAssertEqual(line.3, 0, "опрос видео без нового кадра аллоцирует")
     #endif
+  }
+
+  /// План 17, ревью Task 5 (I2 — combined-residency сценарий из брифа, отдельно от двух тестов выше): 20
+  /// анимированных картинок и 1 видео в кадре ОДНОВРЕМЕННО — общее давление на `TextureTable` (атлас анимированных
+  /// картинок + слот видео делят один и тот же пул), которое `testAnimatedImages20`/`testVideoFrames` порознь не
+  /// проверяют. Ловит именно то, что отложенный минор Task 4 M4 («слот exhaustion silent») называет риском: если
+  /// оба пути когда-нибудь начнут конкурировать за один слот/бюджет байт, `quads.count` после прогрева упадёт
+  /// ниже 21 (кто-то вытеснен) раньше, чем это заметят на глаз.
+  func testAnimatedImagesAndVideoResident() async throws {
+    let url = try await movie(frames: 120, side: 360)
+    let ctx = try MetalContext.make()
+    let store = ImageStore(device: ctx.device, textures: TextureTable(device: ctx.device))
+    let sources = (0..<20).map { ImageSource.data(gif(seed: $0)) }
+    let player = await MainActor.run { AVPlayer(url: url) }
+    let scene = await Task { @UIActor () -> Scene in
+      let scene = Scene(viewport: SIMD2(393, 852))
+      scene.setContent(GifsAndVideo(sources: sources, player: player))
+      _ = scene.commit()
+      return scene
+    }.value
+    for _ in 0..<300 {
+      if await MainActor.run(body: { player.currentItem?.status == .readyToPlay && player.currentItem?.outputs.count == 1 }) { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    await MainActor.run { player.play() }
+    let line = await Task { @UIActor in
+      var frame = FrameBatches()
+      var t = 600.05
+      func context() -> FrameContext { FrameContext(targetTime: 0, scale: 3, images: store, nextFrameTime: t) }
+      var attempts = 0
+      while frame.quads.count < 21, attempts < 400 {                     // декоды GIF в фоне + первый кадр видео
+        _ = scene.source.nextFrame(into: &frame, context: context())
+        try? await Task.sleep(for: .milliseconds(5))
+        t = CACurrentMediaTime()
+        attempts += 1
+      }
+      let resident = frame.quads.count   // 21 — оба пути делят TextureTable без вытеснения (Task 4 M4)
+      var xs: [Double] = [], allocs: [Int] = [], rebuilt = 0, polls = 0
+      let end = CACurrentMediaTime() + 3.5
+      while CACurrentMediaTime() < end {
+        try? await Task.sleep(for: .milliseconds(4))
+        polls += 1
+        let c = FrameContext(targetTime: 0, scale: 3, images: store, nextFrameTime: CACurrentMediaTime())
+        if polls % 2 == 0 {
+          var built = false
+          let dt = seconds { built = scene.source.nextFrame(into: &frame, context: c) }
+          if built { rebuilt += 1; if rebuilt > 10 { xs.append(dt) } }
+        } else {
+          var built = false
+          let n = MallocCounter.mallocs { built = scene.source.nextFrame(into: &frame, context: c) }
+          if built { rebuilt += 1; if rebuilt > 10 { allocs.append(n) } }
+        }
+      }
+      xs.sort(); allocs.sort()
+      func median<T>(_ a: [T]) -> T? { a.isEmpty ? nil : a[a.count / 2] }
+      // allocs не 0 медианно, в отличие от media-20-gif: часть перестроек здесь — по новому кадру видео (та же
+      // причина аллокаций, что в `media video` выше — AVFoundation/CoreVideo, не Blink), а не по границе кадра GIF.
+      let line = "media 20 gif + video: nextFrame median \((median(xs) ?? .nan) * 1000) ms, "
+        + "allocs median \(median(allocs) ?? -1) per frame, rebuilt \(rebuilt) of \(polls) polls, quads \(resident)"
+      return (line, resident, rebuilt)
+    }.value
+    print(line.0)
+    XCTAssertEqual(line.1, 21, "20 GIF + 1 видео не резидентны одновременно — вытеснение/нехватка слота TextureTable")
+    XCTAssertGreaterThan(line.2, 40, "смешанный кадр (GIF + видео) перестраивался слишком редко за 3.5 с")
+    // Время кадра — только на устройстве (Global Constraints): assert'ов p99/median здесь нет умышленно.
   }
 }
