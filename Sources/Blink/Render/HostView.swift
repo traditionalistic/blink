@@ -87,6 +87,14 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   var hostElements: [Any] = []
   var accessibilityCache: [AccessibilityKey: BlinkAccessibilityElement] = [:]
   var accessibilityOrder: [ObjectIdentifier] = []
+  /// Узел последней модальной записи прошлой пересборки (решение 5 плана 18): сравнить со следующей, чтобы понять
+  /// смену модальности — appeared/changed/removed постят `.screenChanged` одной проверкой. nil — модальных записей
+  /// не было.
+  var lastModalNode: Int32?
+  /// Тестовый хук: аргумент `.screenChanged` перед реальной отправкой — как `AccessibilityNotification.willPost` у
+  /// объявлений (в тестах VoiceOver выключен, но пост не зависит от него, как у layoutChanged). На host'е, не
+  /// static: Swift Testing гоняет тесты параллельно, и общий на весь процесс хук подслушал бы посты чужого host'а.
+  var willPostScreenChanged: ((AnyObject?) -> Void)?
   /// CACurrentMediaTime последней пересборки accessibility и флаг отложенной (throttle, решение 5 плана 7).
   private var accessibilityBuilt = -Double.infinity
   private var accessibilityDeferred = false
@@ -210,6 +218,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     hostElements = []
     accessibilityCache = [:]
     accessibilityOrder = []
+    lastModalNode = nil
     accessibilityBuilt = -.infinity
     accessibilityDeferred = false
     for (_, slot) in islandViews { slot.view.removeFromSuperview() }

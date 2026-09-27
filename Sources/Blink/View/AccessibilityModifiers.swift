@@ -39,8 +39,13 @@ extension View {
   public func accessibilityHint(_ hint: String) -> _AccessibilityModifier<Self> {
     .init(props: AccessibilityProps(hint: hint), content: self)
   }
+  /// Единственный трейт `.isModal` (решение 5 плана 18) — как одинокий `.accessibilityIdentifier`: нода-контейнер, не
+  /// элемент (иначе оверлей слился бы в один элемент, и внутри ничего было бы не сфокусировать). Совмещённый с другим
+  /// трейтом или другим `.accessibility*` в цепочке — элемент.
   public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> _AccessibilityModifier<Self> {
-    .init(props: AccessibilityProps(traits: traits), content: self)
+    var p = AccessibilityProps(traits: traits)
+    if traits == .isModal { p.container = true }
+    return .init(props: p, content: self)
   }
   /// Как `.accessibilityIdentifier` у SwiftUI (решение 1 плана 18): id для UI-тестов (Maestro — `id`). Один — не
   /// элемент (решение C2 ревью задачи 1): id получают элементы поддерева без своего. В цепочке с другим
@@ -76,7 +81,10 @@ extension _AccessibilityModifier {
   public func accessibilityLabel(_ label: String) -> Self { merged { $0.label = label } }
   public func accessibilityValue(_ value: String) -> Self { merged { $0.value = value } }
   public func accessibilityHint(_ hint: String) -> Self { merged { $0.hint = hint } }
-  public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> Self { merged { $0.traits.formUnion(traits) } }
+  /// `.isModal` один — как `.accessibilityIdentifier`: флаг ноды прежний (решение 5 плана 18); другой трейт — элемент.
+  public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> Self {
+    traits == .isModal ? containing { $0.traits.formUnion(traits) } : merged { $0.traits.formUnion(traits) }
+  }
   /// Прозрачной ноде (`accessibilityHidden(false)`) — как один `.accessibilityIdentifier`; иначе флаг ноды прежний.
   public func accessibilityIdentifier(_ identifier: String) -> Self { containing { $0.identifier = identifier } }
   public func accessibilityAction(named name: String, _ handler: @escaping @UIActor () -> Void) -> Self {

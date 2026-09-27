@@ -567,9 +567,9 @@ public enum SnapshotBuilder {
   /// свой hitID в `target` (решение 2 плана 18), модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
   /// Индекс своей записи — в `record` (её `end` ставит visit после поддерева).
   /// Нода-контейнер (`AccessibilityProps.container`): вне элемента id ставит `idFrom` (индекс первой записи
-  /// поддерева, id раздаёт visit после него), escape / magic tap — запись `.container` (решение 3 плана 18), дети
-  /// остаются элементами; внутри — id владельцу без своего, действия — частью владельца. Без clip'а: запись — диапазон,
-  /// не геометрия.
+  /// поддерева, id раздаёт visit после него), escape / magic tap и/или трейт `.isModal` (решения 3, 5 плана 18) —
+  /// запись `.container`, дети остаются элементами; внутри — id владельцу без своего, действия и трейты — частью
+  /// владельца. Без clip'а: запись — диапазон, не геометрия.
   /// Текст со ссылками под `.onLinkTap` (решение 4 плана 18) несёт их действия (`TextPayload.linkActions`), и под
   /// явной подписью владельца — частью без подписи; под `.allowsHitTesting(false)` ссылок нет, как у пальца.
   /// Записанная нода со своей подписью ставит `muted` поддереву: явная подпись заменяет подписи всего внутри — тексты
@@ -602,7 +602,10 @@ public enum SnapshotBuilder {
         } else if out.accessibility[Int(access)].props.identifier.isEmpty {
           out.accessibility[Int(access)].props.identifier = props.identifier
         }
-        guard !props.actions.isEmpty else { return access }
+        // Запись контейнера пишется, когда у него есть действия (escape/magic tap) или трейт `.isModal` (решение 5
+        // плана 18) — иначе у диапазона `(k, end)` нет читателя: действиям он нужен для наследования в resolve,
+        // модальности — для диапазона host'а (modalRange). У одинокого идентификатора записи как не было.
+        guard !props.actions.isEmpty || props.traits.contains(.isModal) else { return access }
         record = Int32(out.accessibility.count)
         out.accessibility.append(FrameSnapshot.AccessibilityItem(
           kind: access < 0 ? .container : .part, node: i, owner: access < 0 ? -1 : access, container: scroll,

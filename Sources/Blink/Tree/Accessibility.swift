@@ -8,6 +8,9 @@
   public static let image      = AccessibilityTraits(rawValue: 8)
   public static let staticText = AccessibilityTraits(rawValue: 16)
   public static let link       = AccessibilityTraits(rawValue: 32)
+  /// Оверлей-модальность (решение 5 плана 18): `.uiKit` его никуда не отображает — на iOS модальность не трейт
+  /// элемента, а поведение host'а (модальный фильтр `AccessibilityItem.modalRange`).
+  public static let isModal    = AccessibilityTraits(rawValue: 64)
 }
 
 /// Accessibility ноды модификатора (решение 1 плана 7): что ассистивные технологии узнают об элементе. Пустая строка —
@@ -24,11 +27,13 @@ public struct AccessibilityProps: Equatable, Sendable {
   /// Действия (решение 3 плана 18) в порядке объявления: вид и id цели в реестре жестов `ElementStore` — обработчики
   /// живут там (`AccessibilityActionBox`), здесь только id и строки.
   public var actions: [AccessibilityActionRef]
-  /// Нода-контейнер (решение C2 ревью задачи 1, решение 3 плана 18): только `.accessibilityIdentifier` и/или
-  /// `.accessibilityAction(.escape / .magicTap)` — не элемент. id получают записи-элементы её поддерева без своего
-  /// (ближайшая такая нода побеждает), escape и magic tap — элементы поддерева без своих (запись `.container`); внутри
-  /// элемента всё это — владельцу. Тестовый id и escape оверлея не меняют дерево VoiceOver, как в SwiftUI. Любой
-  /// другой модификатор цепочки снимает флаг: нода — элемент.
+  /// Нода-контейнер (решение C2 ревью задачи 1, решения 3, 5 плана 18): только `.accessibilityIdentifier`, и/или
+  /// `.accessibilityAction(.escape / .magicTap)`, и/или трейт `.isModal` один (без других трейтов и прочих props) —
+  /// не элемент. id получают записи-элементы её поддерева без своего (ближайшая такая нода побеждает), escape и magic
+  /// tap — элементы поддерева без своих (запись `.container`), `.isModal` — сам это поддерево для host'а (решение 5:
+  /// `AccessibilityItem.modalRange`); внутри элемента всё это — владельцу. Тестовый id, escape и модальность оверлея
+  /// не меняют дерево VoiceOver, как в SwiftUI. Любой другой модификатор цепочки (включая `.isModal` с другим трейтом
+  /// или подписью) снимает флаг: нода — элемент.
   var container = false
   public init(label: String = "", value: String = "", hint: String = "", traits: AccessibilityTraits = [],
               hidden: Bool = false, identifier: String = "", actions: [AccessibilityActionRef] = []) {
@@ -54,8 +59,9 @@ extension FrameSnapshot {
       case scroll
       /// Остров с id `UInt32(bitPattern: index)`: его UIView.
       case island
-      /// Контейнер escape / magic tap (решение 3 плана 18): нода-контейнер с этими действиями вне элемента. Записи
-      /// `(k, end)` — её поддерево; `resolve` раздаёт действия элементам в нём и в ответ контейнер не пишет.
+      /// Контейнер escape / magic tap и/или `.isModal` (решения 3, 5 плана 18): нода-контейнер с этими действиями
+      /// и/или трейтом вне элемента. Записи `(k, end)` — её поддерево; `resolve` раздаёт действия элементам в нём,
+      /// `modalRange` — этот диапазон host'у, и в ответ контейнер не пишет.
       case container
     }
     public var kind: Kind
@@ -91,14 +97,16 @@ extension FrameSnapshot {
     /// части-модификатора заменяет тексты под ней.
     /// Контейнеры (решение 3): элемент в `(c, c.end)` без своего escape / magic tap получает их от ближайшего
     /// контейнера, у которого они есть (своё — первое в списке, host берёт первое). Контейнеров в ответе нет.
+    /// `range` (решение 5 плана 18) сужает обход до диапазона модального (`modalRange`): индексы в записях —
+    /// абсолютные (`owner`, вложенные контейнеры), поэтому это срез обхода, а не копия отдельного под-массива.
     /// Чистая; main зовёт её при пересборке элементов, не на каждом кадре.
-    public static func resolve(_ items: ContiguousArray<AccessibilityItem>) -> [AccessibilityItem] {
+    public static func resolve(_ items: ContiguousArray<AccessibilityItem>, in range: Range<Int>? = nil) -> [AccessibilityItem] {
       var out: [AccessibilityItem] = []
       var slot = [Int](repeating: -1, count: items.count)   // индекс записи-элемента в out
       var parts: [[String]] = []                             // подписи частей по индексу в out
       var open: [Inherited] = []                             // контейнеры, внутри которых запись k
       var inherit: [(slot: Int, from: Inherited)] = []      // элементы в контейнерах
-      for k in items.indices {                               // по индексу: запись не копируется целиком (retain полей)
+      for k in range ?? items.indices {                      // по индексу: запись не копируется целиком (retain полей)
         while let c = open.last, c.end <= k { open.removeLast() }
         switch items[k].kind {
         case .container:
@@ -132,6 +140,16 @@ extension FrameSnapshot {
         if let m = c.magicTap, out[o].props.action(.magicTap) == nil { out[o].props.actions.append(m) }
       }
       return out
+    }
+
+    /// Модальный оверлей кадра (решение 5 плана 18): диапазон записей последней в pre-order верхнеуровневой записи
+    /// (не части владельца — `owner == -1`, как у контейнера и элемента) с трейтом `.isModal`. nil — модальных
+    /// записей нет, кадр открыт целиком. Host передаёт диапазон в `resolve(_:in:)`: скроллы и острова внутри него —
+    /// как обычно, вне — не попадают в ответ вовсе, и их зеркала (`UIScrollView.accessibilityElements`, острова)
+    /// host лишает элементов отдельно. Чистая, как resolve.
+    public static func modalRange(_ items: ContiguousArray<AccessibilityItem>) -> Range<Int>? {
+      guard let m = items.lastIndex(where: { $0.owner == -1 && $0.props.traits.contains(.isModal) }) else { return nil }
+      return m..<Int(items[m].end)
     }
 
     /// Открытый контейнер в `resolve`: конец его записей и escape / magic tap с учётом внешних.

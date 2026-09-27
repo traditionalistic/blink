@@ -81,7 +81,8 @@ struct AccessibilityKey: Hashable {
 }
 
 extension AccessibilityTraits {
-  /// В UIKit (решение 2 плана 7).
+  /// В UIKit (решение 2 плана 7). `.isModal` (решение 5 плана 18) сюда не попадает: это не трейт UIKit-элемента, а
+  /// поведение host'а — модальный фильтр `AccessibilityItem.modalRange`.
   var uiKit: UIAccessibilityTraits {
     var t = UIAccessibilityTraits()
     if contains(.button) { t.insert(.button) }
@@ -99,11 +100,20 @@ extension BlinkHostView {
   /// UIScrollView скроллов (`accessibilityElements`). Запись в скролле, которого нет в зеркале, пропускается (её frame —
   /// в координатах чужого контейнера). Объекты элементов переиспользуются по (нода, контейнер). Сменились состав или
   /// порядок — layoutChanged: VoiceOver перечитает дерево.
+  /// Модальный фильтр (решение 5 плана 18): есть модальная запись — `resolve` обходит только её диапазон
+  /// (`modalRange`). Скроллы и острова вне диапазона просто не встречаются среди записей, так что их зеркала
+  /// (`accessibilityElements` скролла, `lists[-1]` host'а) остаются без элементов сами по себе — отдельного скрытия
+  /// не нужно. Смена модальности (появление, переход на другой оверлей или снятие) постит `.screenChanged`:
+  /// аргумент — первый элемент нового оверлея, nil — при снятии. ponytail: при снятии аргумент — не элемент, что был
+  /// в фокусе до того (это по спеку допустимо); апгрейд — если понадобится точнее, host мог бы запоминать последний
+  /// сфокусированный объект.
   func rebuildAccessibility(_ s: FrameSnapshot) {
     var lists: [Int32: [Any]] = [:]
     var cache: [AccessibilityKey: BlinkAccessibilityElement] = [:]
     var order: [ObjectIdentifier] = []
-    for item in FrameSnapshot.AccessibilityItem.resolve(s.accessibility) {
+    let modal = FrameSnapshot.AccessibilityItem.modalRange(s.accessibility)
+    var firstModalEntry: AnyObject?
+    for item in FrameSnapshot.AccessibilityItem.resolve(s.accessibility, in: modal) {
       guard let container = mirrorContainer(item.container, in: s) else { continue }
       let entry: AnyObject
       switch item.kind {
@@ -123,6 +133,7 @@ extension BlinkHostView {
       case .part, .container:
         continue                                             // частей и контейнеров после resolve нет
       }
+      if firstModalEntry == nil { firstModalEntry = entry }
       lists[item.container, default: []].append(entry)
       order.append(ObjectIdentifier(entry))
     }
@@ -132,6 +143,13 @@ extension BlinkHostView {
     if order != accessibilityOrder {
       accessibilityOrder = order
       UIAccessibility.post(notification: .layoutChanged, argument: nil)
+    }
+    let modalNode = modal.map { s.accessibility[$0.lowerBound].node }
+    if modalNode != lastModalNode {
+      lastModalNode = modalNode
+      let argument = modalNode != nil ? firstModalEntry : nil
+      willPostScreenChanged?(argument)
+      UIAccessibility.post(notification: .screenChanged, argument: argument)
     }
   }
 }

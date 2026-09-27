@@ -181,4 +181,70 @@ private struct Overlay: View {
   await Task.detached { AccessibilityNotification.Announcement("Новое сообщение: hi").post() }.value
   #expect(await eventuallyOnMain { spoken.texts == ["Новое сообщение: hi"] })
 }
+
+/// Меню-оверлей модальное (решение 5 плана 18): лента и её скролл под ним не видны VoiceOver; снятие модальности
+/// возвращает всё.
+private struct ModalDemo: View {
+  var showModal: Bool
+  var body: some View {
+    ZStack {
+      VStack {
+        Text("Лента")
+        ScrollView { ForEach(0..<5) { i in Text("row \(i)") } }.frame(height: 40)
+      }
+      if showModal {
+        VStack {
+          Text("Меню")
+          Rectangle(fill: .white).frame(width: 60, height: 30).onTapGesture {}.accessibilityLabel("Закрыть")
+        }.accessibilityAction(.escape) {}.accessibilityAddTraits(.isModal)
+      }
+    }
+  }
+}
+
+/// Дольше, чем `eventuallyOnMain` (до ~3 с): у снятия модального оверлея — призрак уходящего поддерева и throttle
+/// пересборки (0.1 с) вместе иногда съедают больше 1 с под нагрузкой прогона всех тестов.
+@MainActor private func patiently(_ cond: () -> Bool) async -> Bool {
+  for _ in 0..<3 { if await eventuallyOnMain(cond) { return true } }
+  return false
+}
+
+@MainActor
+@Test func modalOverlayExposesOnlyItsSubtree() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(ModalDemo(showModal: false)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 2 })         // Лента, ScrollView
+  let sv = try #require(view.accessibilityElements?.last as? BlinkScrollView)
+  #expect(!(sv.accessibilityElements ?? []).isEmpty)
+  await Task { @UIActor in scene.setContent(ModalDemo(showModal: true)) }.value
+  #expect(await eventuallyOnMain {
+    (view.accessibilityElements as? [UIAccessibilityElement])?.map(\.accessibilityLabel) == ["Меню", "Закрыть"]
+  })
+  #expect((sv.accessibilityElements ?? []).isEmpty)                                 // лента под оверлеем недоступна
+  await Task { @UIActor in scene.setContent(ModalDemo(showModal: false)) }.value
+  #expect(await patiently {                                                         // снятие модальности возвращает всё
+    (view.accessibilityElements?.first as? UIAccessibilityElement)?.accessibilityLabel == "Лента"
+  })
+  #expect(!(sv.accessibilityElements ?? []).isEmpty)
+}
+
+/// Смена модальности постит `.screenChanged` (решение 5 плана 18): аргумент — первый элемент оверлея; снятие — nil.
+/// Хук — на конкретном host'е (не static): Swift Testing гоняет тесты параллельно.
+@MainActor
+@Test func modalChangePostsScreenChanged() async throws {
+  var seen: [AnyObject?] = []
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(ModalDemo(showModal: false)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  view.willPostScreenChanged = { seen.append($0) }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 2 })
+  #expect(seen.isEmpty)                                                             // без модальности — не постим
+  await Task { @UIActor in scene.setContent(ModalDemo(showModal: true)) }.value
+  #expect(await eventuallyOnMain { seen.count == 1 })
+  #expect((seen[0] as? UIAccessibilityElement)?.accessibilityLabel == "Меню")
+  await Task { @UIActor in scene.setContent(ModalDemo(showModal: false)) }.value
+  #expect(await patiently { seen.count == 2 })
+  #expect(seen.count == 2 && seen[1] == nil)
+}
 #endif
