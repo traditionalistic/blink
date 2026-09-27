@@ -15,6 +15,8 @@ struct ChatPalette: Equatable, Sendable {
   let outgoing: RGBA
   let text: RGBA
   let secondaryText: RGBA
+  /// Ссылки и упоминания (план 15): один цвет на обе темы — читаем и на пузыре-заливке, и на входящем сером.
+  let accent = RGBA(r: 1, g: 0.78, b: 0.2, a: 1)
 
   static func of(_ scheme: ColorScheme) -> ChatPalette {
     scheme == .dark
@@ -29,15 +31,23 @@ struct ChatPalette: Equatable, Sendable {
 
 /// Пузырь по тексту: исходящие синие (белый текст), входящие по палитре; ширина — до 280. Палитра — параметром (решение
 /// 10 плана 14): копия в контекстном меню рисуется вне ленты, своего окружения `foregroundColor` нет.
+/// Время в хвосте (план 15, решение 3): `ZStack.bottomTrailing` — текст сообщения с резервом под последней строкой,
+/// время рядом. Влезает на последнюю строку — время встаёт там; не влезает — шейпер сам добавляет строку под хвост.
 struct Pill: View, Equatable {
   let message: ChatMessage
   let palette: ChatPalette
   var body: some View {
-    Text(message.text)
-      .foregroundColor(message.outgoing ? .white : palette.text)
-      .padding(Insets(top: 8, leading: 12, bottom: 8, trailing: 12))
-      .background(message.outgoing ? palette.outgoing : palette.incoming, cornerRadius: 18)
-      .frame(maxWidth: 280)
+    ZStack(alignment: .bottomTrailing) {
+      ChatScreen.markdownText(message.text, accent: palette.accent)
+        .foregroundColor(message.outgoing ? .white : palette.text)
+        .trailingReserve(width: 44, height: 14)
+      Text(ChatScreen.time(for: message.id))
+        .font(.caption2)
+        .foregroundColor(message.outgoing ? RGBA(r: 1, g: 1, b: 1, a: 0.75) : palette.secondaryText)
+    }
+    .padding(Insets(top: 8, leading: 12, bottom: 8, trailing: 12))
+    .background(message.outgoing ? palette.outgoing : palette.incoming, cornerRadius: 18)
+    .frame(maxWidth: 280)
   }
 }
 
@@ -110,6 +120,8 @@ struct ChatFieldIsland: UIViewRepresentable {
 @UIActor final class ChatFeed {
   var deliver: (@UIActor () -> Void)?
   var typing: (@UIActor (Bool) -> Void)?
+  /// Гасит «открыто: …» в шапке и отменяет её 2‑секундный таймер (план 15, решение 5) — вместе со сценой, как typing.
+  var stopOpened: (@UIActor () -> Void)?
   nonisolated init() {}
 }
 
@@ -150,6 +162,9 @@ struct ChatScreen: View {
   @State private var composerHeight: Float = 0
   @State private var origin = SIMD2<Float>.zero
   @State private var menu: ChatMenu?
+  /// Открытая ссылка (план 15, решение 5): шапка показывает «открыто: <url>» 2 с вместо «в сети», затем сама гасит.
+  @State private var opened: String?
+  @State private var openedTask: Task<Void, Never>?
   @Environment(\.colorScheme) private var colorScheme
 
   private static let panelWidth: Float = 200
@@ -188,10 +203,12 @@ struct ChatScreen: View {
     }
     .background(palette.background)
     .foregroundColor(palette.text)
+    .onLinkTap { openLink($0) }
     .onGeometryChange(for: SIMD2<Float>.self, of: { $0.frame.origin }) { origin = $0 }
     .onAppear {
       feed.deliver = { receive() }
       feed.typing = { typing = $0 }
+      feed.stopOpened = { openedTask?.cancel(); opened = nil }
     }
   }
 
@@ -202,7 +219,9 @@ struct ChatScreen: View {
       Spacer()
       VStack(spacing: 2) {
         Text("Blink").font(Font(size: 17, weight: 600))
-        if typing {
+        if let opened {
+          Text("открыто: \(opened)").lineLimit(1).foregroundColor(palette.secondaryText)
+        } else if typing {
           HStack(spacing: 4) { Text("печатает").foregroundColor(palette.secondaryText); TypingDots(color: palette.secondaryText) }
         } else {
           Text("в сети").foregroundColor(palette.secondaryText)
@@ -293,6 +312,18 @@ struct ChatScreen: View {
     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = nil }
   }
 
+  /// Тап по ссылке/упоминанию (план 15, решение 5 — `.onLinkTap`): шапка на 2 с показывает «открыто: <url>», новый тап
+  /// перезапускает таймер; `feed.stopOpened` (ChatDemo.stop) отменяет его вместе со сценой.
+  private func openLink(_ url: String) {
+    openedTask?.cancel()
+    opened = url
+    openedTask = Task { @UIActor in
+      try? await Task.sleep(for: .seconds(2))
+      guard !Task.isCancelled else { return }
+      opened = nil
+    }
+  }
+
   private func send() {
     let t = draft.trimmingCharacters(in: .whitespaces)
     guard !t.isEmpty else { return }
@@ -323,10 +354,39 @@ struct ChatScreen: View {
     (start..<start + count).map { ChatMessage(id: $0, text: text($0), outgoing: $0 % 3 == 0) }
   }
 
+  /// Markdown-источники (план 15, решение 7): **жирный**, *курсив*, `код`, [ссылка](url) и упоминание `@Имя` —
+  /// вперемешку, чтобы `markdownText` шейпила все виды спанов. «Ок» (i % 6 == 3) и «👍» — как раньше, без разметки:
+  /// `Demo/Maestro/chat.yaml` держит `longPressOn: "Ок · 1059"` (1059 % 6 == 3) — менять текст этой фразы нельзя.
   nonisolated static func text(_ i: Int) -> String {
-    let phrases = ["Привет!", "Как дела?", "Смотри, что нашёл: длинное сообщение, чтобы строка переносилась и высота пузыря расходилась с оценкой",
-                   "Ок", "Давай вечером созвонимся, обсудим план на выходные и список покупок", "👍"]
+    let phrases = ["Привет, @Иван! Ты видел **новый** релиз?", "Как дела? *Расскажи*, если будет время",
+                   "Смотри — [Blink](https://github.com) на `Metal`, без UIKit. Длинное сообщение, чтобы строка переносилась и высота пузыря расходилась с оценкой",
+                   "Ок", "Давай вечером созвонимся с @Иван, обсудим план на выходные и список покупок", "👍"]
     return "\(phrases[i % phrases.count]) · \(i)"
+  }
+
+  /// Упоминание `@Имя` → ссылка `blink://user/<имя>` (план 15, решение 7): подменяется до парсинга Markdown, чтобы
+  /// сработать через тот же `Text(markdown:)`, что и `**жирный**`/`[ссылка](url)`. После парсинга обеим ссылкам
+  /// (Markdown их не оформляет сама) ставится цвет акцента: обычной — с подчёркиванием, упоминанию — без.
+  /// `Regex` — локальный (не `static let`): сам тип не `Sendable`, а на масштабе демо (сообщение строится не каждый
+  /// кадр — Equatable гасит повтор) пересборка литерала на вызов дешевле, чем заводить обходной изолированный кэш.
+  nonisolated static func markdownText(_ raw: String, accent: RGBA) -> Text {
+    let mention = /@([\p{L}\p{N}_]+)/
+    let expanded = raw.replacing(mention) { m in "[@\(m.output.1)](blink://user/\(m.output.1))" }
+    var t = Text(markdown: expanded)
+    for i in t.spans.indices {
+      guard let link = t.spans[i].attributes.link else { continue }
+      t.spans[i].attributes.color = accent
+      t.spans[i].attributes.underline = !link.hasPrefix("blink://user/")
+    }
+    return t
+  }
+
+  /// Время в хвосте — фиктивное, по id (план 15, решение 7): не часы показа, а стабильная функция сообщения, чтобы
+  /// пузырь не «тикал» между коммитами.
+  nonisolated static func time(for id: Int) -> String {
+    let m = ((id % (24 * 60)) + 24 * 60) % (24 * 60)
+    let h = m / 60, mm = m % 60
+    return (h < 10 ? "0" : "") + "\(h):" + (mm < 10 ? "0" : "") + "\(mm)"
   }
 }
 
@@ -362,6 +422,7 @@ struct ChatScreen: View {
     }
   }
 
-  /// «Печатает…» гасится вместе с лентой: иначе остановка посреди 1.5 с оставила бы его висеть до следующего цикла.
-  func stop() { task?.cancel(); task = nil; feed.typing?(false) }
+  /// «Печатает…» и «открыто: …» гасятся вместе с лентой: иначе остановка посреди их окна оставила бы висеть до
+  /// следующего цикла/тапа.
+  func stop() { task?.cancel(); task = nil; feed.typing?(false); feed.stopOpened?() }
 }

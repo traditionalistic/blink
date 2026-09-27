@@ -83,3 +83,49 @@ import Foundation
   let t = Text(markdown: "обычный текст")
   #expect(t.string == "обычный текст")
 }
+
+/// Время в хвосте демо-чата (план 15, Task 5): `ZStack(.bottomTrailing) { Text(...).trailingReserve(w, h); Text(time) }`
+/// — контракт, который использует `Pill` демо. Симулятор не рисует текст (нет bindless): здесь проверка на Mac по
+/// фреймам snapshot'а, не по пикселям. Влезает на последнюю строку — время лежит в её вертикальной полосе и высота
+/// блока не растёт; вспомогательный helper находит op текста по строке (той же, что несёт нода).
+@Test @UIActor func trailingTimeSitsOnTheLastLineWhenItFits() throws {
+  let s = Scene(viewport: SIMD2(300, 300))
+  s.setContent(ZStack(alignment: .bottomTrailing) {
+    Text("привет").trailingReserve(width: 44, height: 14)
+    Text("23:59").font(.caption2)
+  })
+  s.commit()
+  func frame(of string: String) throws -> Rect {
+    let op = try #require(s.source.snapshot.ops.first {
+      $0.kind == .text && s.tree.texts[Int(s.tree.nodes[Int($0.node)].payload)].props.string == string
+    })
+    return op.frame
+  }
+  let message = try frame(of: "привет"), time = try frame(of: "23:59")
+  let plain = TextShaper.shape(TextProps("привет", font: Font.body.resolved(for: .large)), maxWidth: .infinity)
+  #expect(abs(message.size.y - plain.size.y) < 1, "резерв влез на строку — высота блока не должна расти")
+  #expect(time.origin.y >= message.origin.y && time.maxY <= message.maxY + 0.5, "время должно лежать в полосе последней строки")
+  #expect(time.maxX <= message.maxX + 0.5 && time.maxX > message.origin.x)
+}
+
+/// Не влезает — шейпер сам добавляет строку под хвост (решение 3 плана 15): блок выше, чем то же сообщение без
+/// резерва, и время лежит НИЖЕ последней строки текста-без-резерва (в новой полосе), а не поверх её глифов.
+@Test @UIActor func trailingTimeMovesBelowTheLastLineWhenItDoesNotFit() throws {
+  let long = "очень длинное сообщение прямо до самого края пузыря"
+  let s = Scene(viewport: SIMD2(300, 300))
+  s.setContent(ZStack(alignment: .bottomTrailing) {
+    Text(long).trailingReserve(width: 44, height: 14).frame(width: 140)
+    Text("23:59").font(.caption2)
+  })
+  s.commit()
+  func frame(of string: String) throws -> Rect {
+    let op = try #require(s.source.snapshot.ops.first {
+      $0.kind == .text && s.tree.texts[Int(s.tree.nodes[Int($0.node)].payload)].props.string == string
+    })
+    return op.frame
+  }
+  let message = try frame(of: long), time = try frame(of: "23:59")
+  let plain = TextShaper.shape(TextProps(long, font: Font.body.resolved(for: .large)), maxWidth: 140)
+  #expect(message.size.y > plain.size.y + 1, "резерв не влез — должна появиться новая строка")
+  #expect(time.origin.y >= message.origin.y + plain.size.y - 0.5, "время должно лежать ниже последней строки текста без резерва")
+}

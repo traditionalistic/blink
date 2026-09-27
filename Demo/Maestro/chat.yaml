@@ -41,3 +41,24 @@ appId: dev.blink.BlinkDemo
 - tapOn:
     point: "50%,15%"
 - assertNotVisible: "Копировать"
+# Ссылка (план 15): отправляем сообщение из одной markdown-ссылки — весь пузырь становится целью тапа, точный пиксель
+# не нужен (координаты сверены по chat-link ниже). tapOn по тексту ссылки; .onLinkTap показывает «открыто: <url>» в
+# шапке 2 с. waitToSettleTimeoutMs — FPS-HUD демо (AppDelegate.swift) обновляется каждый кадр и никогда не «успокаивается»
+# по дефолтной эвристике Maestro после тапа, из-за чего шаг иначе тянется секунды и окно в 2 с успевает закрыться до
+# первого опроса assertVisible. «открыто.*» — регэксп: Maestro матчит подпись целиком, «открыто» без .* не находит
+# «открыто: <url>» (совпадение только STRING.matches(), не подстрока).
+- tapOn:
+    id: "chat-field"
+- inputText: "[ссылка](https://blink.dev/demo)"
+- tapOn: "Отправить"
+- extendedWaitUntil:
+    visible: "ссылка"
+    timeout: 5000
+- takeScreenshot: chat-link
+- tapOn:
+    text: "ссылка"
+    waitToSettleTimeoutMs: 100
+- extendedWaitUntil:
+    visible: "открыто.*"
+    timeout: 4000
+- takeScreenshot: chat-opened
