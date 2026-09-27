@@ -41,7 +41,9 @@ public struct ScrollView<Content: View>: PrimitiveView {
   }
 
   /// Как `.scrollTargetBehavior(.paging)` у SwiftUI (решение 5 плана 16): зеркало UIScrollView становится
-  /// постраничным. Звать прямо на ScrollView.
+  /// постраничным — страница по размеру самого ScrollView (`isPagingEnabled`), без понятия `scrollTargetLayout`: для
+  /// «одна карточка — одна страница» карточка должна быть шириной/высотой с сам ScrollView, как в просмотре фото демо.
+  /// Звать прямо на ScrollView.
   public func scrollTargetBehavior(_ behavior: ScrollTargetBehavior) -> ScrollView {
     var s = self
     s.targetBehavior = behavior

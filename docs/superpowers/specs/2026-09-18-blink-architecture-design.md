@@ -126,6 +126,24 @@ O(изменённого).
 
 Layout — чистая функция над `RenderTree` без Metal, тестируется unit-тестами.
 
+`.frame` как у SwiftUI (план 16): `LayoutProps.frameFlags` — по одному биту на заданную границу (min/max по каждой
+оси). `.frame(width:height:alignment:)` ставит min и max заданной оси; `.frame(minWidth:maxWidth:minHeight:maxHeight:
+alignment:)` — только переданные (`nil` — граница не задана, ось ведёт себя по-старому, constraints насквозь).
+По оси с флагом: предложение — `c.max`, если конечно, иначе неограничено; ребёнок получает `[0, clamp(предложение,
+min, max)]` (SwiftUI предлагает, не навязывает: минимум ребёнка — 0, даже если у рамки задан свой min); размер самой
+рамки — `clamp(предложение, minSpecified ? min : ребёнок, maxSpecified ? max : ребёнок)` (при `min > max` побеждает
+`min`), затем `c.constrain`; ребёнок внутри рамки — по `alignment` (по умолчанию `.center`, как у SwiftUI).
+`maxWidth: .infinity` — вся предложенная ширина; в main-оси стека без собственного `flexGrow` рамка с ней ведёт себя
+как flex 1 (делит свободное место, как у SwiftUI), поскольку предложение стека там равно свободному месту. RTL —
+`alignment` зеркалится общим `mirrorChildren`, как раньше.
+
+Сквозной `flexGrow` (план 16): эффективный flexGrow ребёнка стека `RenderTree.effectiveFlexGrow(_:)` — свой, если
+задан, иначе flexGrow единственного живого ребёнка обёртки-модификатора без своего эффекта на flex (`.zstack` с одним
+живым ребёнком, `.padding`, `.frame` без флагов границ) — рекурсивно вглубь, без аллокаций. Стек читает через него,
+а не через `layoutProps.flexGrow` напрямую: `.flexGrow(1).opacity(x)` эквивалентно `.opacity(x).flexGrow(1)`, и для
+`Text`, и для острова. Внутри неограниченной по главной оси раскладки (контент скролла) flex не действует — ребёнок
+меряется по себе, там нечего делить.
+
 Разрыв с SwiftUI (план 16): `.frame` больше предложения родителя зажимается его constraints — выступ центрирует
 внутренняя рамка, `alignment` внешней его не ставит.
 
@@ -180,6 +198,20 @@ Opacity — умножение альфы на примитив (как у Swift
 UIActor. Конфликты со скроллом решает UIKit. Touch sampling в последний
 момент перед сборкой кадра, плюс `predictedTouches` для latency.
 
+Двойной тап, long press → drag, drag с осью, pinch (план 16): второй `UITapGestureRecognizer`
+(`numberOfTapsRequired: 2`) и `UIPinchGestureRecognizer` на host view, те же правила hit-test и dispatch. Одиночный
+тап у той же точки ждёт провала двойного, только если в точке есть цель `.doubleTap` (`gestureRecognizer(_:
+shouldRequireFailureOf:)`); без цели двойного тапа он не задерживается вовсе. `.onLongPressGesture(minimumDuration:
+perform:onChanged:onEnded:)` — то же долгое нажатие продолжается перетаскиванием того же касания: `.began` —
+hit-test и цель на весь жест, `.changed` — `translation` от точки признания, `.ended`/`.cancelled` — конец.
+`.onDrag(axis:changed:ended:)` — `axis` (`.horizontal`/`.vertical`/`nil`) хранится в hit-op'е (`HitTarget.axis`, читает
+main) и решает, начинается ли жест: `gestureRecognizerShouldBegin` сравнивает `|translation[ось]|` с другой
+компонентой в начале движения. Скрытый `UIScrollView` содержимого (той же или объемлющей ноды) ждёт провала pan'а
+host'а, когда в точке касания есть цель drag (`gestureRecognizer(_:shouldBeRequiredToFailBy:)`), поэтому горизонтальный
+свайп строки в вертикальном `List` работает, а вертикальная прокрутка с той же строки — тоже (цель без оси внутри
+скролла забирает жест целиком). `.onPinch(changed:ended:)` — цель берётся hit-test'ом в центре касаний при `.began`;
+`shouldRecognizeSimultaneouslyWith` пускает pinch и pan host'а одной цели вместе (зум с перемещением).
+
 `List` виртуализирует: строит элементы только для видимого диапазона плюс
 overscan, держит кэш высот. Prefetch по направлению скролла: shaping текста и
 декод картинок для элементов за экраном заранее.
@@ -202,6 +234,15 @@ Hit-test (план 14): заслоны и цели — hit-op'ы в painter's or
 жестов не заслоняют: бары над лентой (`.safeAreaInset`) и панели поверх скролла — с `.contentShape()`. Зеркала
 `UIScrollView` у одного родителя — в порядке отрисовки (поздний сосед выше в UIKit), под островами. `ScrollPayload.margins` (верх, низ) от `.safeAreaInset`/`.ignoresSafeArea` — в
 `contentInset` (`UIScrollView`) и в математику якоря/края `List`, видимой части `ScrollGeometry.contentInsets`.
+
+Опции прокрутки (план 16): `.scrollTargetBehavior(.paging)`, `.scrollIndicators(.automatic|.visible|.hidden)`,
+`.scrollDisabled(_:)` на `ScrollView`/`List` — флаги в `ScrollPayload`/`FrameSnapshot.ScrollInfo` (участвуют в
+`sameGeometry`, иначе смена одного флага без другого движения геометрии не долетела бы до зеркала), зеркало ставит
+`isPagingEnabled`, `showsVertical/HorizontalScrollIndicator`, `isScrollEnabled` в уже существующем заглушённом блоке
+геометрии `syncScrollViews`. `.scrollDisabled(true)` гасит только жест пальца — `isUserInteractionEnabled`
+(`.allowsHitTesting`) и программная прокрутка (`ScrollController`) от него не зависят. Пейджинг — по размеру самого
+`UIScrollView` (`isPagingEnabled`), не по элементу: `List` не заводит `scrollTargetLayout`/якорь на строку, поэтому
+страница — высота/ширина всего видимого окна, а не одна строка.
 
 ## 8. Декларативный слой
 
@@ -317,6 +358,17 @@ layout-изменений с throttle.
 
 Острова — аналог `UIViewRepresentable`: реальные `UIView`, host позиционирует
 их на main по frames из snapshot. Всегда поверх Metal — известное ограничение.
+
+Самоизмеряемые острова (план 16): `UIViewRepresentable.sizeThatFits(_ proposal: SIMD2<Float>, uiView:) ->
+SIMD2<Float>?` — по умолчанию `nil` (остров заполняет constraints, как раньше). `proposal` — (предложенная листу
+острова ширина из layout, `∞`); без границы по ширине — ширина host'а (не рамка острова: рамка в первом ответе не
+должна запирать его по ширине текста). Host зовёт его на main после `updateUIView`, при смене предложенной ширины и по
+`BlinkIsland.invalidateSize(_ view: UIView)` (статический вызов, который поднимается по `superview` до host'а) —
+последнее нужно, когда содержимое острова меняется изнутри UIKit (набор текста в `UITextView`) без нового значения
+`View`, и ждать круга через UIActor и обратно означало бы кадр задержки на каждый символ. Результат уходит
+`Scene.setIslandSize(id, size)` (UIActor, id — острова, не нода: слоты нод переиспользуются). Лист `.island` с
+известным размером раскладывается по нему (`c.constrain(size)`), без размера — заполняет (`c.biggest`). Смена
+размера — relayout следующего commit'а (кадр задержки, ponytail); удаление острова снимает запись размера.
 
 ## 12. Диагностика и тесты
 

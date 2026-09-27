@@ -62,7 +62,10 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   }
 
   /// Как `.scrollTargetBehavior(.paging)` у SwiftUI (решение 5 плана 16): зеркало UIScrollView становится
-  /// постраничным. Звать прямо на List.
+  /// постраничным. У List это `isPagingEnabled` на всё зеркало: страница — высота своего видимого окна (viewport), а
+  /// не строка — своего понятия `scrollTargetLayout`/якоря на элемент List не заводит (ревью задачи 4 плана 16, Important
+  /// 1). Кому нужен постраничный список «одна строка — одна страница», тому нужны строки высотой с viewport целиком.
+  /// Звать прямо на List.
   public func scrollTargetBehavior(_ behavior: ScrollTargetBehavior) -> List {
     var l = self
     l.targetBehavior = behavior

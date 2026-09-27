@@ -1,10 +1,17 @@
 import UIKit
+import CoreGraphics
+import Foundation
 import Blink
 
 struct ChatMessage: Identifiable, Equatable, Sendable {
   let id: Int
   let text: String
   let outgoing: Bool
+  /// Решение 6 плана 16: каждое 7-е сообщение истории — фото вместо текста.
+  let isPhoto: Bool
+  init(id: Int, text: String, outgoing: Bool, isPhoto: Bool = false) {
+    self.id = id; self.text = text; self.outgoing = outgoing; self.isPhoto = isPhoto
+  }
 }
 
 /// Цвета чата по теме (решение 10 плана 14): фон и текст экрана, входящие/исходящие пузыри. `Material.bar`
@@ -55,21 +62,67 @@ struct Pill: View, Equatable {
   }
 }
 
+/// Миниатюра фото в ленте (решение 6 плана 16): 200×140, картинка — один из восьми градиентов, сгенерированных один
+/// раз (`ChatScreen.photoData`). Сама не открывает просмотр — тап навешивает `Bubble` (у копии в контекстном меню его
+/// нет).
+private struct PhotoThumb: View, Equatable {
+  let message: ChatMessage
+  var body: some View {
+    Image(data: ChatScreen.photoData[message.id % ChatScreen.photoData.count])
+      .frame(width: 200, height: 140)
+      .cornerRadius(14)
+  }
+}
+
 /// Строка ленты: пузырь у своего края (исходящие справа). Рамку пишет сам пузырь, не строка (решение 11 финальной волны
 /// плана 14): копия и панель меню встают по пузырю, и у исходящего панель — у правого края, под ним.
+/// Свайп влево (решение 6 плана 16, `.onDrag(axis: .horizontal)`) отвечает на сообщение: смещение — с сопротивлением
+/// после 60 pt, отпустил — пружина назад; сдвиг больше 60 — `onReply`. Двойной тап — ❤️ (`liked`, у ChatScreen —
+/// снаружи, чтобы соседние строки не пересобирались зря: сравнение Bubble по `liked` пропускает чужие). Смещение
+/// свайпа — свой @State: частые кадры драга пересобирали бы всю ленту, будь оно в @State у ChatScreen (решение M6
+/// финальной волны плана 14, тот же довод, что у FrameBook).
 struct Bubble: View, Equatable {
   let message: ChatMessage
   let palette: ChatPalette
   let book: FrameBook
+  let liked: Bool
+  let onToggleLike: @UIActor (Int) -> Void
+  let onReply: @UIActor (ChatMessage) -> Void
+  let onOpenPhoto: @UIActor (ChatMessage) -> Void
+  @State private var offset: Float = 0
+
   nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
-    a.message == b.message && a.palette == b.palette && a.book === b.book
+    a.message == b.message && a.palette == b.palette && a.book === b.book && a.liked == b.liked
   }
+
   var body: some View {
     let id = message.id, book = book
     HStack(spacing: 0) {
       if message.outgoing { Spacer() }
-      Pill(message: message, palette: palette)
-        .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
+      ZStack(alignment: .bottomLeading) {
+        if message.isPhoto {
+          PhotoThumb(message: message)
+            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
+            .onTapGesture { onOpenPhoto(message) }
+            .accessibilityLabel("Фото \(message.id)")   // Image своего текста нет: цель для Maestro (уникальна по id)
+        } else {
+          Pill(message: message, palette: palette)
+            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
+        }
+        if liked {
+          Text("❤️").offset(x: -4, y: 6).transition(.scale)
+        }
+      }
+      .offset(x: offset)
+      .onDrag(axis: .horizontal, changed: { v in
+        let raw = min(0, v.translation.x)
+        offset = raw > -60 ? raw : -60 + (raw + 60) * 0.3   // сопротивление после 60 pt
+      }, ended: { v in
+        let raw = min(0, v.translation.x)
+        if raw < -60 { onReply(message) }
+        withAnimation(.spring()) { offset = 0 }
+      })
+      .onTapGesture(count: 2) { withAnimation { onToggleLike(message.id) } }
       if !message.outgoing { Spacer() }
     }
     .padding(Insets(top: 3, leading: 10, bottom: 3, trailing: 10))
@@ -94,28 +147,51 @@ struct TypingDots: View {
   }
 }
 
-/// Поле композера: как TextFieldIsland демо `form`, но пустое значение (после отправки) стирает и набираемый текст.
-struct ChatFieldIsland: UIViewRepresentable {
+/// Остров композера (решение 6 плана 16): `UITextView`, сам себе delegate (как `BlinkTextField` — сам себе цель
+/// action). Изменение уходит `onChange` замыканием из последнего `updateUIView` (поле могло пересобраться с новым), и
+/// сразу же `BlinkIsland.invalidateSize` — не дожидаясь круга через UIActor и обратно, иначе поле дёргалось бы кадром
+/// позже набора.
+final class BlinkTextView: UITextView, UITextViewDelegate {
+  var onChange: (@UIActor (String) -> Void)?
+
+  func textViewDidChange(_ textView: UITextView) {
+    if let change = onChange {
+      let t = textView.text ?? ""
+      Task { @UIActor in change(t) }
+    }
+    BlinkIsland.invalidateSize(textView)
+  }
+}
+
+struct ChatTextView: UIViewRepresentable {
   let text: String
   let onChange: @UIActor (String) -> Void
 
-  @MainActor func makeUIView() -> BlinkTextField {
-    let f = BlinkTextField()
-    f.borderStyle = .roundedRect
-    f.autocorrectionType = .no
-    f.addAction(UIAction { [weak f] _ in
-      guard let f, let change = f.onChange else { return }
-      let t = f.text ?? ""
-      Task { @UIActor in change(t) }
-    }, for: .editingChanged)
-    return f
+  @MainActor func makeUIView() -> BlinkTextView {
+    let v = BlinkTextView()
+    v.delegate = v
+    v.backgroundColor = .clear
+    v.font = .preferredFont(forTextStyle: .body)
+    v.isScrollEnabled = false
+    v.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
+    return v
   }
 
-  @MainActor func updateUIView(_ f: BlinkTextField) {
-    f.onChange = onChange
-    f.placeholder = "Сообщение"
-    f.accessibilityIdentifier = "chat-field"
-    if f.text != text, !f.isFirstResponder || text.isEmpty { f.text = text }
+  @MainActor func updateUIView(_ v: BlinkTextView) {
+    v.onChange = onChange
+    v.accessibilityIdentifier = "chat-field"
+    if v.text != text, !v.isFirstResponder || text.isEmpty { v.text = text }
+  }
+
+  /// Растёт до 5 строк, дальше — прокрутка внутри (решение 6 плана 16): высота — `sizeThatFits` на предложенной
+  /// ширине, зажатая пятью строками текста; `isScrollEnabled` включается тем же порогом.
+  @MainActor func sizeThatFits(_ p: SIMD2<Float>, uiView v: BlinkTextView) -> SIMD2<Float>? {
+    let w = CGFloat(p.x)
+    let fit = v.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
+    let lineHeight = v.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
+    let maxHeight = lineHeight * 5 + v.textContainerInset.top + v.textContainerInset.bottom
+    v.isScrollEnabled = fit.height > maxHeight + 0.5
+    return SIMD2(p.x, Float(min(fit.height, maxHeight)))
   }
 }
 
@@ -147,6 +223,29 @@ struct ChatMenu: Equatable {
   let composerTop: Float
 }
 
+/// Страница просмотра фото (решение 6 плана 16): во весь экран, `.onPinch` — зум вокруг центра касаний, отпустил —
+/// пружина к 1. Тап где угодно на странице закрывает просмотр: фото — `.scaledToFit()` во всю страницу, отдельного
+/// «фона» под letterboxing внутри страницы не выгородить, поэтому тап по нему и тап по чёрной подложке снаружи (края
+/// safe area) закрывают одинаково.
+private struct PhotoPage: View, Equatable {
+  let message: ChatMessage
+  let size: SIMD2<Float>
+  let onClose: @UIActor () -> Void
+  @State private var scale: Float = 1
+
+  nonisolated static func == (a: PhotoPage, b: PhotoPage) -> Bool { a.message == b.message && a.size == b.size }
+
+  var body: some View {
+    Image(data: ChatScreen.photoData[message.id % ChatScreen.photoData.count])
+      .scaledToFit()
+      .frame(width: size.x, height: size.y)
+      .scaleEffect(scale)
+      .onPinch(changed: { v in scale = v.scale }, ended: { _ in withAnimation { scale = 1 } })
+      .onTapGesture { onClose() }
+      .accessibilityLabel("Просмотр фото")   // цель Maestro: видна, пока открыт просмотр (как «Копировать» у меню)
+  }
+}
+
 /// Лента чата (планы 13–14): прижата к низу; шапка и композер — бары в безопасной области (материал до края экрана),
 /// лента уходит под них; долгое нажатие на пузырь открывает контекстное меню (затемнение, копия пузыря, панель
 /// действий); «печатает…» перед каждым входящим; цвета — по теме.
@@ -165,10 +264,24 @@ struct ChatScreen: View {
   /// держит FrameBook (решение M6 финальной волны плана 14).
   @State private var composerHeight: Float = 0
   @State private var origin = SIMD2<Float>.zero
+  /// Размер экрана (решение 6 плана 16): просмотр фото раскладывает страницы по нему — во всю ширину/высоту.
+  @State private var viewport = SIMD2<Float>.zero
   @State private var menu: ChatMenu?
   /// Открытая ссылка (план 15, решение 5): шапка показывает «открыто: <url>» 2 с вместо «в сети», затем сама гасит.
   @State private var opened: String?
   @State private var openedTask: Task<Void, Never>?
+  /// Ответ на сообщение (решение 6 плана 16): полоса над композером, сброс — крестиком или отправкой.
+  @State private var replyTo: ChatMessage?
+  /// Лайки (решение 6 плана 16): id сообщений с ❤️. Снаружи Bubble (не свой @State строки) — панель меню читать не
+  /// должна, но само множество достаточно маленькое, а Bubble сравнивается по `liked` этого сообщения, так что чужие
+  /// строки при переключении одной не пересобираются.
+  @State private var liked: Set<Int> = []
+  @State private var viewingPhoto: ChatMessage?
+  /// Запись голосового (решение 6 плана 16): фиктивный таймер — Task на @State, тикает раз в секунду.
+  @State private var recording = false
+  @State private var recordSeconds = 0
+  @State private var cancelArmed = false
+  @State private var recordTask: Task<Void, Never>?
   @Environment(\.colorScheme) private var colorScheme
 
   private static let panelWidth: Float = 200
@@ -177,10 +290,31 @@ struct ChatScreen: View {
 
   private var palette: ChatPalette { .of(colorScheme) }
 
+  /// Градиенты для демо-фото (решение 6 плана 16): восемь вариантов, каждый через CGContext — PNG в память один раз;
+  /// `static let` инициализируется Swift лениво и потокобезопасно, а восемь картинок 200×140 дёшевы (десятки
+  /// микросекунд), поэтому это и есть вариант «сгенерировать один раз при старте сцены» из брифа — без выноса в фон.
+  nonisolated static let photoData: [Data] = (0..<8).map(gradientPNG)
+
+  private nonisolated static func gradientPNG(_ i: Int) -> Data {
+    let w = 200, h = 140
+    let hue = CGFloat(i) / 8
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let c0 = UIColor(hue: hue, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor
+    let c1 = UIColor(hue: (hue + 0.22).truncatingRemainder(dividingBy: 1), saturation: 0.75, brightness: 0.45, alpha: 1).cgColor
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let gradient = CGGradient(colorsSpace: cs, colors: [c0, c1] as CFArray, locations: [0, 1])
+    else { return Data() }
+    ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: CGFloat(w), y: CGFloat(h)), options: [])
+    guard let cg = ctx.makeImage() else { return Data() }
+    return UIImage(cgImage: cg).pngData() ?? Data()
+  }
+
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       List(messages, estimatedRowHeight: 44) { m in
-        Bubble(message: m, palette: palette, book: book)
+        Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
+               onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { viewingPhoto = $0 })
           .onLongPressGesture { openMenu(m) }
           .onAppear { if m.id == oldest { loadOlder() } }
       }
@@ -204,11 +338,13 @@ struct ChatScreen: View {
           .padding(Insets(bottom: composerHeight + 12, trailing: 16))
       }
       if let menu { menuOverlay(menu) }
+      if let viewingPhoto { photoViewer(from: viewingPhoto) }
     }
     .background(palette.background)
     .foregroundColor(palette.text)
     .onLinkTap { openLink($0) }
     .onGeometryChange(for: SIMD2<Float>.self, of: { $0.frame.origin }) { origin = $0 }
+    .onGeometryChange(for: SIMD2<Float>.self, of: { $0.size }) { viewport = $0 }
     .onAppear {
       feed.deliver = { receive() }
       feed.typing = { typing = $0 }
@@ -235,21 +371,81 @@ struct ChatScreen: View {
     .contentShape()   // фон касаний не заслоняет: без заслона долгое нажатие и прокрутка шли бы ленте под баром (I3)
   }
 
+  /// Композер (решение 6 плана 16): полоса ответа над ним, если есть `replyTo`; поле — растущий `ChatTextView`, кроме
+  /// записи (тогда — «● 0:03 ← отмена»); справа — «↑» c текстом или 🎤 без него.
   private var composer: some View {
-    HStack(spacing: 10) {
-      ChatFieldIsland(text: draft) { draft = $0 }
-        .frame(height: 36)
-        .opacity(menu == nil ? 1 : 0.35)
-        .flexGrow(1)
+    VStack(spacing: 0) {
+      if let replyTo { replyBar(replyTo) }
+      HStack(spacing: 10) {
+        if recording {
+          recordingIndicator
+        } else {
+          ChatTextView(text: draft) { draft = $0 }
+            .frame(minHeight: 36)
+            .opacity(menu == nil ? 1 : 0.35)
+            .flexGrow(1)
+        }
+        trailingButton
+      }
+      .padding(Insets(top: 10, leading: 12, bottom: 10, trailing: 12))
+    }
+    .background(.bar)
+    .contentShape()   // заслон ленты под баром (I3); поле и кнопка — выше него в порядке отрисовки, касания получают
+  }
+
+  private func replyBar(_ m: ChatMessage) -> some View {
+    HStack(spacing: 8) {
+      Text("Ответ: \(m.text)").lineLimit(1).foregroundColor(palette.secondaryText).flexGrow(1)
+      Text("✕").padding(6).onTapGesture { replyTo = nil }.accessibilityLabel("Отменить ответ")
+    }
+    .padding(Insets(top: 6, leading: 12, bottom: 0, trailing: 12))
+  }
+
+  private var recordingIndicator: some View {
+    Text("● \(ChatScreen.duration(recordSeconds)) ← отмена")
+      .foregroundColor(cancelArmed ? RGBA(r: 0.96, g: 0.24, b: 0.2, a: 1) : palette.text)
+      .flexGrow(1)
+  }
+
+  @ViewBuilder private var trailingButton: some View {
+    if draft.isEmpty {
+      ZStack { Text("🎤").font(Font(size: 16, weight: 400)) }
+        .frame(width: 36, height: 36)
+        .background(recording ? RGBA(r: 0.96, g: 0.24, b: 0.2, a: 1) : RGBA(r: 0.23, g: 0.48, b: 0.96, a: 1), cornerRadius: 18)
+        .onLongPressGesture(minimumDuration: 0.3, perform: { startRecording() },
+                            onChanged: { v in cancelArmed = v.translation.x < -100 },
+                            onEnded: { _ in cancelArmed ? cancelRecording() : sendVoice() })
+        .accessibilityLabel("Голосовое сообщение")
+    } else {
       ZStack { Text("↑").font(Font(size: 18, weight: 700)) }
         .frame(width: 36, height: 36)
         .background(RGBA(r: 0.23, g: 0.48, b: 0.96), cornerRadius: 18)
         .onTapGesture { send() }
         .accessibilityLabel("Отправить")
     }
-    .padding(Insets(top: 10, leading: 12, bottom: 10, trailing: 12))
-    .background(.bar)
-    .contentShape()   // заслон ленты под баром (I3); поле и «↑» — выше него в порядке отрисовки, касания получают
+  }
+
+  /// Просмотр фото (решение 6 плана 16): чёрный фон на весь экран, а страницы — фото начиная с тронутого и дальше по
+  /// времени. ponytail: только вперёд — `ScrollController` прыгает по строкам List, а не по произвольному смещению
+  /// ScrollView, так что открыть ровно на тронутой странице проще, отфильтровав более ранние, чем прыгать в середину
+  /// готовой ленты. Апгрейд — произвольный прыжок, когда понадобится прокрутка и назад.
+  private func photoViewer(from tapped: ChatMessage) -> some View {
+    let pages = messages.filter { $0.isPhoto && $0.id >= tapped.id }
+    return ZStack {
+      Rectangle(fill: RGBA(r: 0, g: 0, b: 0))
+        .ignoresSafeArea()
+        .onTapGesture { viewingPhoto = nil }
+      ScrollView(.horizontal) {
+        HStack(spacing: 0) {
+          ForEach(pages, id: \.id) { m in
+            PhotoPage(message: m, size: viewport) { viewingPhoto = nil }
+          }
+        }
+      }
+      .scrollTargetBehavior(.paging)
+      .scrollIndicators(.hidden)
+    }
+    .transition(.opacity)
   }
 
   /// Оверлей меню (решение 10 плана 14): затемнение на весь экран (тап закрывает), копия пузыря на месте оригинала
@@ -262,7 +458,7 @@ struct ChatScreen: View {
         .onTapGesture { closeMenu() }
         .ignoresSafeArea()
       // Копия — картинка, не цель: ссылки в ней не нажимаются, тап по ней закрывает меню затемнением.
-      Pill(message: m.message, palette: palette)
+      menuCopy(m.message)
         .frame(width: m.frame.size.x, height: m.frame.size.y)
         .offset(x: m.frame.origin.x - origin.x, y: m.frame.origin.y - origin.y)
         .scaleEffect(1.03)
@@ -270,6 +466,10 @@ struct ChatScreen: View {
       menuPanel(m)
     }
     .transition(.opacity)
+  }
+
+  @ViewBuilder private func menuCopy(_ message: ChatMessage) -> some View {
+    if message.isPhoto { PhotoThumb(message: message) } else { Pill(message: message, palette: palette) }
   }
 
   /// Панель «Ответить / Копировать / Удалить»: под пузырём, если помещается над композером, иначе над ним; у края
@@ -282,7 +482,7 @@ struct ChatScreen: View {
     let y = fits ? below : m.frame.origin.y - gap - height
     let x = m.message.outgoing ? m.frame.maxX - ChatScreen.panelWidth : m.frame.origin.x
     return VStack(spacing: 0) {
-      menuItem("Ответить") { closeMenu() }
+      menuItem("Ответить") { replyTo = m.message; closeMenu() }
       menuItem("Копировать") { closeMenu() }
       menuItem("Удалить", destructive: true) {
         withAnimation { messages.removeAll { $0.id == m.message.id } }
@@ -332,8 +532,46 @@ struct ChatScreen: View {
     messages.append(ChatMessage(id: next, text: t, outgoing: true))
     next += 1
     draft = ""
+    replyTo = nil
     scroller.scrollTo(edge: .bottom, animated: false)   // сразу к низу и прижатие: новое сообщение встанет внизу
   }
+
+  private func toggleLike(_ id: Int) {
+    if liked.contains(id) { liked.remove(id) } else { liked.insert(id) }
+  }
+
+  private func startRecording() {
+    recording = true
+    recordSeconds = 0
+    cancelArmed = false
+    recordTask = Task { @UIActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled else { return }
+        recordSeconds += 1
+      }
+    }
+  }
+
+  private func stopRecording() {
+    recordTask?.cancel()
+    recordTask = nil
+    recording = false
+    cancelArmed = false
+  }
+
+  private func cancelRecording() { stopRecording() }
+
+  private func sendVoice() {
+    let label = "🎤 \(ChatScreen.duration(recordSeconds))"
+    stopRecording()
+    messages.append(ChatMessage(id: next, text: label, outgoing: true))
+    next += 1
+    scroller.scrollTo(edge: .bottom, animated: false)
+  }
+
+  /// Длительность записи как «0:03» (решение 6 плана 16): демо не переходит через минуту, поэтому минуты не считаются.
+  nonisolated static func duration(_ seconds: Int) -> String { "0:" + (seconds < 10 ? "0" : "") + "\(seconds)" }
 
   private func loadOlder() {
     guard !loading, oldest > 0 else { return }
@@ -353,7 +591,7 @@ struct ChatScreen: View {
   }
 
   nonisolated static func history(from start: Int, count: Int) -> [ChatMessage] {
-    (start..<start + count).map { ChatMessage(id: $0, text: text($0), outgoing: $0 % 3 == 0) }
+    (start..<start + count).map { ChatMessage(id: $0, text: text($0), outgoing: $0 % 3 == 0, isPhoto: $0 % 7 == 0) }
   }
 
   /// Markdown-источники (план 15, решение 7): **жирный**, *курсив*, `код`, [ссылка](url) и упоминание `@Имя` —

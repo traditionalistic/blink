@@ -434,8 +434,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       // отступы контента под бары (решение 4 плана 14) — верхний уже в leading, нижний и индикатор — из margins.
       let inset = UIEdgeInsets(top: CGFloat(info.leading), left: 0, bottom: CGFloat(info.margins.y), right: 0)
       if v.contentInset != inset { v.contentInset = inset }
-      let indicators = UIEdgeInsets(top: CGFloat(info.margins.x), left: 0, bottom: CGFloat(info.margins.y), right: 0)
-      if v.verticalScrollIndicatorInsets != indicators { v.verticalScrollIndicatorInsets = indicators }
+      let indicatorInsets = UIEdgeInsets(top: CGFloat(info.margins.x), left: 0, bottom: CGFloat(info.margins.y), right: 0)
+      if v.verticalScrollIndicatorInsets != indicatorInsets { v.verticalScrollIndicatorInsets = indicatorInsets }
       v.axis = info.axis
       v.alwaysBounceVertical = info.axis == .vertical
       v.alwaysBounceHorizontal = info.axis == .horizontal

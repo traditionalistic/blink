@@ -633,4 +633,26 @@ private struct PagedHiddenDisabledList: View {
     sv.isPagingEnabled && !sv.showsVerticalScrollIndicator && !sv.showsHorizontalScrollIndicator && !sv.isScrollEnabled
   })
 }
+
+/// Ревью задачи 4 плана 16 (Important 2): пейджинг вместе с ненулевыми отступами контента (бары `.safeAreaInset`,
+/// решение 4 плана 14) — зеркало ставит и `isPagingEnabled`, и верный `contentInset` одновременно, один не в ущерб
+/// другому.
+private struct PagedWithBars: View {
+  var body: some View {
+    List(0..<50, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }
+      .scrollTargetBehavior(.paging)
+      .safeAreaInset(edge: .top) { Rectangle(fill: .black).frame(height: 20) }
+      .safeAreaInset(edge: .bottom) { Rectangle(fill: .black).frame(height: 30) }
+  }
+}
+
+@MainActor
+@Test func mirrorKeepsPagingAndContentMarginsTogether() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(100, 200)) { $0.setContent(PagedWithBars()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain {
+    sv.isPagingEnabled && sv.contentInset.top == 20 && sv.contentInset.bottom == 30 && sv.contentOffset.y == -20
+  })
+}
 #endif
