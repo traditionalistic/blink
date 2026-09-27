@@ -539,7 +539,7 @@ public struct RenderTree: Sendable {
   /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение, анимация и `time`
   /// (часы tickAnimations, у сцены — `Scene.animationStartTime()`) — как у setLayout; неанимируемые поля
   /// (gradientAxis, clipsChildren, safeAreaEdges, hit*, compositingGroup, backdropBlur, backdropSaturation, isCircle,
-  /// trimFrom) пишутся сразу (решение 2).
+  /// trimFrom, centeredStroke) пишутся сразу (решение 2).
   public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation?, time: Double) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
@@ -576,6 +576,7 @@ public struct RenderTree: Sendable {
     present.backdropSaturation = p.backdropSaturation
     present.isCircle = p.isCircle
     present.trimFrom = p.trimFrom
+    present.centeredStroke = p.centeredStroke
     paint[n] = present
     refreshAnimatingFlag(i)
     paintGeneration &+= 1

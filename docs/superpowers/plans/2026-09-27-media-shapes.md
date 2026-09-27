@@ -57,12 +57,14 @@
      - `Circle()` — радиус половины меньшей стороны, как `.capsule` у `ClipShape`, в квадрате;
      - `Capsule()`;
      - `RoundedRectangle(cornerRadius:)`.
-   - Модификаторы фигур `.fill(_ color | gradient)` и `.stroke(_ color, lineWidth:)` возвращают фигуру (Equatable-лист). `stroke` — `borderWidth/borderColor` при прозрачной заливке.
+   - Модификаторы фигур `.fill(_ color | gradient)`, `.stroke(_ color, lineWidth:)` и `.strokeBorder(_ color, lineWidth:)` возвращают фигуру (Equatable-лист). Обводка — `borderWidth/borderColor` при прозрачной заливке:
+     - `stroke` — по центру контура, как у SwiftUI (решение контроллера после ревью Task 2, M6): половина линии снаружи рамки ноды. Snapshot раздувает paint-frame (после квадрата круга) и ненулевые радиусы на `lineWidth/2` (`PaintProps.centeredStroke`), рамка рисуется внутрь от раздутого края на полную ширину; culling — по раздутой рамке, hit-test — по рамке ноды. Нулевые радиусы остаются острыми (miter).
+     - `strokeBorder` — внутрь от контура, линия целиком в рамке ноды.
 2. **Дуга и конический градиент.**
    - `RectInstance._pad1/_pad2` становятся `trimFrom`/`trimTo`, доли от 0 до 1 по часовой от 3 часов (ось +x), как у SwiftUI (решение контроллера после ревью Task 2; было — от 12 часов). `trimTo − trimFrom < 1` включает дугу. Только для фигуры-обводки: у заливки дуга — сектор, ponytail.
    - `gradientAxis == 3` — угловой градиент рамки: `borderColor` на 3 часах, к `fill2` (`color1`) по часовой. Как у SwiftUI, привязан к форме, а не к `trim`: смещения на `trimFrom` нет (решение контроллера после ревью Task 2).
    - Кольцо от 12 часов — как в SwiftUI: `.rotationEffect(.degrees(-90))`.
-   - API: `Circle().trim(from:to:)`, `.stroke(AngularGradient(colors: [a, b]), lineWidth:)`.
+   - API: `Circle().trim(from:to:)`, `.stroke(AngularGradient(colors: [a, b]), lineWidth:)` (по центру контура) и `.strokeBorder(AngularGradient(…), lineWidth:)` (внутрь). Дуга и угловой градиент работают с обоими: центр формы общий.
    - Анимируются: `trimTo` — новое `AnimatableProperty` (кольцо прогресса), цвета и ширина — как раньше.
    - SDF дуги в `rect_fragment`: клин [from, to] полуплоскостями лучей-концов и биссектрисы дуги (без неё у клина или зазора уже пикселя — «призрак» напротив), альфа 0 вне него. Концы плоские, скругление концов — ponytail.
 3. **Анимированные картинки.**

@@ -76,6 +76,22 @@ private let gradientColors = [RGBA(r: 1, g: 0, b: 0), RGBA(r: 0, g: 0, b: 1)]
   #expect(p.hasFill)   // рамка непрозрачна — видима без заливки
 }
 
+/// `.stroke` — по центру контура (M6 ревью Task 2): op раздут на lineWidth/2, ненулевые радиусы тоже, острые углы
+/// остаются острыми; `.strokeBorder` — рамка ноды и радиусы как есть. hit-op — по рамке ноды в обоих случаях.
+@Test @UIActor func strokeCentersOnTheOutlineAndStrokeBorderStaysInside() {
+  let green = RGBA(r: 0, g: 1, b: 0)
+  let centered = snapshot(RoundedRectangle(cornerRadius: 8).stroke(green, lineWidth: 3).frame(width: 40, height: 40))
+  let op = centered.ops.first { $0.kind == .rect }!
+  #expect(op.frame == Rect(x: -1.5, y: -1.5, width: 43, height: 43))
+  #expect(centered.paint[Int(op.paint)].radii == SIMD4(repeating: 9.5) && centered.paint[Int(op.paint)].centeredStroke)
+  let sharp = snapshot(RoundedRectangle(cornerRadius: 0).stroke(green, lineWidth: 4).frame(width: 40, height: 40))
+  #expect(firstPaint(sharp).radii == .zero)   // miter, как у SwiftUI: острый угол смещённого контура остаётся острым
+  let inside = snapshot(RoundedRectangle(cornerRadius: 8).strokeBorder(green, lineWidth: 3).frame(width: 40, height: 40))
+  let iop = inside.ops.first { $0.kind == .rect }!
+  #expect(iop.frame == Rect(x: 0, y: 0, width: 40, height: 40) && inside.paint[Int(iop.paint)].radii == SIMD4(repeating: 8))
+  #expect(!inside.paint[Int(iop.paint)].centeredStroke)
+}
+
 @Test @UIActor func capsuleAndRoundedRectangleDoNotSquareTheirFrame() {
   #expect(!firstPaint(snapshot(Capsule().fill(.white).frame(width: 40, height: 60))).isCircle)
   #expect(!firstPaint(snapshot(RoundedRectangle(cornerRadius: 4).fill(.white).frame(width: 40, height: 60))).isCircle)
@@ -167,7 +183,7 @@ private struct RoundedShadowCard: View {
 // MARK: - Внутренняя кромка обводки без тёмной каймы (I2 ревью Task 2 плана 17).
 
 @Test @UIActor func strokeInnerEdgeBlendsToTheBackgroundWithoutADarkFringe() throws {
-  let snap = snapshot(Circle().stroke(RGBA(r: 1, g: 0, b: 0), lineWidth: 4).frame(width: 40, height: 40))
+  let snap = snapshot(Circle().strokeBorder(RGBA(r: 1, g: 0, b: 0), lineWidth: 4).frame(width: 40, height: 40))
   let p = try PixelHarness.render(size: (40, 40), clear: .white) { DisplayListBuilder.build(snap, into: &$0) }
   // (33, 28): p = (13.5, 8.5), ρ ≈ 15.95 — внутренняя кромка, доля рамки 1 − 0.547. Красный поверх белого:
   // (255, 139, 139). В straight alpha rgb тянулся к чёрному прозрачной заливки и затем ещё раз умножался — было 192.

@@ -18,22 +18,30 @@ extension ShapeView {
     s.paint.fill = gradient.colors[0]; s.paint.fill2 = gradient.colors[1]; s.paint.gradientAxis = gradient.axis.rawValue + 1
     return s
   }
-  /// Обводка без заливки: прозрачная заливка + `borderColor`/`borderWidth` — рендер и так рисует рамку внутрь от
-  /// края (SDF, план 11), отдельного контура не нужно.
-  public func stroke(_ color: RGBA, lineWidth: Float = 1) -> Self {
-    var s = self
-    s.paint.fill = .clear; s.paint.fill2 = .clear; s.paint.gradientAxis = 0
-    s.paint.borderColor = color; s.paint.borderWidth = lineWidth
-    return s
+  /// Обводка по центру контура, как у SwiftUI (решение M6 ревью Task 2 плана 17): половина линии — снаружи рамки
+  /// ноды. Прозрачная заливка + `borderColor`/`borderWidth` + `centeredStroke`: snapshot раздувает paint-frame и
+  /// радиусы на `lineWidth/2`, рамка рисуется внутрь от раздутого края (SDF, план 11). Hit-test — по рамке ноды.
+  public func stroke(_ color: RGBA, lineWidth: Float = 1) -> Self { stroked(color, .clear, axis: 0, lineWidth, centered: true) }
+  /// Обводка внутрь от контура, как `strokeBorder` у SwiftUI: линия целиком в рамке ноды.
+  public func strokeBorder(_ color: RGBA, lineWidth: Float = 1) -> Self {
+    stroked(color, .clear, axis: 0, lineWidth, centered: false)
   }
-  /// Обводка угловым градиентом (решение 2 плана 17, кольца сторис): `gradientAxis == 3` красит рамку от
-  /// `borderColor` (3 часа, как у SwiftUI) к `fill2` по часовой. Второй цвет — в `fill2`, а не в новом поле: `fill2` уже «конец
-  /// градиента, если gradientAxis != 0», анимируется, и RectInstance (112 байт) несёт его в `color1`; заливка
-  /// (`fill` → `color0`) остаётся прозрачной — `hasFill`/непрозрачный проход BatchBuilder'а не меняются.
+  /// Обводка угловым градиентом по центру контура (решение 2 плана 17, кольца сторис): `gradientAxis == 3` красит
+  /// рамку от `borderColor` (3 часа, как у SwiftUI) к `fill2` по часовой. Второй цвет — в `fill2`, а не в новом поле:
+  /// `fill2` уже «конец градиента, если gradientAxis != 0», анимируется, и RectInstance (112 байт) несёт его в
+  /// `color1`; заливка (`fill` → `color0`) остаётся прозрачной — `hasFill`/непрозрачный проход BatchBuilder'а не
+  /// меняются.
   public func stroke(_ gradient: AngularGradient, lineWidth: Float = 1) -> Self {
+    stroked(gradient.colors[0], gradient.colors[1], axis: 3, lineWidth, centered: true)
+  }
+  /// Угловой градиент внутрь от контура (`strokeBorder`).
+  public func strokeBorder(_ gradient: AngularGradient, lineWidth: Float = 1) -> Self {
+    stroked(gradient.colors[0], gradient.colors[1], axis: 3, lineWidth, centered: false)
+  }
+  private func stroked(_ color: RGBA, _ end: RGBA, axis: UInt8, _ lineWidth: Float, centered: Bool) -> Self {
     var s = self
-    s.paint.fill = .clear; s.paint.fill2 = gradient.colors[1]; s.paint.gradientAxis = 3
-    s.paint.borderColor = gradient.colors[0]; s.paint.borderWidth = lineWidth
+    s.paint.fill = .clear; s.paint.fill2 = end; s.paint.gradientAxis = axis
+    s.paint.borderColor = color; s.paint.borderWidth = lineWidth; s.paint.centeredStroke = centered
     return s
   }
   /// Тень по форме самой фигуры (Task 2 плана 17): поля тени — в paint листа, и DisplayListBuilder рисует её тем же

@@ -82,6 +82,11 @@
   public var clipsChildren: Bool        // clip поддерева по собственному frame и форме radii (скруглённый край — SDF, план 11)
   /// Края, где заливка и подложка тянутся до края экрана, если нода его касается (решение 3 плана 14); [] — нет.
   public var safeAreaEdges: Edge.Set
+  /// Рамка по центру контура (`.stroke`, решение M6 ревью Task 2 плана 17, как у SwiftUI): snapshot раздувает
+  /// paint-frame и ненулевые радиусы на borderWidth/2, рамка рисуется внутрь от раздутого края на полную ширину —
+  /// половина линии снаружи рамки ноды. false — внутрь (`.strokeBorder`, `.border`). Hit-test — по рамке ноды. В
+  /// свободном байте после safeAreaEdges (size не растёт).
+  public var centeredStroke: Bool
   /// Цель жестов (решение 7): ≠ 0 — snapshot кладёт hit-op с этим id и маской; 0 — нода прозрачна для ввода.
   /// id выдаёт декларативный слой (ElementStore.register), императивное дерево — кто угодно, кроме 0.
   public var hitID: UInt32
@@ -110,7 +115,7 @@
   /// Дуга (`Circle().trim(from:to:)`, решение 2 плана 17): доли окружности по часовой от 3 часов (+x), как у SwiftUI;
   /// `trimTo − trimFrom < 1` рисует только клин [trimFrom, trimTo]. `trimTo` анимируется (кольцо прогресса),
   /// `trimFrom` — нет. Эти два поля растят stride с 128 до 144 (решение контроллера до исполнения, Global Constraints
-  /// плана 17): size 136, свободен 1 невыровненный байт (после safeAreaEdges), 8 байт хвоста — паддинг.
+  /// плана 17): size 136 (свободный байт после safeAreaEdges занял centeredStroke), 8 байт хвоста — паддинг.
   // ponytail: stride 144 (+12.5% к копиям paint в snapshot/declarative/anim, ~3–9% на Mac-BENCH, ≤ 0.01 мс на 2k нод).
   // Апгрейд, если BENCH на устройстве упрётся в бюджет: упаковать в UInt16 fixed-point сразу три поля — trimFrom/trimTo
   // (unorm), hitDuration (мс), backdropSaturation (×1000) — с вычисляемыми Float-свойствами (size 128); цена —
@@ -123,11 +128,11 @@
               opacity: Float = 1, clipsChildren: Bool = false, safeAreaEdges: Edge.Set = [], hitID: UInt32 = 0,
               hitMask: GestureMask = [], hitAxis: UInt8 = 0, hitDuration: Float = 0,
               compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1,
-              isCircle: Bool = false, trimFrom: Float = 0, trimTo: Float = 1) {
+              isCircle: Bool = false, trimFrom: Float = 0, trimTo: Float = 1, centeredStroke: Bool = false) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
-    self.safeAreaEdges = safeAreaEdges
+    self.safeAreaEdges = safeAreaEdges; self.centeredStroke = centeredStroke
     self.hitID = hitID; self.hitMask = hitMask; self.hitAxis = hitAxis; self.hitDuration = hitDuration
     self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
     self.backdropSaturation = backdropSaturation; self.isCircle = isCircle; self.trimFrom = trimFrom; self.trimTo = trimTo

@@ -370,6 +370,10 @@ public enum SnapshotBuilder {
       let side = min(paintFrame.size.x, paintFrame.size.y)
       paintFrame = Rect(origin: paintFrame.origin + (paintFrame.size - SIMD2(side, side)) * 0.5, size: SIMD2(side, side))
     }
+    // Обводка по центру контура (PaintProps.centeredStroke, решение M6 ревью Task 2 плана 17): paint-frame — после
+    // квадрата круга — раздувается на половину линии; радиусы — ниже, у копии paint в снимке. Culling — по нему же.
+    let outset: Float = p.centeredStroke ? p.borderWidth * 0.5 : 0
+    if outset > 0 { paintFrame = paintFrame.insetBy(-outset) }
     // Подложка (решение 6 плана 12): перед группой и своим rect'ом — размывает нарисованное под нодой раньше.
     if p.backdropBlur > 0, box.intersects(clip) {
       out.ops.append(Op(kind: .backdrop, node: i, paint: Int32(out.effects.count), opacity: a, frame: paintFrame,
@@ -449,17 +453,24 @@ public enum SnapshotBuilder {
     }
     if p.isVisible {
       // Тень выходит за frame: blur размывает во все стороны, offset сдвигает. Культим по раздутому
-      // прямоугольнику, иначе нода чуть за clip теряет тень, которая ещё видна. В op идёт голый frame.
-      var bound = frame
+      // прямоугольнику, иначе нода чуть за clip теряет тень, которая ещё видна. Обводка по центру выходит за frame
+      // на половину линии — культим по paint-frame. В op идёт paint-frame.
+      var bound = paintFrame
       if p.hasShadow {
         let bleed = SIMD2(p.shadowBlur + abs(p.shadowOffset.x), p.shadowBlur + abs(p.shadowOffset.y))
-        bound = Rect(origin: frame.origin - bleed, size: frame.size + bleed * 2)
+        bound = Rect(origin: bound.origin - bleed, size: bound.size + bleed * 2)
       }
-      if transformedHere { bound = p.hasShadow ? entry.cull.bounds(bound) : box }
+      if transformedHere { bound = p.hasShadow || outset > 0 ? entry.cull.bounds(bound) : box }
       if bound.intersects(drawClip) {
         out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
                           transform: xform))
         out.paint.append(p)
+        // Радиусы раздутой обводки: ненулевые — на половину линии (скругление смещённого контура), нулевые остаются
+        // острыми (miter у SwiftUI). Рамка — внутрь от раздутого края на полную ширину: внутренний край — на месте
+        // прежнего контура минус половина линии.
+        if outset > 0 {
+          out.paint[out.paint.count - 1].radii += SIMD4<Float>(repeating: 0).replacing(with: outset, where: p.radii .> 0)
+        }
       }
     }
     if tree.nodes[n].kind == .scroll {
