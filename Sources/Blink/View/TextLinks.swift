@@ -16,10 +16,13 @@ extension Reconciler {
   /// `linkTargets[k]`. Недостающие GestureBox заводятся и регистрируются, лишние снимаются с реестра; id — в payload
   /// текста (`setTextLinks`), только когда набор целей или наличие обработчика изменились (id бокса постоянны); без
   /// обработчика — пусто. Тап зовёт обработчик `.onLinkTap` из окружения текста на последнем reconcile.
-  mutating func textLinks(_ e: Int32, _ n: Int32, _ props: TextProps) {
+  /// walk false — props те же, что на прошлом reconcile (`setText` не писал): цели бокса уже им соответствуют, обход
+  /// спанов пропускается (аудит производительности плана 15); обработчик проверяется всегда — `.onLinkTap` над текстом
+  /// появляется и пропадает сменой окружения, не props.
+  mutating func textLinks(_ e: Int32, _ n: Int32, _ props: TextProps, walk: Bool) {
     var box = store.boxes[Int(e)].map { unsafeDowncast($0, to: TextLinksBox.self) }
-    var k = 0, length = -1, changed = false
-    var i = 0
+    var k = walk ? 0 : box?.links.count ?? 0, length = -1, changed = false
+    var i = walk ? 0 : props.spans.count
     while i < props.spans.count {
       defer { i += 1 }
       guard let target = props.spans[i].attributes.link else { continue }

@@ -193,3 +193,53 @@ private let red = RGBA(r: 1, g: 0, b: 0, a: 1)
 @Test func renderTreeComparesEveryTextPropsField() {
   #expect(Mirror(reflecting: TextProps("")).children.count == 8)
 }
+
+/// lineLimit и жёсткие переносы (решение M1 финальной волны плана 15): последняя разрешённая строка кончается на конце
+/// своего абзаца и получает «…», если дальше есть текст; глифов следующих абзацев нет. Оракул — тот же текст, где
+/// «…» уже стоит на месте остатка.
+@Test func lineLimitEndsTheLastLineAtItsParagraphWithAnEllipsis() {
+  let oracle = shape("первая\nвторая\u{2026}").glyphs.map(\.id)
+  for width: Float in [.infinity, 300] {
+    let s = shape("первая\nвторая\nтретья", width: width, maxLines: 2)
+    #expect(s.lineCount == 2 && s.glyphs.map(\.id) == oracle, "width \(width)")
+  }
+  // После абзаца только переносы — скрывать нечего, «…» нет.
+  let tail = shape("первая\nвторая\n\n", maxLines: 2)
+  #expect(tail.lineCount == 2 && !tail.glyphs.contains { $0.id == oracle.last })
+}
+
+/// Подсветка поверх спанов разного начертания (решение M2 финальной волны плана 15): куски одного цвета вплотную на
+/// одной строке — один прямоугольник, без зазубрин на стыках.
+@Test func abuttingHighlightPiecesMergeIntoOneRect() {
+  let yellow = RGBA(r: 1, g: 1, b: 0, a: 1)
+  let t = (Text("поиск ") + Text("совпа").bold() + Text("дение")).highlight(yellow)
+  let s = TextShaper.shape(TextProps(t.string, font: body, spans: t.spans), maxWidth: .infinity)
+  let bgs = s.decorations.filter { $0.kind == .background }
+  #expect(t.spans.count == 3 && bgs.count == 1)
+  #expect(bgs.first?.rect.origin.x == 0 && abs((bgs.first?.rect.maxX ?? 0) - s.lastLineWidth) < 0.01)
+}
+
+/// Квантование (аудит памяти плана 15): 1000 разных Float-весов спанов дают не больше 9 шрифтов (шаг CSS 100…900) —
+/// без него CoreText заводит ~950 разных CTFont, и FontTable (только растёт) их все держит.
+@Test func spanWeightsAreQuantizedToCSSSteps() {
+  let n = 1000
+  let spans = (0..<n).map { TextSpan(range: $0..<($0 + 1), attributes: TextAttributes(weight: 100 + Float($0) * 0.8)) }
+  let s = shape(String(repeating: "a", count: n), spans)
+  #expect(Set(s.glyphs.map(\.font)).count <= 9)
+  let half = shape("ab", [TextSpan(range: 0..<1, attributes: TextAttributes(size: 20.2)),
+                          TextSpan(range: 1..<2, attributes: TextAttributes(size: 19.9))])
+  #expect(half.glyphs[0].font == half.glyphs[1].font)   // оба — 20 pt
+}
+
+/// Хэш `TextProps` — по дешёвым полям, `==` — точный (аудит производительности плана 15): спаны разных атрибутов с
+/// тем же числом — разные ключи TextCache, два шейпинга.
+@Test func textCacheTellsApartSpansOfTheSameCount() {
+  var cache = TextCache()
+  let a = TextProps("ab", font: body, spans: [TextSpan(range: 0..<1, attributes: TextAttributes(link: "a"))])
+  let b = TextProps("ab", font: body, spans: [TextSpan(range: 0..<1, attributes: TextAttributes(link: "b"))])
+  #expect(a.hashValue == b.hashValue && a != b)
+  let sa = cache.shaped(a, maxWidth: .infinity), sb = cache.shaped(b, maxWidth: .infinity)
+  #expect(cache.misses == 2 && sa.linkTargets == ["a"] && sb.linkTargets == ["b"])
+  _ = cache.shaped(a, maxWidth: .infinity)
+  #expect(cache.misses == 2)
+}

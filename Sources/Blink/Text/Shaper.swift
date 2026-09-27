@@ -24,6 +24,13 @@ public struct TextProps: Hashable, Sendable {
     self.string = string; self.font = font; self.maxLines = maxLines; self.rightToLeft = rightToLeft
     self.spans = spans; self.alignment = alignment; self.lineSpacing = lineSpacing; self.trailingReserve = trailingReserve
   }
+  /// Хэш по дешёвым полям (аудит производительности плана 15): синтезированный хэшировал бы каждый спан (строки ссылок)
+  /// на каждом обращении к `TextCache`. Спаны — только числом; `==` остаётся синтезированным и точным, так что разные
+  /// спаны с тем же числом — одна корзина словаря, но разные ключи.
+  public func hash(into h: inout Hasher) {
+    h.combine(string); h.combine(font); h.combine(maxLines); h.combine(rightToLeft); h.combine(alignment)
+    h.combine(lineSpacing); h.combine(trailingReserve); h.combine(spans.count)
+  }
 }
 
 /// Выравнивание строк текста внутри его блока (ширина — самая длинная строка).
@@ -130,6 +137,9 @@ public final class ShapedText: @unchecked Sendable {
   public let linkTargets: [String]
   /// Ширина последней строки без пробелов в конце (без резерва хвоста).
   public let lastLineWidth: Float
+  /// В палитре есть видимый цвет спана (`colors[1...]`, a > 0): текст с прозрачным цветом окружения всё равно рисуется.
+  /// Считается при шейпинге — snapshot проверяет флаг, а не палитру (аудит производительности плана 15).
+  public let hasVisiblePalette: Bool
   nonisolated(unsafe) var placed: ContiguousArray<PlacedGlyph> = []
   nonisolated(unsafe) var placedEpoch: UInt32 = 0
   init(size: SIMD2<Float>, wrapWidth: Float, lineCount: Int32, glyphs: ContiguousArray<Glyph>,
@@ -138,6 +148,7 @@ public final class ShapedText: @unchecked Sendable {
     self.size = size; self.wrapWidth = wrapWidth; self.lineCount = lineCount; self.glyphs = glyphs
     self.colors = colors; self.decorations = decorations; self.links = links; self.linkTargets = linkTargets
     self.lastLineWidth = lastLineWidth
+    hasVisiblePalette = colors.dropFirst().contains { $0.a > 0 }
   }
   /// Палитра текста без цветных спанов — одна на процесс, без аллокации на шейпинг.
   static let noColors: ContiguousArray<RGBA> = [.clear]
@@ -165,6 +176,7 @@ public enum TextShaper {
     var glyphs = ContiguousArray<Glyph>()
     var decorations = ContiguousArray<TextDecoration>(), links = ContiguousArray<TextLinkRect>()
     var styled = Styled()
+    var scratch = RunScratch()
     var lineCount: Int32 = 0
     var y: Float = 0, width: Float = 0, last: Float = 0
     var lines: [Line] = []
@@ -181,13 +193,29 @@ public enum TextShaper {
         var n = max(1, CTTypesetterSuggestLineBreak(ts, start, limit))
         var line: CTLine
         if p.maxLines > 0, lineCount == p.maxLines - 1, start + n < length {
-          // Остаток не влезает в лимит строк: вся оставшаяся строка, усечённая с «…» под limit; с хвостом — под
+          // Остаток не влезает в лимит строк: строка до конца абзаца, усечённая с «…» под limit; с хвостом — под
           // limit − reserve.x, чтобы хвост встал в эту же строку, а не под лимит. «…» помечен: он не текст спанов.
-          line = CTTypesetterCreateLine(ts, CFRange(location: start, length: length - start))
           var tokenAttrs = attrs
           tokenAttrs[Styled.ellipsis] = true
           let token = CTLineCreateWithAttributedString(NSAttributedString(string: "\u{2026}", attributes: tokenAttrs))
           let r = p.trailingReserve.x
+          // Жёсткий перенос (решение M1 финальной волны плана 15): строка кончается на конце своего абзаца — иначе
+          // следующие абзацы склеивались в неё без «…». Текст после абзаца есть — «…» ставится всегда: CoreText
+          // усекает только слишком широкую строку, поэтому «…» (помеченный) заменяет остаток прямо в строке, а
+          // широкую строку CoreText усекает дальше как обычно. Индексы до абзаца те же — цвета и спаны на месте.
+          let ns = attr.string as NSString
+          let rest = NSRange(location: start, length: length - start)
+          let end = ns.rangeOfCharacter(from: .newlines, options: [], range: rest).location
+          if end != NSNotFound,
+             ns.rangeOfCharacter(from: CharacterSet.newlines.inverted, options: [],
+                                 range: NSRange(location: end, length: length - end)).location != NSNotFound {
+            let cut = NSMutableAttributedString(attributedString: attr)
+            cut.replaceCharacters(in: NSRange(location: end, length: length - end),
+                                  with: NSAttributedString(string: "\u{2026}", attributes: tokenAttrs))
+            line = CTTypesetterCreateLine(CTTypesetterCreateWithAttributedString(cut), CFRange(location: start, length: end + 1 - start))
+          } else {
+            line = CTTypesetterCreateLine(ts, CFRange(location: start, length: length - start))
+          }
           line = CTLineCreateTruncatedLine(line, r > 0 && r < maxWidth ? limit - Double(r) : limit, .end, token) ?? line
           n = length - start
         } else {
@@ -199,7 +227,7 @@ public enum TextShaper {
         let box = LineBox(top: y, baseline: y + Float(asc), height: Float(asc + desc + lead), width: w)
         y += Float(asc)
         if tracksLines { lines.append(Line(glyph: glyphs.count, decoration: decorations.count, link: links.count, width: w)) }
-        appendRuns(of: line, box, styled, into: &glyphs, &decorations, &links)
+        appendRuns(of: line, box, styled, &scratch, into: &glyphs, &decorations, &links)
         y += Float(desc + lead)
         width = max(width, w)
         last = w
@@ -230,6 +258,17 @@ public enum TextShaper {
 
   /// Начало строки в массивах глифов, оформления и ссылок; ширина для выравнивания и сдвиг хвоста в RTL.
   private struct Line { var glyph: Int, decoration: Int, link: Int, width: Float, pad: Float = 0 }
+
+  /// Буферы run'а на один вызов `shape` (аудит производительности плана 15): растут до самого длинного run'а текста и
+  /// переиспользуются всеми его run'ами — без четырёх аллокаций на run. chars/advances — только когда нужны.
+  private struct RunScratch {
+    var ids: [CGGlyph] = [], pos: [CGPoint] = [], chars: [CFIndex] = [], advances: [CGSize] = []
+    mutating func fit(_ c: Int, chars needChars: Bool, advances needAdvances: Bool) {
+      if ids.count < c { ids = [CGGlyph](repeating: 0, count: c); pos = [CGPoint](repeating: .zero, count: c) }
+      if needChars, chars.count < c { chars = [CFIndex](repeating: 0, count: c) }
+      if needAdvances, advances.count < c { advances = [CGSize](repeating: .zero, count: c) }
+    }
+  }
 
   /// Строка в координатах текста: верх, baseline, высота (ascent + descent + leading), видимая ширина без пробелов конца.
   private struct LineBox { var top: Float, baseline: Float, height: Float, width: Float }
@@ -269,10 +308,12 @@ public enum TextShaper {
         guard lo < hi else { continue }
         let a = span.attributes
         var f = p.font
-        f.weight = a.weight ?? f.weight
+        // Квантование (аудит памяти плана 15): FontTable только растёт, ключ — точные Float, поэтому вес спана — к
+        // шагу CSS (100…900), размер — к 0.5 pt; до сравнения с `p.font`, чтобы короткий путь «шрифт текста» работал.
+        if let w = a.weight { f.weight = min(900, max(100, (w / 100).rounded() * 100)) }
         f.italic = f.italic || a.italic
         if a.monospaced { f.design = .monospaced }
-        f.size = a.size ?? f.size
+        if let size = a.size { f.size = max(0.5, (size * 2).rounded() / 2) }
         let ct = f == p.font ? font : FontTable.shared.ctFont(for: f)
         if f != p.font { s.addAttribute(key, value: ct, range: NSRange(location: lo, length: hi - lo)) }
         let color = intern(a.color), background = intern(a.background)
@@ -313,7 +354,7 @@ public enum TextShaper {
       guard x1 > x0 else { return }
       let s = spans[Int(p.span)], a = s.attributes
       let rect = Rect(x: x0, y: box.top, width: x1 - x0, height: box.height)
-      if s.background != 0 { decorations.append(TextDecoration(rect: rect, color: s.background, kind: .background)) }
+      if s.background != 0 { background(rect, s.background, into: &decorations) }
       let t = max(1, Float(CTFontGetUnderlineThickness(s.font)))
       if a.underline {
         let y = box.baseline - Float(CTFontGetUnderlinePosition(s.font)) - t / 2
@@ -327,6 +368,20 @@ public enum TextShaper {
                                           kind: .strikethrough))
       }
       if s.link >= 0 { links.append(TextLinkRect(rect: rect, link: UInt16(s.link))) }
+    }
+
+    /// Фон куска (решение M2 финальной волны плана 15): вплотную к прежнему фону того же цвета на той же строке — тот
+    /// же прямоугольник, шире. Иначе подсветка поверх спанов разного начертания рисовалась бы кусками со своими
+    /// скруглениями — зазубрины на стыках. Назад — до ближайшего фона: линии и ссылки между ними фоном не рвутся.
+    private func background(_ rect: Rect, _ color: UInt16, into decorations: inout ContiguousArray<TextDecoration>) {
+      var j = decorations.count - 1
+      while j >= 0, decorations[j].kind != .background { j -= 1 }
+      if j >= 0, decorations[j].color == color, decorations[j].rect.origin.y == rect.origin.y,
+         abs(decorations[j].rect.maxX - rect.origin.x) <= 0.01 {
+        decorations[j].rect.size.x = rect.maxX - decorations[j].rect.origin.x
+      } else {
+        decorations.append(TextDecoration(rect: rect, color: color, kind: .background))
+      }
     }
   }
 
@@ -355,7 +410,8 @@ public enum TextShaper {
   /// глифы одного спана подряд — один кусок, x-экстент — от их позиций и advance'ов. Спан, разнесённый bidi на части,
   /// даёт прямоугольник на часть; скрытые усечением символы глифов не имеют, «…» — ни в одном куске (цвет у него — как у
   /// первого скрытого символа).
-  private static func appendRuns(of line: CTLine, _ box: LineBox, _ styled: Styled, into glyphs: inout ContiguousArray<Glyph>,
+  private static func appendRuns(of line: CTLine, _ box: LineBox, _ styled: Styled, _ scratch: inout RunScratch,
+                                 into glyphs: inout ContiguousArray<Glyph>,
                                  _ decorations: inout ContiguousArray<TextDecoration>, _ links: inout ContiguousArray<TextLinkRect>) {
     let runs = CTLineGetGlyphRuns(line) as! [CTRun]
     let colors = styled.colorAt, spanAt = styled.spanAt
@@ -366,29 +422,24 @@ public enum TextShaper {
       let attrs = CTRunGetAttributes(run) as! [CFString: Any]
       let font = attrs[kCTFontAttributeName] as! CTFont
       let slot = FontTable.shared.slot(for: font)
-      var ids = [CGGlyph](repeating: 0, count: c), pos = [CGPoint](repeating: .zero, count: c)
-      CTRunGetGlyphs(run, CFRange(), &ids)
-      CTRunGetPositions(run, CFRange(), &pos)
-      var chars: [CFIndex] = [], advances: [CGSize] = []
-      if !colors.isEmpty || !spanAt.isEmpty {
-        chars = [CFIndex](repeating: 0, count: c)
-        CTRunGetStringIndices(run, CFRange(), &chars)
-      }
+      scratch.fit(c, chars: !colors.isEmpty || !spanAt.isEmpty, advances: !spanAt.isEmpty)
+      CTRunGetGlyphs(run, CFRange(location: 0, length: c), &scratch.ids)
+      CTRunGetPositions(run, CFRange(location: 0, length: c), &scratch.pos)
+      if !colors.isEmpty || !spanAt.isEmpty { CTRunGetStringIndices(run, CFRange(location: 0, length: c), &scratch.chars) }
       let ownText = attrs[Styled.ellipsis.rawValue as CFString] == nil   // не «…» усечения
-      if !spanAt.isEmpty {
-        advances = [CGSize](repeating: .zero, count: c)
-        CTRunGetAdvances(run, CFRange(), &advances)
-      }
+      if !spanAt.isEmpty { CTRunGetAdvances(run, CFRange(location: 0, length: c), &scratch.advances) }
       glyphs.reserveCapacity(glyphs.count + c)
       for i in 0..<c {
         // Позиции run'а — от origin строки, y вверх; у нас y вниз от верха текста.
-        var g = Glyph(id: ids[i], font: slot, position: SIMD2(Float(pos[i].x), box.baseline - Float(pos[i].y)))
+        let p = scratch.pos[i]
+        var g = Glyph(id: scratch.ids[i], font: slot, position: SIMD2(Float(p.x), box.baseline - Float(p.y)))
         // «…» усечения CoreText относит к первому скрытому символу — цвет его спана; проверка границ — страховка.
-        if !colors.isEmpty, chars[i] >= 0, chars[i] < colors.count { g.color = colors[chars[i]] }
+        if !colors.isEmpty, scratch.chars[i] >= 0, scratch.chars[i] < colors.count { g.color = colors[scratch.chars[i]] }
         glyphs.append(g)
         guard !spanAt.isEmpty else { continue }
-        let span: Int32 = ownText && chars[i] >= 0 && chars[i] < spanAt.count ? spanAt[chars[i]] : -1
-        let x0 = g.position.x, x1 = x0 + Float(advances[i].width)
+        let ch = scratch.chars[i]
+        let span: Int32 = ownText && ch >= 0 && ch < spanAt.count ? spanAt[ch] : -1
+        let x0 = g.position.x, x1 = x0 + Float(scratch.advances[i].width)
         if span == piece.span {
           piece.x0 = min(piece.x0, x0)
           piece.x1 = max(piece.x1, x1)

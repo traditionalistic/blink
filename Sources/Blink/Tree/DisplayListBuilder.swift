@@ -107,13 +107,13 @@ public enum DisplayListBuilder {
           list.addRect(RectInstance(origin: frame.origin + dec.rect.origin, size: dec.rect.size, radii: SIMD4(repeating: 2),
                                     color0: color(dec.color, tint, t.colors, a), transform: xf))
         }
+        // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5 плана 4).
+        // ponytail: под трансформом глифы растеризованы в scale контекста — увеличенный текст мылится, а привязка
+        // origin к пикселю op-пространства на экране ничего не значит. Апгрейд-путь: растеризовать глифы в
+        // масштабе преобразования (scale · sqrt|det|) и привязывать к пикселю образ origin'а.
+        let o = SIMD2((frame.origin.x * scale).rounded(), (frame.origin.y * scale).rounded())
+        let inv = 1 / scale
         if let glyphs {
-          // Origin текста — к целому пикселю: субпиксель глифов посчитан относительно него (решение 5 плана 4).
-          // ponytail: под трансформом глифы растеризованы в scale контекста — увеличенный текст мылится, а привязка
-          // origin к пикселю op-пространства на экране ничего не значит. Апгрейд-путь: растеризовать глифы в
-          // масштабе преобразования (scale · sqrt|det|) и привязывать к пикселю образ origin'а.
-          let o = SIMD2((frame.origin.x * scale).rounded(), (frame.origin.y * scale).rounded())
-          let inv = 1 / scale
           // Локальная копия (COW, без аллокации): иначе каждый глиф — разыменование ссылки на класс.
           let placed = t.placed
           var g = 0
@@ -124,13 +124,17 @@ public enum DisplayListBuilder {
                                       tint: p.isColor ? a : color(p.color, tint, t.colors, a), slot: glyphs.slot, transform: xf))
           }
         }
+        // Линии — от того же снапнутого origin, y и толщина — целыми пикселями (решение M7 финальной волны плана 15):
+        // иначе полоса в 1 pt мылится на @3x и сидит до полпикселя мимо глифов. Не тоньше пикселя.
         d = 0
         while d < t.decorations.count {
           let dec = t.decorations[d]
           d += 1
           guard dec.kind != .background else { continue }
-          list.addRect(RectInstance(origin: frame.origin + dec.rect.origin, size: dec.rect.size, radii: .zero,
-                                    color0: color(dec.color, tint, t.colors, a), transform: xf))
+          let y = (o.y + (dec.rect.origin.y * scale).rounded()) * inv
+          let h = max(1, (dec.rect.size.y * scale).rounded()) * inv
+          list.addRect(RectInstance(origin: SIMD2(o.x * inv + dec.rect.origin.x, y), size: SIMD2(dec.rect.size.x, h),
+                                    radii: .zero, color0: color(dec.color, tint, t.colors, a), transform: xf))
         }
       case .image:
         guard let images else { break }

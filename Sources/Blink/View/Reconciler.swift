@@ -252,8 +252,8 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   mutating func text<V: View>(_: V.Type, _ props: TextProps, color: RGBA) {
     let (e, created) = match(V.self, node: .text) { nil }
     let n = store.elements[Int(e)].node
-    tree.setText(n, props)
-    if !props.spans.isEmpty || store.boxes[Int(e)] != nil { textLinks(e, n, props) }   // простой текст — мимо
+    let changed = tree.setText(n, props)
+    if !props.spans.isEmpty || store.boxes[Int(e)] != nil { textLinks(e, n, props, walk: changed) }   // простой текст — мимо
     setPaint(n, PaintProps(fill: color), created: created)
     place(n)
     finish(e)

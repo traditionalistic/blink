@@ -162,6 +162,25 @@ private func textOpWithDecorations(_ shaped: ShapedText, opacity: Float = 1) -> 
   #expect(list.rects[1].color0 == SIMD4(1, 1, 1, 0.5))   // подчёркивание: белый текста (paint.fill) × opacity
 }
 
+/// Линии оформления — к пикселям (решение M7 финальной волны плана 15): при дробном origin текста y и толщина
+/// подчёркивания — целые пиксели @3x, от того же снапнутого origin, что и глифы; фон — как был (дробный).
+@Test func underlineIsSnappedToDevicePixelsFromTheSnappedTextOrigin() {
+  let shaped = TextShaper.shape(TextProps("ab", font: Font(size: 17),
+                                          spans: ContiguousArray([TextSpan(range: 0..<2, attributes: TextAttributes(underline: true))])),
+                                maxWidth: .infinity)
+  let u = shaped.decorations.first { $0.kind == .underline }!
+  var s = FrameSnapshot()
+  s.texts.append(FrameSnapshot.TextRun(shaped: shaped, color: .white))
+  s.ops.append(.init(kind: .text, node: 0, paint: 0, opacity: 1, frame: Rect(origin: SIMD2(0.4, 10.3), size: shaped.size)))
+  var list = DisplayList()
+  DisplayListBuilder.build(s, scale: 3, into: &list)
+  let r = list.rects[0]
+  let y = r.origin.y * 3, h = r.size.y * 3
+  #expect(abs(y - y.rounded()) < 0.001 && abs(h - h.rounded()) < 0.001 && h.rounded() >= 1)
+  #expect(abs(y - (31 + (u.rect.origin.y * 3).rounded())) < 0.001)   // 31 — снапнутый origin 10.3 · 3
+  #expect(abs(r.origin.x - (1.0 / 3 + u.rect.origin.x)) < 0.001)       // x — от снапнутого origin 0.4 · 3 → 1 px
+}
+
 @Test func snapshotSourceSkipsUnchangedGeneration() {
   let src = SnapshotSource(clearColor: .white)
   var frame = FrameBatches()

@@ -158,19 +158,22 @@ public struct RenderTree: Sendable {
   }
 
   /// Пишет только если изменилось: shaped сбрасывается, нода → needsLayout. У свежей ноды (payload none)
-  /// выделяет слот в texts.
-  public mutating func setText(_ i: Int32, _ p: TextProps) {
+  /// выделяет слот в texts. true — props записаны (свежая нода или изменились): reconcile ссылок обходит спаны только
+  /// тогда (аудит производительности плана 15).
+  @discardableResult
+  public mutating func setText(_ i: Int32, _ p: TextProps) -> Bool {
     precondition(nodes[Int(i)].kind == .text, "setText на ноде \(nodes[Int(i)].kind)")
     var t = nodes[Int(i)].payload
     if t == RenderTree.none {
       if let slot = freeTexts.popLast() { t = slot } else { texts.append(TextPayload(props: p, shaped: nil)); t = Int32(texts.count - 1) }
       nodes[Int(i)].payload = t
     } else if sameProps(Int(t), p) {
-      return
+      return false
     }
     texts[Int(t)].props = p          // по полям: linkIDs переживают смену props
     texts[Int(t)].shaped = nil
     markNeedsLayout(i)
+    return true
   }
 
   /// id целей ссылок текста (решение 5 плана 15), после setText. Пишет только если изменилось; меняет snapshot

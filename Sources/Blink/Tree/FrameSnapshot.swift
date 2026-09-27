@@ -388,14 +388,15 @@ public enum SnapshotBuilder {
       // текущего скролла. Прозрачный цвет окружения не прячет спаны со своим видимым цветом (палитра, решение 2 плана
       // 15; [0] — заглушка): глифы индекса 0 берут прозрачный fill и не видны, остальные — свой цвет.
       if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
-         p.fill.a > 0 || s.colors.dropFirst().contains(where: { $0.a > 0 }), box.intersects(drawClip) {
+         p.fill.a > 0 || s.hasVisiblePalette, box.intersects(drawClip) {
         // Блок глифов сдвигается в рамке по выравниванию (решение 3 плана 15), когда она шире текста (flexGrow,
         // .frame(width:)): k — доля свободного места слева. Прежний RTL-сдвиг (решение 3 плана 10) — случай k = 1
-        // (rightToLeft, alignment по умолчанию .leading).
+        // (rightToLeft, alignment по умолчанию .leading). Поля props читаются на месте и только здесь: копия props на
+        // каждый текст — retain строки и спанов (аудит производительности плана 15).
         var frame = frame
-        let props = tree.texts[Int(tree.nodes[n].payload)].props
         if frame.size.x > s.size.x {
-          let k: Float = switch (props.alignment, props.rightToLeft) {
+          let t = Int(tree.nodes[n].payload)
+          let k: Float = switch (tree.texts[t].props.alignment, tree.texts[t].props.rightToLeft) {
           case (.leading, false), (.trailing, true): 0
           case (.center, _): 0.5
           default: 1
@@ -488,12 +489,14 @@ public enum SnapshotBuilder {
   }
 
   /// Hit-op на каждый кусок ссылки текста (`ShapedText.links` — в координатах блока глифов, его верх-лево — origin) с id её
-  /// цели (`linkIDs[link]`), маска .tap. `end` — сразу за своим op'ом: поддерева у ссылки нет. Индекс вне linkIDs
-  /// (reconcile и шейпер считают цели одинаково — страховка) — без цели. Отдельная функция: visit не раздувается редким
-  /// циклом.
+  /// цели (`linkIDs[link]`), маска .tap. `end` — сразу за своим op'ом: поддерева у ссылки нет. ids пусты — обработчика
+  /// нет, hit-op'ов нет. Иначе reconcile (`textLinks`) и шейпер (`linkTargets`) считают цели одинаково — assert держит
+  /// это в Debug (решение M6 финальной волны плана 15), проверка индекса ниже — страховка Release. Отдельная функция:
+  /// visit не раздувается редким циклом.
   @inline(never)
   private static func linkHits(_ s: ShapedText, _ ids: ContiguousArray<UInt32>, node i: Int32, origin: SIMD2<Float>,
                                opacity: Float, xform: Int32, into out: inout FrameSnapshot) {
+    assert(ids.isEmpty || ids.count == s.linkTargets.count, "linkIDs текста разошлись с ShapedText.linkTargets")
     var j = 0
     while j < s.links.count {
       let l = s.links[j]
