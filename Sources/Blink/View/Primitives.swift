@@ -76,7 +76,8 @@ public struct Spacer: PrimitiveView, Equatable {
   }
 }
 
-/// Текстовый лист (нода .text). Шрифт (разрешённый по Dynamic Type) и цвет — из окружения (.font/.foregroundColor), лимит строк — свой.
+/// Текстовый лист (нода .text). Шрифт (разрешённый по Dynamic Type) — из окружения (.font); цвет — свой базовый
+/// (`Text.foregroundColor`), иначе из окружения (`View.foregroundColor`); лимит строк — свой.
 /// Спаны, выравнивание строк и межстрочный интервал — Task 3 плана 15 (решение 6): спаны — свои (склеены `+`/модификаторами),
 /// выравнивание и интервал — из окружения (`.multilineTextAlignment`/`.lineSpacing`), хвост — свой (`.trailingReserve`).
 /// Equatable: при пересборке родителя равные Text не трогают ноду (setText сравнивает props).
@@ -88,16 +89,29 @@ public struct Text: PrimitiveView, Equatable {
   public nonisolated var maxLines: Int32 = 0
   /// Атрибуты по UTF-16 диапазонам: непересекающиеся, по возрастанию (инвариант поддерживают `+` и модификаторы).
   public nonisolated var spans: ContiguousArray<TextSpan> = []
-  /// Место под хвост последней строки (решение 3 плана 15), points; `.trailingReserve(width:height:)`.
+  /// Место под хвост последней строки (решение 3 плана 15), points; `.trailingReserve(width:height:relativeTo:)`.
   public nonisolated var reserve: SIMD2<Float> = .zero
+  /// Стиль, за которым `reserve` масштабируется Dynamic Type (решение I3 финальной волны плана 15); nil — как есть.
+  public nonisolated var reserveStyle: Font.TextStyle?
+  /// Базовый цвет текста — `Text.foregroundColor(_:)` (решение I1 финальной волны плана 15): не спан, а цвет ноды
+  /// (индекс палитры 0) вместо цвета окружения — анимируется, как он, и не перешейпливает текст. nil — окружение.
+  public nonisolated var color: RGBA?
   public nonisolated init(_ s: String) { string = s }
   /// 0 — без лимита; последняя строка усекается с «…».
   public nonisolated func lineLimit(_ n: Int) -> Text { var t = self; t.maxLines = Int32(n); return t }
 
   /// Склеивает строки; спаны второго сдвигаются на длину первого в UTF-16 (решение 6 плана 15). `maxLines`/`reserve`
-  /// результата — от левой части (правые проигрывают, как отдельный текст без хвоста/лимита).
+  /// результата — от левой части (правые проигрывают, как отдельный текст без хвоста/лимита). Базовый цвет у склейки
+  /// один (решение I1 финальной волны плана 15): равны — остаётся; разные — цвет каждой части уходит спаном на неё
+  /// (внутренние спаны со своим цветом побеждают), у склейки — nil (окружение).
+  /// ponytail: склейка копирует спаны левой части — свёртка n частей O(n²); чат склеивает единицы частей.
   public nonisolated static func + (lhs: Text, rhs: Text) -> Text {
-    var t = lhs
+    var t = lhs, rhs = rhs
+    if lhs.color != rhs.color {
+      if let c = lhs.color { t = t.applyingWholeText(TextAttributes(color: c)) }
+      if let c = rhs.color { rhs = rhs.applyingWholeText(TextAttributes(color: c)) }
+      t.color = nil
+    }
     t.string += rhs.string
     let shift = lhs.string.utf16.count
     var shifted = rhs.spans
@@ -137,20 +151,27 @@ public struct Text: PrimitiveView, Equatable {
 
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let env = r.store.environments[Int(r.env)]
+    // Резерв со стилем — тем же отношением размеров, что `Font(size:relativeTo:)` (решение I3 финальной волны плана 15).
+    var reserve = view.reserve
+    if let style = view.reserveStyle { reserve *= Font(size: 1, relativeTo: style).resolved(for: env.dynamicTypeSize).size }
     r.text(Self.self, TextProps(view.string, font: env.font.resolved(for: env.dynamicTypeSize), maxLines: view.maxLines,
                                 rightToLeft: env.layoutDirection == .rightToLeft, spans: view.spans, alignment: env.textAlignment,
-                                lineSpacing: env.lineSpacing, trailingReserve: view.reserve), color: env.foregroundColor)
+                                lineSpacing: env.lineSpacing, trailingReserve: reserve), color: view.color ?? env.foregroundColor)
   }
 }
 
 extension Text {
   public nonisolated func bold() -> Text { applyingWholeText(TextAttributes(weight: 700)) }
+  /// Вес 100…900, как CSS. Шейпер округляет вес спана до шага 100 (аудит памяти плана 15): таблица шрифтов только
+  /// растёт, и произвольный Float заводил бы свой CTFont на каждое значение — 450 рисуется как 500.
   public nonisolated func fontWeight(_ weight: Float) -> Text { applyingWholeText(TextAttributes(weight: weight)) }
   public nonisolated func italic() -> Text { applyingWholeText(TextAttributes(italic: true)) }
   public nonisolated func monospaced() -> Text { applyingWholeText(TextAttributes(monospaced: true)) }
-  /// Перегрузка на `Text` (решение 6 плана 15): цвет — атрибут всего текста, а не окружение; на экране то же, что
-  /// у `View.foregroundColor` (палитра спанов рисуется так же, как цвет окружения — просто не index 0).
-  public nonisolated func foregroundColor(_ c: RGBA) -> Text { applyingWholeText(TextAttributes(color: c)) }
+  /// Перегрузка на `Text` (решение 6 плана 15): базовый цвет этого текста вместо цвета окружения (решение I1 финальной
+  /// волны) — индекс палитры 0, `paint.fill` ноды: смена цвета анимируется под `withAnimation`, как у
+  /// `View.foregroundColor`, и не шейпит текст заново. Спаны со своим цветом побеждают; уже заданный цвет — тоже
+  /// (внутренний модификатор побеждает, как у остальных).
+  public nonisolated func foregroundColor(_ c: RGBA) -> Text { var t = self; t.color = t.color ?? c; return t }
   public nonisolated func underline(_ isActive: Bool = true, color: RGBA? = nil) -> Text {
     isActive ? applyingWholeText(TextAttributes(underline: true, underlineColor: color)) : self
   }
@@ -166,8 +187,11 @@ extension Text {
   /// VoiceOver в конце. ponytail: с `.onLinkTap` активация VoiceOver элемента (тап в центре его рамки), центр которого
   /// попал на ссылку, открывает ссылку, а не действие элемента; апгрейд — адресная активация в том же проходе.
   public nonisolated func link(_ target: String) -> Text { applyingWholeText(TextAttributes(link: target)) }
-  public nonisolated func trailingReserve(width: Float, height: Float) -> Text {
-    var t = self; t.reserve = SIMD2(width, height); return t
+  /// Место под хвост последней строки (время в пузыре), points. `relativeTo` — стиль шрифта хвоста: резерв задан при
+  /// `.large` и растёт с Dynamic Type тем же отношением, что `Font(size:relativeTo:)` (решение I3 финальной волны плана
+  /// 15) — иначе хвост крупного размера налезал бы на текст. nil — фиксированный.
+  public nonisolated func trailingReserve(width: Float, height: Float, relativeTo style: Font.TextStyle? = nil) -> Text {
+    var t = self; t.reserve = SIMD2(width, height); t.reserveStyle = style; return t
   }
 }
 
