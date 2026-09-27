@@ -1,0 +1,50 @@
+# Сцена chat (подпроект 13; a11y — план 18): Maestro читает accessibilityIdentifier как `id` (решение 7 плана 18) —
+# поле (ввод, отправка), «Вниз», открытие и закрытие фото, все по `id`, не по подписи (в отличие от chat.yaml).
+# Запуск: MAESTRO chat chat-a11y.yaml
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Blink"
+    timeout: 10000
+- takeScreenshot: chat-a11y-initial
+# Фото по id — первым делом, до набора текста (как «Фото 1057» в chat.yaml): единственная в окне виртуализации List
+# на старте сцены, пока фоновые «входящие» ChatDemo (раз в ~4 с) не отодвинули её — тот же инвариант, что у chat.yaml.
+# "chat-photo" — общий id у всех фото-миниатюр (решение 7 плана 18 не требует уникальности по сообщению), но в это
+# окно попадает только одна, так что тап по id однозначен.
+- extendedWaitUntil:
+    visible: "Фото 1057"
+    timeout: 5000
+- tapOn:
+    id: "chat-photo"
+- assertVisible: "Просмотр фото"
+- takeScreenshot: chat-a11y-photo-open
+- tapOn: "Просмотр фото"
+- assertNotVisible: "Просмотр фото"
+- takeScreenshot: chat-a11y-photo-closed
+# Поле по id: ввод и отправка (кнопка "Отправить" тоже получает id — chat-send).
+- tapOn:
+    id: "chat-field"
+- inputText: "Проверка a11y-идентификаторов"
+- tapOn:
+    id: "chat-send"
+- assertVisible: "Проверка a11y-идентификаторов.*"
+- takeScreenshot: chat-a11y-sent
+# «Вниз» по id: докрутить вверх (клавиатура ещё открыта после отправки — тот же приём, что в chat.yaml, скролл её
+# гасит интерактивно), кнопка появляется, тап возвращает к низу — к только что отправленному сообщению.
+- swipe:
+    start: 50%, 35%
+    end: 50%, 80%
+- swipe:
+    start: 50%, 35%
+    end: 50%, 80%
+- extendedWaitUntil:
+    visible:
+      id: "chat-down"
+    timeout: 5000
+- takeScreenshot: chat-a11y-scrolled
+- tapOn:
+    id: "chat-down"
+- extendedWaitUntil:
+    visible: "Проверка a11y-идентификаторов.*"
+    timeout: 5000
+- takeScreenshot: chat-a11y-bottom

@@ -35,25 +35,28 @@ appId: dev.blink.BlinkDemo
     visible: "GIF"
     timeout: 5000
 - takeScreenshot: chat-gif
-# Кружок-видео: тап по кружку — play/pause по accessibilityLabel («Видео, пауза» ⇄ «Видео, играет»). До готовности
-# плеера (DemoMedia генерирует видео в фоне) метка — просто «Видео»; ждём точную «Видео, пауза». waitToSettleTimeoutMs
-# — тот же приём, что у ссылки ниже: FPS-HUD демо обновляется каждый кадр и никогда не «успокаивается».
+# Кружок-видео: подпись и value — разные поля accessibility (решение 7 плана 18: accessibilityLabel
+# «Видеосообщение» отдельно от accessibilityValue «Пауза»/«Воспроизводится»), и Maestro видит их как разные поля
+# (accessibilityText — подпись, text/value — value), не одной строкой через запятую (проверено `maestro hierarchy`:
+# «Видеосообщение» и «Пауза»/«Воспроизводится» — независимо матчащиеся регэкспы). tapOn — по стабильной подписи
+# (не меняется play/pause), а не по value. До готовности плеера value — тоже «Пауза» (тап — no-op).
 - extendedWaitUntil:
-    visible: "Видео, пауза"
+    visible: "Видеосообщение"
     timeout: 8000
+- assertVisible: "Пауза"
 - takeScreenshot: chat-video-ring
 - tapOn:
-    text: "Видео, пауза"
+    text: "Видеосообщение"
     waitToSettleTimeoutMs: 100
 - extendedWaitUntil:
-    visible: "Видео, играет"
+    visible: "Воспроизводится"
     timeout: 3000
 - takeScreenshot: chat-video-playing
 - tapOn:
-    text: "Видео, играет"
+    text: "Видеосообщение"
     waitToSettleTimeoutMs: 100
 - extendedWaitUntil:
-    visible: "Видео, пауза"
+    visible: "Пауза"
     timeout: 3000
 # Растущее поле (решение 6 плана 16): длинная строка без переносов вручную — заворачивается на несколько строк,
 # UITextView-остров растёт (до 5 строк); набранный текст также меняет 🎤 на «↑» — "Отправить" здесь и проверяет это.
@@ -68,7 +71,9 @@ appId: dev.blink.BlinkDemo
     id: "chat-field"
 - inputText: "Привет из Maestro"
 - tapOn: "Отправить"
-- assertVisible: "Привет из Maestro"
+# Регэксп, не точная строка (решение 7 плана 18): пузырь текста теперь слит с временем в хвосте в один элемент
+# accessibility (действия «Ответить»/«Нравится»/«Меню» — на этой же ноде), подпись — «текст, время».
+- assertVisible: "Привет из Maestro.*"
 - takeScreenshot: chat-sent
 # Свайп-ответ (решение 6 плана 16): свайп влево по видимому пузырю. Клавиатура ещё открыта (поле в фокусе после
 # отправки; hideKeyboard здесь не работает — свой UITextView без стандартного действия «Done», только вертикальный
@@ -81,9 +86,9 @@ appId: dev.blink.BlinkDemo
 - takeScreenshot: chat-reply
 # "✕" — `.accessibilityLabel("Отменить ответ")` переопределяет ярлык текста: цель Maestro — по нему, не по глифу.
 - tapOn: "Отменить ответ"
-# ❤️ двойным тапом (решение 6 плана 16).
-- doubleTapOn: "Привет из Maestro"
-- assertVisible: "❤️"
+# ❤️ двойным тапом (решение 6 плана 16). Регэксп (решение 7 плана 18 — см. выше): «текст, время» ⇄ «текст, время, ❤️».
+- doubleTapOn: "Привет из Maestro.*"
+- assertVisible: "Привет из Maestro.*❤️"
 - takeScreenshot: chat-heart
 - swipe:
     start: 50%, 35%
@@ -97,20 +102,20 @@ appId: dev.blink.BlinkDemo
 - takeScreenshot: chat-scrolled
 - tapOn: "Вниз"
 - extendedWaitUntil:
-    visible: "Привет из Maestro"
+    visible: "Привет из Maestro.*"
     timeout: 5000
 - takeScreenshot: chat-bottom
 # Меню (решение 10 плана 14): долгое нажатие на "Привет из Maestro" — своё сообщение, только что подтверждённое
 # видимым (решение 6 плана 16: новые шаги в начале флоу отодвинули этот момент от старта сцены, и исходная история
 # уже может уйти из окна виртуализации List под фоновые «входящие» ChatDemo; «Привет из Maestro» свежее и надёжнее).
 # Клавиатура тут уже скрыта (ушла после тапа "Вниз").
-- longPressOn: "Привет из Maestro"
+- longPressOn: "Привет из Maestro.*"
 - assertVisible: "Копировать"
 - takeScreenshot: chat-menu
 - tapOn: "Копировать"
 - assertNotVisible: "Копировать"
 # Ещё раз — закрыть тапом по затемнению (точка вне панели и пузыря: тот же экран, но у самого верха).
-- longPressOn: "Привет из Maestro"
+- longPressOn: "Привет из Maestro.*"
 - assertVisible: "Копировать"
 - tapOn:
     point: "50%,15%"
@@ -127,11 +132,11 @@ appId: dev.blink.BlinkDemo
 - inputText: "[ссылка на демо](https://blink.dev/demo)"
 - tapOn: "Отправить"
 - extendedWaitUntil:
-    visible: "ссылка на демо"
+    visible: "ссылка на демо.*"
     timeout: 5000
 - takeScreenshot: chat-link
 - tapOn:
-    text: "ссылка на демо"
+    text: "ссылка на демо.*"
     waitToSettleTimeoutMs: 100
 - extendedWaitUntil:
     visible: "открыто.*"

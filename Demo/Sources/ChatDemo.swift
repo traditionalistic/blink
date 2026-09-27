@@ -121,6 +121,7 @@ private struct GifBubble: View, Equatable {
         .frame(width: 160, height: 160)
         .cornerRadius(14)
         .accessibilityLabel("GIF")
+        .accessibilityAddTraits(.image)   // решение 7 плана 18: трейт «изображение», как у Image
     } else {
       RoundedRectangle(cornerRadius: 14).fill(RGBA(r: 0.2, g: 0.2, b: 0.24, a: 1)).frame(width: 160, height: 160)
     }
@@ -174,9 +175,11 @@ private struct VideoBubble: View, Equatable {
         .allowsHitTesting(false)
     }
     .onTapGesture { onToggle() }   // на всём кружке, не только на VideoLayer: работает и до готовности плеера (no-op)
-    // До готовности плеера (DemoMedia генерирует видео в фоне) — просто «Видео»: Maestro ждёт точную метку паузы
-    // отдельным шагом, а не гадает по подстроке (Maestro матчит целиком, см. openLink выше).
-    .accessibilityLabel(player == nil ? "Видео" : (playing ? "Видео, играет" : "Видео, пауза"))
+    // Подпись и value раздельно (решение 7 плана 18): VoiceOver читает «Видеосообщение, Воспроизводится/Пауза».
+    // Адресная активация (решение 2 плана 18) шлёт `.tap` этому onTapGesture — play/pause — независимо от центра
+    // слитого элемента пузыря. До готовности плеера — тоже «Пауза» (тап — no-op, тот же экран, что и позже).
+    .accessibilityLabel("Видеосообщение")
+    .accessibilityValue(playing ? "Воспроизводится" : "Пауза")
   }
 }
 
@@ -205,6 +208,10 @@ struct Bubble: View, Equatable {
   let onReply: @UIActor (ChatMessage) -> Void
   let onOpenPhoto: @UIActor (ChatMessage) -> Void
   let onToggleVideo: @UIActor () -> Void
+  /// «Меню» как действие VoiceOver (решение 7 плана 18) — тот же `openMenu`, что и у долгого нажатия снаружи
+  /// (`.onLongPressGesture` на строке List): жест долгого нажатия остаётся там (кадр гостом не важен, это не
+  /// accessibility-модификатор), действие — здесь, на тесной рамке пузыря.
+  let onOpenMenu: @UIActor (ChatMessage) -> Void
   @State private var offset: Float = 0
 
   nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
@@ -224,6 +231,7 @@ struct Bubble: View, Equatable {
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
             .onTapGesture { onOpenPhoto(message) }
             .accessibilityLabel("Фото \(message.id)")   // Image своего текста нет: цель для Maestro (уникальна по id)
+            .accessibilityIdentifier("chat-photo")   // решение 7 плана 18: id для Maestro (`accessibilityIdentifier` → `id`)
         case .gif:
           GifBubble(source: gifSource)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
@@ -248,6 +256,13 @@ struct Bubble: View, Equatable {
         withAnimation(.spring()) { offset = 0 }
       })
       .onTapGesture(count: 2) { withAnimation { onToggleLike(message.id) } }
+      // Действия VoiceOver пузыря (решение 7 плана 18): на этой тесной ZStack, не на внешнем HStack с Spacer —
+      // иначе рамка слитого элемента растянулась бы на всю строку, и центр (тап-фоллбэк, Maestro `tapOn`) попадал бы
+      // не в пузырь. Подпись и value медиа-частей (Фото/GIF/видео) сливаются в подпись/value этого элемента, ссылки
+      // текста — в действия следом за этими трижды (решение 4 плана 18, через `.onLinkTap` на ChatScreen).
+      .accessibilityAction(named: "Ответить") { onReply(message) }
+      .accessibilityAction(named: liked ? "Убрать реакцию" : "Нравится") { onToggleLike(message.id) }
+      .accessibilityAction(named: "Меню") { onOpenMenu(message) }
       if !message.outgoing { Spacer() }
     }
     .padding(Insets(top: 3, leading: 10, bottom: 3, trailing: 10))
@@ -461,7 +476,7 @@ struct ChatScreen: View {
                videoPlaying: m.media == .video ? videoPlaying : false,
                videoProgress: m.media == .video ? videoProgress : 0,
                onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) },
-               onToggleVideo: { toggleVideo() })
+               onToggleVideo: { toggleVideo() }, onOpenMenu: { openMenu($0) })
           .onLongPressGesture { openMenu(m) }
           .onAppear { if m.id == oldest { loadOlder() } }
       }
@@ -482,6 +497,7 @@ struct ChatScreen: View {
           .background(RGBA(r: 0.3, g: 0.3, b: 0.35), cornerRadius: 22)
           .onTapGesture { scroller.scrollTo(edge: .bottom, animated: true) }
           .accessibilityLabel("Вниз")
+          .accessibilityIdentifier("chat-down")   // решение 7 плана 18
           .padding(Insets(bottom: composerHeight + 12, trailing: 16))
       }
       if let menu { menuOverlay(menu) }
@@ -663,12 +679,14 @@ struct ChatScreen: View {
                             // Отмена системой (звонок, Центр управления) — не «отпустил» (M4 финальной волны плана 16).
                             onEnded: { v in v.isCancelled || cancelArmed ? cancelRecording() : sendVoice() })
         .accessibilityLabel("Голосовое сообщение")
+        .accessibilityIdentifier("chat-record")   // решение 7 плана 18
     } else {
       ZStack { Text("↑").font(Font(size: 18, weight: 700)) }
         .frame(width: 36, height: 36)
         .background(RGBA(r: 0.23, g: 0.48, b: 0.96), cornerRadius: 18)
         .onTapGesture { send() }
         .accessibilityLabel("Отправить")
+        .accessibilityIdentifier("chat-send")   // решение 7 плана 18
     }
   }
 
@@ -693,6 +711,9 @@ struct ChatScreen: View {
       .scrollIndicators(.hidden)
     }
     .transition(.opacity)
+    // Модальность (решение 5, 7 плана 18): как у меню — escape закрывает просмотр, как тап по фото/фону.
+    .accessibilityAddTraits(.isModal)
+    .accessibilityAction(.escape) { viewingPhoto = nil }
   }
 
   /// Оверлей меню (решение 10 плана 14): затемнение на весь экран (тап закрывает), копия пузыря на месте оригинала
@@ -713,6 +734,11 @@ struct ChatScreen: View {
       menuPanel(m)
     }
     .transition(.opacity)
+    // Модальность (решение 5, 7 плана 18): пока меню открыто, host отдаёт VoiceOver только это поддерево
+    // (включая ленту под ним — она вне поддерева и не достижима); escape (двупальцевый Z) закрывает, как тап по
+    // затемнению.
+    .accessibilityAddTraits(.isModal)
+    .accessibilityAction(.escape) { closeMenu() }
   }
 
   @ViewBuilder private func menuCopy(_ message: ChatMessage) -> some View {
@@ -847,9 +873,13 @@ struct ChatScreen: View {
     }
   }
 
+  /// Объявление входящего (решение 6, 7 плана 18): `.post()` сам проверяет VoiceOver — здесь ничего дополнительно
+  /// не проверяется.
   private func receive() {
-    messages.append(ChatMessage(id: next, text: ChatScreen.text(next), outgoing: false))
+    let text = ChatScreen.text(next)
+    messages.append(ChatMessage(id: next, text: text, outgoing: false))
     next += 1
+    AccessibilityNotification.Announcement("Новое сообщение: \(text)").post()
   }
 
   nonisolated static func history(from start: Int, count: Int) -> [ChatMessage] {
