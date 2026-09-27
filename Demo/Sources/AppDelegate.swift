@@ -71,8 +71,9 @@ final class DemoViewController: UIViewController {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    // В чате — под шапкой (две строки ~58 pt), иначе HUD закрывал её (финальная волна плана 15).
-    label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + (mode == .chat ? 64 : 8), width: 270, height: 106)
+    // В чате — под шапкой, иначе HUD закрывал её (финальная волна плана 15): выросла на строку колец сторис
+    // (решение 5 плана 17) — офсет вслед за ней (было 64 под старые две строки).
+    label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + (mode == .chat ? 112 : 8), width: 270, height: 106)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
     let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, chat = chat

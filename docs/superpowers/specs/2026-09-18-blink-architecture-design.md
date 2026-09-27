@@ -191,6 +191,20 @@ Opacity — умножение альфы на примитив (как у Swift
 содержимого по целым пикселям, проходы по сегментам между захватами подложек,
 дети раньше родителя; размытие — уменьшение вдвое и раздельный Гаусс.
 
+Фигуры и модификаторы (план 17). `.shadow`/`.border`/`.background(_: LinearGradient)` — те же группы-обёртки
+`PaintProps`: `.shadow` сливается в предшествующую заливку/рамку той же ноды (радиусы и hit-test — общие), кроме
+группы-исключения (`compositingGroup`/`blur > 0`/материал) — там тень остаётся на своей обёртке снаружи, иначе она
+размылась бы или скомпозитилась вместе с содержимым. `Circle`/`Capsule`/`RoundedRectangle` — те же `.rect`-листья, что
+`Rectangle`, с модификаторами `.fill`/`.stroke`/`.strokeBorder`: `stroke` — по центру контура, как у SwiftUI (paint-рамка
+и радиусы для culling раздуты на `lineWidth/2`, hit-test — по рамке ноды); `strokeBorder` — линия целиком внутри рамки.
+
+Дуга и угловой градиент (план 17). `RectInstance.trimFrom/trimTo` — доли окружности по часовой от 3 часов (+x), как у
+SwiftUI; `trimTo − trimFrom < 1` режет ОБВОДКУ клином — SDF в `rect_fragment` полуплоскостями лучей-концов и
+биссектрисы дуги (без третьей полуплоскости у узкой дуги/зазора на противоположной стороне остаётся видимый пиксель
+— «призрак»). `gradientAxis == 3` — угловой градиент рамки: `borderColor` на 3 часах к `fill2` по часовой, привязан к
+форме, а не к `trim` (смещения по `trimFrom` нет). Кольцо от 12 часов, как у SwiftUI, — `.rotationEffect(.degrees(-90))`
+поверх формы с дугой/градиентом; оба работают и с `.stroke`, и с `.strokeBorder` — общий центр формы.
+
 ## 7. Ввод и скролл
 
 Скрытый прозрачный `UIScrollView` поверх Metal-слоя, свой на каждый scroll-узел.
@@ -367,6 +381,23 @@ View-слой: `Text + Text` склеивает строки и сдвигает
 `link` (плюс свой `BlinkAttributes` для цвета/фона), `Text(markdown:)` —
 только инлайновая разметка (`**bold**`, `*italic*`, `` `code` ``,
 `[текст](url)`).
+
+Анимированные картинки (план 17). `AnimatedImage` — лист `.image` с битом анимации в payload (бит 30). `ImageStore`
+декодирует все кадры и задержки показа (GIF/APNG/WebP, `ImageIO`: `kCGImagePropertyGIFDictionary`/`APNG`/`WebP`,
+`DelayTime`) в общий атлас-грид `TextureTable` (лимит ≤ 120 кадров или ≤ 16 МБ на картинку — дальше прореживание,
+ponytail). `resolve(id, time:)` отдаёт слот кадра по `time mod` суммарной длительности цикла. `SnapshotSource.nextFrame`
+хранит ближайшее время смены кадра среди анимированных картинок прошлого DisplayList (min по видимым) и перестраивает
+кадр, когда `context.nextFrameTime` переходит эту границу, — чисто на render thread, без обращения к UIActor; картинка
+вне экрана (culling) не тикает.
+
+Видео (план 17). `VideoLayer(player: AVPlayer, gravity:)` — лист `.image` с битом видео (бит 29) и id в
+`VideoRegistry` (процесс-глобальный реестр, как `ImageRegistry`, держит `AVPlayerItemVideoOutput` на `player.currentItem`);
+плеером (play/pause, звук, AirPlay, PiP) управляет приложение. Render thread на кадр с видео в кадре: `output.itemTime(forHostTime:)`
+→ `hasNewPixelBuffer` → `copyPixelBuffer` → `CVMetalTextureCacheCreateTextureFromImage` (BGRA) в слот, переиспользуемый
+под это видео. Поворот дорожки (`preferredTransform`, кратный 90°) — транспонирование uv и размера кадра квада, тоже
+на render thread. `SnapshotSource.nextFrame` перестраивает кадр видео на каждый новый pixel buffer, пока оно в кадре и
+играет (`player.rate > 0`) — без UIActor; на паузе — не тикает. Удаление ноды (и уход сцены) снимает output с item'а и
+запись реестра.
 
 ## 11. Accessibility и острова
 

@@ -1,16 +1,19 @@
 import UIKit
 import CoreGraphics
 import Foundation
+import AVFoundation
 import Blink
+
+/// Тип медиа сообщения: фото (решение 6 плана 16), GIF и кружок-видео (решение 5 плана 17).
+enum MediaKind: Sendable, Equatable { case none, photo, gif, video }
 
 struct ChatMessage: Identifiable, Equatable, Sendable {
   let id: Int
   let text: String
   let outgoing: Bool
-  /// Решение 6 плана 16: каждое 7-е сообщение истории — фото вместо текста.
-  let isPhoto: Bool
-  init(id: Int, text: String, outgoing: Bool, isPhoto: Bool = false) {
-    self.id = id; self.text = text; self.outgoing = outgoing; self.isPhoto = isPhoto
+  let media: MediaKind
+  init(id: Int, text: String, outgoing: Bool, media: MediaKind = .none) {
+    self.id = id; self.text = text; self.outgoing = outgoing; self.media = media
   }
 }
 
@@ -64,13 +67,131 @@ struct Pill: View, Equatable {
 
 /// Миниатюра фото в ленте (решение 6 плана 16): 200×140, картинка — один из восьми градиентов, сгенерированных один
 /// раз (`ChatScreen.photoData`). Сама не открывает просмотр — тап навешивает `Bubble` (у копии в контекстном меню его
-/// нет).
+/// нет). Карточка (решение 5 плана 17): тонкая рамка и скруглённая тень — `.shadow` сливается в обёртку `.border`
+/// (та же нода: Ruling 1 плана 17), у обеих — радиус 14, как у `.cornerRadius` картинки под ними.
+/// Исходящее фото — кольцо загрузки (`Circle().trim`, решение 5 плана 17): на появление едет 0→1 за 0.8 с, затем
+/// гаснет — как «отправка» без настоящей загрузки. Кольцо — свой `@State`, поэтому нужен явный `==` (как у `Bubble`).
 private struct PhotoThumb: View, Equatable {
   let message: ChatMessage
+  @State private var uploadProgress: Float = 0
+  @State private var ringOpacity: Float = 1
+
+  nonisolated static func == (a: PhotoThumb, b: PhotoThumb) -> Bool { a.message == b.message }
+
   var body: some View {
-    Image(data: ChatScreen.photoData[message.id % ChatScreen.photoData.count])
-      .frame(width: 200, height: 140)
-      .cornerRadius(14)
+    ZStack {
+      Image(data: ChatScreen.photoData[message.id % ChatScreen.photoData.count])
+        .frame(width: 200, height: 140)
+        .cornerRadius(14)
+        .border(RGBA(r: 1, g: 1, b: 1, a: 0.18), width: 1, cornerRadius: 14)
+        .shadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.35), radius: 6, x: 0, y: 3)
+      if message.outgoing {
+        Circle()
+          .trim(from: 0, to: uploadProgress)
+          .stroke(RGBA(r: 1, g: 1, b: 1, a: 0.9), lineWidth: 3)
+          .rotationEffect(.degrees(-90))
+          .frame(width: 26, height: 26)
+          .opacity(ringOpacity)
+      }
+    }
+    .onAppear { if message.outgoing { startUpload() } }
+  }
+
+  private func startUpload() {
+    withAnimation(.linear(duration: 0.8)) { uploadProgress = 1 }
+    Task { @UIActor in
+      try? await Task.sleep(for: .milliseconds(900))
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.4)) { ringOpacity = 0 }
+    }
+  }
+}
+
+/// Сообщение-GIF (решение 5 плана 17): анимированная картинка, сгенерированная демо при запуске (`DemoMedia`) —
+/// градиент со сдвигом на кадр. До готовности (декод/генерация в фоне) — нейтральная плашка тех же размеров.
+private struct GifBubble: View, Equatable {
+  let source: ImageSource?
+  var body: some View {
+    if let source {
+      AnimatedImage(source)
+        .frame(width: 160, height: 160)
+        .cornerRadius(14)
+        .accessibilityLabel("GIF")
+    } else {
+      RoundedRectangle(cornerRadius: 14).fill(RGBA(r: 0.2, g: 0.2, b: 0.24, a: 1)).frame(width: 160, height: 160)
+    }
+  }
+}
+
+/// Статичная афиша видео для копии в контекстном меню (решение 5 плана 17): не настоящий `VideoLayer` — вторая живая
+/// запись `VideoRegistry` на тот же плеер ради статичной копии — лишняя трата (ponytail); апгрейд — снимок кадра.
+private struct VideoPoster: View {
+  var body: some View {
+    ZStack {
+      Circle().fill(RGBA(r: 0.16, g: 0.16, b: 0.2, a: 1))
+      Text("▶").font(Font(size: 28, weight: 700)).foregroundColor(RGBA(r: 1, g: 1, b: 1, a: 0.9))
+    }
+    .frame(width: 200, height: 200)
+  }
+}
+
+/// Кружок-видео (решение 5 плана 17): `VideoLayer` в `.clipShape(.capsule)` 200×200; тап — play/pause (тот же
+/// вложенный одиночный тап, что у `PhotoThumb.onOpenPhoto`, — не конфликтует с двойным тапом ❤️ у `Bubble` снаружи).
+/// Кольцо прогресса — по времени показа, повёрнутое на −90° (начало сверху). Прогресс тянет свой `Task` на UIActor
+/// 10 Гц (решение 5 плана 17: «не по кадру, иначе шторм пересборок») — не `player.addPeriodicTimeObserver`: тот отдаёт
+/// callback на GCD-очередь, которая не была бы статически изолирована в UIActor (свой `@globalActor`, не MainActor);
+/// опрос из Task, как у таймера записи голоса выше — тот же приём, безопасный в Swift 6. AVPlayer — `AVQueuePlayer` с
+/// `AVPlayerLooper`: 2-секундное видео крутится по кругу родной петлёй AVFoundation, без ручного seek на конец.
+private struct VideoBubble: View, Equatable {
+  let player: AVPlayer?
+  @State private var playing = false
+  @State private var progress: Float = 0
+  @State private var pollTask: Task<Void, Never>?
+
+  nonisolated static func == (a: VideoBubble, b: VideoBubble) -> Bool { a.player === b.player }
+
+  var body: some View {
+    ZStack {
+      if let player {
+        VideoLayer(player: player)
+          .frame(width: 200, height: 200)
+          .clipShape(.capsule)
+      } else {
+        Circle().fill(RGBA(r: 0.16, g: 0.16, b: 0.2, a: 1)).frame(width: 200, height: 200)
+      }
+      Circle()
+        .trim(from: 0, to: progress)
+        .stroke(RGBA(r: 1, g: 1, b: 1, a: 0.9), lineWidth: 3)
+        .rotationEffect(.degrees(-90))
+        .frame(width: 200, height: 200)
+        .allowsHitTesting(false)
+    }
+    .onTapGesture { toggle() }   // на всём кружке, не только на VideoLayer: работает и до готовности плеера (no-op)
+    // До готовности плеера (DemoMedia генерирует видео в фоне) — просто «Видео»: Maestro ждёт точную метку паузы
+    // отдельным шагом, а не гадает по подстроке (Maestro матчит целиком, см. openLink выше).
+    .accessibilityLabel(player == nil ? "Видео" : (playing ? "Видео, играет" : "Видео, пауза"))
+    .onAppear { startPolling() }
+    .onDisappear { pollTask?.cancel(); pollTask = nil }
+  }
+
+  private func toggle() {
+    guard let player else { return }
+    if playing { player.pause() } else { player.play() }
+    playing.toggle()
+  }
+
+  private func startPolling() {
+    guard pollTask == nil, let player else { return }
+    pollTask = Task { @UIActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled else { return }
+        if let item = player.currentItem {
+          let d = item.duration.seconds
+          if d.isFinite, d > 0 { progress = Float(min(max(player.currentTime().seconds / d, 0), 1)) }
+        }
+      }
+    }
   }
 }
 
@@ -86,6 +207,10 @@ struct Bubble: View, Equatable {
   let palette: ChatPalette
   let book: FrameBook
   let liked: Bool
+  /// Источник GIF-сообщения и плеер кружка-видео (решение 5 плана 17) — единственные на весь чат, генерируются
+  /// демо в фоне (`DemoMedia`) и приходят снаружи, а не из самого сообщения: до готовности оба `nil`.
+  let gifSource: ImageSource?
+  let videoPlayer: AVPlayer?
   let onToggleLike: @UIActor (Int) -> Void
   let onReply: @UIActor (ChatMessage) -> Void
   let onOpenPhoto: @UIActor (ChatMessage) -> Void
@@ -93,6 +218,7 @@ struct Bubble: View, Equatable {
 
   nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
     a.message == b.message && a.palette == b.palette && a.book === b.book && a.liked == b.liked
+      && a.gifSource == b.gifSource && a.videoPlayer === b.videoPlayer
   }
 
   var body: some View {
@@ -100,12 +226,19 @@ struct Bubble: View, Equatable {
     HStack(spacing: 0) {
       if message.outgoing { Spacer() }
       ZStack(alignment: .bottomLeading) {
-        if message.isPhoto {
+        switch message.media {
+        case .photo:
           PhotoThumb(message: message)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
             .onTapGesture { onOpenPhoto(message) }
             .accessibilityLabel("Фото \(message.id)")   // Image своего текста нет: цель для Maestro (уникальна по id)
-        } else {
+        case .gif:
+          GifBubble(source: gifSource)
+            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
+        case .video:
+          VideoBubble(player: videoPlayer)
+            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
+        case .none:
           Pill(message: message, palette: palette)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         }
@@ -251,8 +384,14 @@ private struct PhotoPage: View, Equatable {
 /// действий); «печатает…» перед каждым входящим; цвета — по теме.
 struct ChatScreen: View {
   let feed: ChatFeed
-  @State private var messages = ChatScreen.history(from: 1000, count: 60)
+  @State private var messages = ChatScreen.seedHistory()
   @State private var oldest = 1000
+  /// GIF-сообщение и кружок-видео (решение 5 плана 17): `DemoMedia` генерирует их в фоне при появлении сцены,
+  /// `nil` до готовности — `GifBubble`/`VideoBubble` рисуют плашку-заглушку тех же размеров.
+  @State private var gifSource: ImageSource?
+  @State private var videoPlayer: AVQueuePlayer?
+  /// `AVPlayerLooper` должен жить, пока крутится петля — иначе видео останавливается на конце (решение 5 плана 17).
+  @State private var videoLooper: AVPlayerLooper?
   @State private var loading = false
   @State private var draft = ""
   @State private var atBottom = true
@@ -314,6 +453,7 @@ struct ChatScreen: View {
     ZStack(alignment: .bottomTrailing) {
       List(messages, estimatedRowHeight: 44) { m in
         Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
+               gifSource: gifSource, videoPlayer: videoPlayer,
                onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) })
           .onLongPressGesture { openMenu(m) }
           .onAppear { if m.id == oldest { loadOlder() } }
@@ -349,27 +489,73 @@ struct ChatScreen: View {
       feed.deliver = { receive() }
       feed.typing = { typing = $0 }
       feed.stopOpened = { openedTask?.cancel(); opened = nil; if recording { stopRecording() } }   // и запись: onDisappear при смене сцены не приходит
+      loadDemoMedia()
     }
     .onDisappear { stopRecording() }   // Task таймера записи сам с экраном не уходит (минор ревью задачи 5)
   }
 
+  /// GIF и видео демо-чата (решение 5 плана 17): `DemoMedia` — actor, кодирование идёт на его исполнителе, а не на
+  /// UIActor — не блокирует сборку кадров. `guard` — на случай повторного `onAppear` (переключение сцен демо):
+  /// TASK'и не плодятся, `DemoMedia` всё равно кеширует результат.
+  private func loadDemoMedia() {
+    if gifSource == nil {
+      Task { @UIActor in gifSource = .data(await DemoMedia.shared.gif()) }
+    }
+    if videoPlayer == nil {
+      Task { @UIActor in
+        guard let url = await DemoMedia.shared.video() else { return }
+        let item = AVPlayerItem(url: url)
+        let q = AVQueuePlayer()
+        videoLooper = AVPlayerLooper(player: q, templateItem: item)   // держит петлю живой, пока жив videoLooper
+        videoPlayer = q
+      }
+    }
+  }
+
   /// Шапка на всю ширину (`.frame(maxWidth: .infinity)`, решение 1 плана 16): бар шириной с текст дал бы и заслон
-  /// шириной с текст (I3).
+  /// шириной с текст (I3). Кольца сторис (решение 5 плана 17) — строкой над заголовком.
   private var header: some View {
-    VStack(spacing: 2) {
-      Text("Blink").font(Font(size: 17, weight: 600))
-      if let opened {
-        Text("открыто: \(opened)").lineLimit(1).foregroundColor(palette.secondaryText)
-      } else if typing {
-        HStack(spacing: 4) { Text("печатает").foregroundColor(palette.secondaryText); TypingDots(color: palette.secondaryText) }
-      } else {
-        Text("в сети").foregroundColor(palette.secondaryText)
+    VStack(spacing: 8) {
+      storyRow
+      VStack(spacing: 2) {
+        Text("Blink").font(Font(size: 17, weight: 600))
+        if let opened {
+          Text("открыто: \(opened)").lineLimit(1).foregroundColor(palette.secondaryText)
+        } else if typing {
+          HStack(spacing: 4) { Text("печатает").foregroundColor(palette.secondaryText); TypingDots(color: palette.secondaryText) }
+        } else {
+          Text("в сети").foregroundColor(palette.secondaryText)
+        }
       }
     }
     .frame(maxWidth: .infinity)
     .padding(Insets(top: 8, leading: 16, bottom: 8, trailing: 16))
     .background(.bar)
     .contentShape()   // фон касаний не заслоняет: без заслона долгое нажатие и прокрутка шли бы ленте под баром (I3)
+  }
+
+  /// Кольца сторис у аватаров шапки (решение 5 плана 17): конический градиент по контуру аватара, повёрнутый на
+  /// −90° (шов сверху, как у кольца прогресса — `.rotationEffect(.degrees(-90))`, решение 2 плана 17). Аватары —
+  /// не фото (в демо их нет), просто цветные кружки: этого достаточно, чтобы показать API дуги/градиента.
+  private var storyRow: some View {
+    HStack(spacing: 10) { ForEach(0..<5) { i in storyAvatar(i) } }
+  }
+
+  private static let storyColors: [(RGBA, RGBA)] = [
+    (RGBA(r: 1, g: 0.35, b: 0.3, a: 1), RGBA(r: 1, g: 0.8, b: 0.2, a: 1)),
+    (RGBA(r: 0.25, g: 0.7, b: 1, a: 1), RGBA(r: 0.6, g: 0.3, b: 1, a: 1)),
+    (RGBA(r: 0.2, g: 0.85, b: 0.5, a: 1), RGBA(r: 0.85, g: 0.9, b: 0.2, a: 1)),
+    (RGBA(r: 1, g: 0.4, b: 0.7, a: 1), RGBA(r: 1, g: 0.6, b: 0.2, a: 1)),
+    (RGBA(r: 0.5, g: 0.5, b: 1, a: 1), RGBA(r: 0.2, g: 0.9, b: 0.9, a: 1)),
+  ]
+
+  private func storyAvatar(_ i: Int) -> some View {
+    let (a, b) = ChatScreen.storyColors[i % ChatScreen.storyColors.count]
+    return ZStack {
+      Circle().fill(a)
+      Circle().stroke(AngularGradient(colors: [a, b]), lineWidth: 2.5).rotationEffect(.degrees(-90))
+    }
+    .frame(width: 40, height: 40)
   }
 
   /// Композер (решение 6 плана 16): полоса ответа над ним, если есть `replyTo`; поле — растущий `ChatTextView`, кроме
@@ -441,7 +627,7 @@ struct ChatScreen: View {
   /// ScrollView, так что открыть ровно на тронутой странице проще, отфильтровав более ранние, чем прыгать в середину
   /// готовой ленты. Апгрейд — произвольный прыжок, когда понадобится прокрутка и назад.
   private func photoViewer(from tapped: ChatMessage) -> some View {
-    let pages = messages.filter { $0.isPhoto && $0.id >= tapped.id }
+    let pages = messages.filter { $0.media == .photo && $0.id >= tapped.id }
     return ZStack {
       Rectangle(fill: RGBA(r: 0, g: 0, b: 0))
         .ignoresSafeArea()
@@ -480,7 +666,12 @@ struct ChatScreen: View {
   }
 
   @ViewBuilder private func menuCopy(_ message: ChatMessage) -> some View {
-    if message.isPhoto { PhotoThumb(message: message) } else { Pill(message: message, palette: palette) }
+    switch message.media {
+    case .photo: PhotoThumb(message: message)
+    case .gif: GifBubble(source: gifSource)
+    case .video: VideoPoster()
+    case .none: Pill(message: message, palette: palette)
+    }
   }
 
   /// Панель «Ответить / Копировать / Удалить»: под пузырём, если помещается над композером, иначе над ним; у края
@@ -612,7 +803,22 @@ struct ChatScreen: View {
   }
 
   nonisolated static func history(from start: Int, count: Int) -> [ChatMessage] {
-    (start..<start + count).map { ChatMessage(id: $0, text: text($0), outgoing: $0 % 3 == 0, isPhoto: $0 % 7 == 0) }
+    (start..<start + count).map { ChatMessage(id: $0, text: text($0), outgoing: $0 % 3 == 0, media: $0 % 7 == 0 ? .photo : .none) }
+  }
+
+  /// Начальная история со вкраплённым GIF (id 1058) и кружком-видео (id 1059) — решение 5 плана 17. Не в
+  /// `history(from:count:)` самой: её же зовёт `loadOlder()` на более старые страницы, и там эти id не повторились бы,
+  /// но эти двое — единственные на весь чат, поэтому подмена — только в этой, самой первой партии. Последние два id
+  /// партии (не где-то в середине) — GIF/видео тогда попадают в окно виртуализации List сразу при открытии сцены, без
+  /// докрутки: длинная докрутка по живой, растущей ленте (фоновые «входящие» ChatDemo) — see NEEDS_CONTEXT в отчёте,
+  /// дальний тап после долгой прокрутки по факту промахивался (жест долетал не туда). «Фото 1057» — по-прежнему
+  /// третье с конца, как до этого плана: инвариант старого комментария в chat.yaml не сдвинут.
+  /// `outgoing` берётся из уже посчитанного `history()` (не задаётся заново), чтобы не дублировать её модуль.
+  private nonisolated static func seedHistory() -> [ChatMessage] {
+    var h = history(from: 1000, count: 60)
+    if let i = h.firstIndex(where: { $0.id == 1058 }) { h[i] = ChatMessage(id: 1058, text: "", outgoing: h[i].outgoing, media: .gif) }
+    if let i = h.firstIndex(where: { $0.id == 1059 }) { h[i] = ChatMessage(id: 1059, text: "", outgoing: h[i].outgoing, media: .video) }
+    return h
   }
 
   /// Markdown-источники (план 15, решение 7): **жирный**, *курсив*, `код`, [ссылка](url) и упоминание `@Имя` —
