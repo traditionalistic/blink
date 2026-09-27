@@ -587,7 +587,9 @@ public enum SnapshotBuilder {
     case .text:
       guard node.payload != RenderTree.none else { return access }
       let t = Int(node.payload)
-      if interactive, !tree.texts[t].linkActions.isEmpty { links = tree.texts[t].linkActions }
+      if interactive, !tree.texts[t].linkActions.isEmpty, let s = tree.texts[t].shaped {
+        links = visibleLinks(tree.texts[t].linkActions, s)
+      }
       if !muted { props.label = tree.texts[t].props.string }
       if props.label.isEmpty && links.isEmpty { return access }
       if access < 0 { props.traits = .staticText }
@@ -628,6 +630,17 @@ public enum SnapshotBuilder {
     out.accessibility.append(item)
     if !props.label.isEmpty { muted = true }
     return access < 0 ? Int32(out.accessibility.count - 1) : access
+  }
+
+  /// Действия ссылок, от которых после усечения по maxLines остался хоть один кусок (`ShapedText.links`; I1 ревью
+  /// задачи 2 плана 18): срезанную ссылку палец не нажмёт — hit-op'а у неё нет, и VoiceOver её не предлагает.
+  /// `actions[k]` — ссылка `linkTargets[k]`, как `linkIDs[k]`. Все на месте — тот же массив, без копии.
+  @inline(never)
+  private static func visibleLinks(_ actions: ContiguousArray<AccessibilityActionRef>,
+                                   _ s: ShapedText) -> ContiguousArray<AccessibilityActionRef> {
+    func shown(_ k: Int) -> Bool { s.links.contains { Int($0.link) == k } }
+    guard !actions.indices.allSatisfy(shown) else { return actions }
+    return ContiguousArray(actions.indices.lazy.filter(shown).map { actions[$0] })
   }
 
   /// id ноды только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18) — записям-элементам её поддерева

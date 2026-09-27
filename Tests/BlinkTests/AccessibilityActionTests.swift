@@ -37,6 +37,8 @@ private typealias Item = FrameSnapshot.AccessibilityItem
   #expect(a.map(\.kind) == [.element, .container, .element, .part, .scroll, .element, .element, .part, .part])
   #expect(a.map(\.end) == [1, 6, 4, 4, 6, 6, 9, 8, 9])
   #expect(resolved(s).map(\.kind) == [.element, .element, .scroll, .element, .element])
+  // Наследование — по диапазонам записей, сквозь границу скролла (M1 ревью задачи 2): «row» — в контенте скролла.
+  #expect(resolved(s).map { $0.props.actions.map(\.kind) } == [[], [.escape], [], [.escape], []])
 }
 
 /// Действия (решение 3 плана 18): в записи — в порядке объявления, у цепочки — одна нода; обработчик зовётся событием
@@ -79,6 +81,20 @@ private typealias Item = FrameSnapshot.AccessibilityItem
   #expect(r.map { $0.props.actions.map(\.kind) } == [[.escape], [.escape], [.escape], [.escape, .magicTap], []])
   fire(s, r.flatMap { $0.props.actions.map(\.id) })
   #expect(log.calls == ["outer", "own", "part", "outer", "magic"])
+}
+
+/// escape и magic tap цепочкой на одной ноде (M2 ревью задачи 2): нода остаётся контейнером, оба действия — у
+/// элементов внутри.
+@Test @UIActor func escapeAndMagicTapChainedOnOneNodeStayAContainer() {
+  let log = Log()
+  let s = scene(VStack { Text("a"); Text("b") }
+    .accessibilityAction(.escape) { log.calls.append("escape") }.accessibilityAction(.magicTap) { log.calls.append("magic") })
+  #expect(s.source.snapshot.accessibility.map(\.kind) == [.container, .element, .element])
+  let r = resolved(s)
+  #expect(r.map(\.props.label) == ["a", "b"])
+  #expect(r.map { $0.props.actions.map(\.kind) } == [[.escape, .magicTap], [.escape, .magicTap]])
+  fire(s, r[1].props.actions.map(\.id))
+  #expect(log.calls == ["escape", "magic"])
 }
 
 private struct Actions: View {
@@ -136,4 +152,17 @@ private struct Actions: View {
   #expect(resolved(s).map(\.links.count) == [0])
   s.setContent(VStack { text }); s.commit()
   #expect(resolved(s).map(\.links.count) == [0])
+}
+
+/// Ссылка, срезанная усечением по maxLines (I1 ревью задачи 2), — не действие: пальцу её не нажать, hit-op'а у неё
+/// нет. Без усечения — обе.
+@Test @UIActor func aLinkCutByLineLimitIsNotAnAction() {
+  let text = Text("см. ") + Text("первая").link("a") + Text(" и ещё много слов, которые в одну строку не влезут, ")
+    + Text("вторая").link("b")
+  let s = scene(VStack { text.lineLimit(1).onLinkTap { _ in } })
+  #expect(Set(s.source.snapshot.hits.map(\.id)).count == 1)
+  #expect(resolved(s).map { $0.links.map(\.kind) } == [[.named("Ссылка: первая")]])
+  s.setContent(VStack { text.onLinkTap { _ in } }); s.commit()
+  #expect(Set(s.source.snapshot.hits.map(\.id)).count == 2)
+  #expect(resolved(s).map { $0.links.map(\.kind) } == [[.named("Ссылка: первая"), .named("Ссылка: вторая")]])
 }
