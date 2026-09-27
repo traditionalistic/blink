@@ -17,10 +17,20 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   public private(set) weak var scene: Scene?
   /// Зеркало скроллов (решение 9): UIScrollView по ScrollInfo.id.
   private(set) var scrollViews: [UInt32: BlinkScrollView] = [:]
-  /// Острова (решение 7 плана 7): UIView по id острова и версия содержимого, с которой звали _updateView; restore —
-  /// собственный isUserInteractionEnabled view, пока остров под `.allowsHitTesting(false)` (решение 8 плана 14), nil — не
-  /// трогали: UILabel/UIImageView касаний не принимают сами, и включать их нельзя — остров съел бы тап строки под ним.
-  private(set) var islandViews: [UInt32: (view: UIView, version: UInt64, restore: Bool?)] = [:]
+  /// Остров зеркала (решение 7 плана 7): view и версия содержимого, с которой звали _updateView; restore — собственный
+  /// isUserInteractionEnabled view, пока остров под `.allowsHitTesting(false)` (решение 8 плана 14), nil — не трогали:
+  /// UILabel/UIImageView касаний не принимают сами, и включать их нельзя — остров съел бы тап строки под ним. width —
+  /// ширина рамки при последнем измерении (−1 — не мерили), size — последний размер sizeThatFits, отправленный сцене
+  /// (решение 3 плана 16; nil — не слали или слали nil: у сцены размера нет).
+  struct IslandSlot {
+    let view: UIView
+    var version: UInt64 = 0
+    var restore: Bool?
+    var width: Float = -1
+    var size: SIMD2<Float>?
+  }
+  /// Острова по id; запись уходит вместе с view.
+  private(set) var islandViews: [UInt32: IslandSlot] = [:]
   /// Обратная карта островов: view → id (hitTest по предкам без перебора islandViews; решение M5 финальной волны плана
   /// 14). Ведут syncIslands и detachScene вместе с islandViews.
   private var islandIDs: [ObjectIdentifier: UInt32] = [:]
@@ -531,8 +541,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   // MARK: - Острова (решение 7 плана 7)
 
   /// Острова snapshot'а s: view создаётся, когда остров впервые попал в кадр; _updateView — когда в реестре версия новее;
-  /// view лежит в своём контейнере (host или UIScrollView скролла — прокрутка двигает его сама) по frame и прозрачности
-  /// кадра. Ушедший из кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего
+  /// после него и при смене ширины рамки остров перемеряется sizeThatFits (решение 3 плана 16); view лежит в своём
+  /// контейнере (host или UIScrollView скролла — прокрутка двигает его сама) по frame и прозрачности кадра. Ушедший из кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего
   /// уровня — над UIScrollView зеркала, под остальными subview host'а (оверлеи), в порядке отрисовки snapshot'а
   /// (`s.islands` — pre-order): k-й остров верхнего уровня этого прохода переезжает на индекс `base + k`, где base —
   /// число ведущих UIScrollView; переезд — только если он ещё не там. ponytail: острова внутри одного скролла держат
@@ -548,19 +558,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     for item in s.islands {
       guard let entry = scene.islands.entry(item.id) else { continue }
       guard let container = mirrorContainer(item.container, in: s) else { continue }
-      var slot: (view: UIView, version: UInt64, restore: Bool?)
+      var slot: IslandSlot
       if let old = islandViews[item.id] {
         slot = old
       } else {
         guard let v = entry.content._makeView() as? UIView else {
           preconditionFailure("\(type(of: entry.content)) вернул не UIView")
         }
-        slot = (v, 0, nil)
+        slot = IslandSlot(view: v)
         islandIDs[ObjectIdentifier(v)] = item.id
       }
+      var remeasure = slot.width != item.size.x
       if slot.version != entry.version {
         entry.content._updateView(slot.view)
         slot.version = entry.version
+        remeasure = true
       }
       if container === self {
         let want = base + topIndex
@@ -583,6 +595,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         slot.view.isUserInteractionEnabled = r
         slot.restore = nil
       }
+      if remeasure { measure(item.id, entry.content, &slot, width: item.size.x, scene: scene) }
       islandViews[item.id] = slot
       seen.insert(item.id)
     }
@@ -594,6 +607,35 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       } else {
         slot.view.isHidden = true
       }
+    }
+  }
+
+  /// Мера острова (решение 3 плана 16): предложение — (ширина рамки, ∞); рамка нулевой ширины (лист без размера в
+  /// HStack) — ширина host'а, настоящая придёт со следующим кадром и перемерит. Размер сменился — сцене прыжком на UIActor.
+  /// ponytail: предлагается ширина рамки, а не ширина constraints листа: остров, ответивший уже предложенного (метка по
+  /// ширине текста), сжимает свою рамку и дальше меряется по ней — удлинённый текст переносится в прежней узкой ширине,
+  /// хотя место есть. Острова во всю ширину (поле композера) этого не видят. Апгрейд — нести `layoutCache.max.x` листа в
+  /// IslandItem и предлагать её (∞ — ширина host'а).
+  private func measure(_ id: UInt32, _ content: any _Island, _ slot: inout IslandSlot, width: Float, scene: Scene) {
+    slot.width = width
+    let s = content._sizeThatFits(SIMD2(width > 0 ? width : Float(bounds.width), .infinity), view: slot.view)
+    guard s != slot.size else { return }
+    slot.size = s
+    Task { @UIActor in scene.setIslandSize(id, s) }
+  }
+
+  /// BlinkIsland.invalidateSize: остров, чей view — view или его предок до host'а, перемеряется по нынешней ширине рамки.
+  func invalidateIslandSize(_ view: UIView) {
+    guard let scene else { return }
+    var v: UIView? = view
+    while let w = v, w !== self {
+      if let id = islandIDs[ObjectIdentifier(w)] {
+        guard var slot = islandViews[id], let entry = scene.islands.entry(id) else { return }
+        measure(id, entry.content, &slot, width: slot.width, scene: scene)
+        islandViews[id] = slot
+        return
+      }
+      v = w.superview
     }
   }
 

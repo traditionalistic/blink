@@ -289,6 +289,14 @@ import Synchronization
     schedule()
   }
 
+  /// Host (main → UIActor): размер острова id от его sizeThatFits (решение 3 плана 16); nil — лист заполняет
+  /// constraints. Тот же размер или острова уже нет — дерево не меняется, commit тихий.
+  public func setIslandSize(_ id: UInt32, _ size: SIMD2<Float>?) {
+    precondition(!committing, "размер острова меняют во время реконсиляции: дерево выменяно в Reconciler")
+    tree.setIslandSize(id: id, size: size)
+    schedule()
+  }
+
   /// Вставки кадра (низ — safe area или клавиатура, что выше).
   private var frameInsets: Insets {
     Insets(top: safeArea.top, leading: safeArea.leading, bottom: max(safeArea.bottom, keyboardInset), trailing: safeArea.trailing)

@@ -130,6 +130,15 @@ public struct RenderTree: Sendable {
   public internal(set) var safeAreas: ContiguousArray<SafeAreaPayload> = []
   var freeSafeAreas: ContiguousArray<Int32> = []
 
+  /// Острова по id (решение 3 плана 16): нода листа (ведёт setIsland) и размер от sizeThatFits (setIslandSize). Ключ — id,
+  /// а не нода: host знает только id. Словари, а не side-массив по payload: payload острова — сам id (его читают
+  /// snapshot и accessibility), id растут без переиспользования, а островов в сцене единицы. Поиск в словаре без
+  /// аллокаций; вставка — только при появлении острова. free снимает обе записи.
+  /// ponytail: до первого размера лист заполняет constraints — самоизмеряемый остров в ограниченном контейнере первый кадр
+  /// стоит во всю высоту (кадр задержки решения 3). Апгрейд — признак «меряет себя» у типа острова: такой лист до размера 0.
+  var islandNodes: [UInt32: Int32] = [:]
+  var islandSizes: [UInt32: SIMD2<Float>] = [:]
+
   public init() {}
 
   /// Живых нод.
@@ -244,20 +253,39 @@ public struct RenderTree: Sendable {
     paintGeneration &+= 1
   }
 
-  /// Лист-остров (решение 7 плана 7): payload — id в IslandRegistry сцены. Заполняет constraints, как .image.
+  /// Лист-остров (решение 7 плана 7): payload — id в IslandRegistry сцены. Без размера (setIslandSize) заполняет
+  /// constraints, как .image.
   public mutating func makeIsland(id: UInt32) -> Int32 {
     let n = makeNode(.island)
     setIsland(n, id: id)
     return n
   }
 
-  /// Смена id — только snapshot (paintGeneration).
+  /// Смена id — только snapshot (paintGeneration); размер прежнего id снимается.
   public mutating func setIsland(_ i: Int32, id: UInt32) {
     precondition(nodes[Int(i)].kind == .island, "setIsland на ноде \(nodes[Int(i)].kind)")
     let p = Int32(bitPattern: id)
-    guard nodes[Int(i)].payload != p else { return }
+    let old = nodes[Int(i)].payload
+    guard old != p else { return }
+    if old != RenderTree.none { dropIsland(old) }
     nodes[Int(i)].payload = p
+    islandNodes[id] = i
     paintGeneration &+= 1
+  }
+
+  /// Размер острова id от его sizeThatFits (решение 3 плана 16): лист встаёт в него, зажатый constraints; nil — заполняет.
+  /// Острова уже нет (размер шёл с main, пока его удаляли) или размер тот же — ничего; сменился — лист перераскладывается.
+  public mutating func setIslandSize(id: UInt32, size: SIMD2<Float>?) {
+    if let s = size { precondition(s.x.isFinite && s.y.isFinite, "размер острова \(id) не конечный: \(s)") }
+    guard let n = islandNodes[id], islandSizes[id] != size else { return }
+    islandSizes[id] = size
+    markNeedsLayout(n)
+  }
+
+  private mutating func dropIsland(_ payload: Int32) {
+    let id = UInt32(bitPattern: payload)
+    islandNodes[id] = nil
+    islandSizes[id] = nil
   }
 
   /// Направление раскладки детей ноды (решение 2 плана 10). Сменилось — перераскладка.
@@ -426,6 +454,8 @@ public struct RenderTree: Sendable {
       case .padding:
         safeAreas[Int(payload)].node = RenderTree.none
         freeSafeAreas.append(payload)
+      case .island:
+        dropIsland(payload)
       default: break
       }
     }

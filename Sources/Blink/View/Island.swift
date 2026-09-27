@@ -2,14 +2,18 @@ import Synchronization
 
 /// Остров (спек §11, решение 7 плана 7) — аналог UIViewRepresentable без UIKit в ядре: значение, которое UIActor отдаёт
 /// main, а main строит и обновляет по нему свой view. На iOS реализуется через UIViewRepresentable; тесты на Mac — своими
-/// типами. Лист .island заполняет constraints (размер — .frame()), Metal его не рисует: view лежит поверх.
+/// типами. Лист .island раскладывается по своему размеру (_sizeThatFits, решение 3 плана 16), без него — заполняет
+/// constraints (размер — .frame()); Metal его не рисует: view лежит поверх.
 public protocol _Island: PrimitiveView, Sendable {
   @MainActor func _makeView() -> AnyObject
   @MainActor func _updateView(_ view: AnyObject)
+  /// Свой размер на предложение (ширина рамки острова, ∞) (решение 3 плана 16); nil — лист заполняет constraints.
+  @MainActor func _sizeThatFits(_ proposal: SIMD2<Float>, view: AnyObject) -> SIMD2<Float>?
 }
 
 extension _Island {
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) { r.island(view) }
+  @MainActor public func _sizeThatFits(_ proposal: SIMD2<Float>, view: AnyObject) -> SIMD2<Float>? { nil }
 }
 
 /// Острова сцены (решение 7 плана 7): UIActor пишет содержимое при реконсиляции, main читает при синхронизации зеркала.

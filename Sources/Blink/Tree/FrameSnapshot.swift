@@ -421,25 +421,8 @@ public enum SnapshotBuilder {
       }
       return
     case .island:
-      // Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по образу (box) в
-      // op-пространстве текущего скролла, но по исходному clip'у, не по drawClip (решение M2 финальной волны плана
-      // 12): drawClip раздут на 3σ для размытого поддерева Metal-содержимого, а остров в размытую текстуру вообще
-      // не попадает — раздутый clip пропустил бы его там, где реальный (неразмытый) clip уже отрезал.
-      // ponytail: UIView острова не трансформируется. На уровне своего трансформа (тот же скролл) он встаёт в
-      // ограничивающий прямоугольник образа: поворот делает его выше, масштаб перекладывает содержимое вместо
-      // масштабирования; через границу скролла (трансформ снаружи) — в нетрансформированную рамку. Апгрейд-путь:
-      // передавать аффинное преобразование на main и ставить UIView.transform.
-      if live, tree.nodes[n].payload != RenderTree.none, box.intersects(clip) {
-        let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
-        out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: tree.nodes[n].payload), container: scroll,
-                                                    origin: origin, size: box.size, opacity: total,
-                                                    order: Int32(out.ops.count), interactive: interactive))
-        if access == -1 {
-          out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .island, node: i, owner: -1, container: scroll,
-                                                                    origin: origin, size: box.size,
-                                                                    index: tree.nodes[n].payload, props: AccessibilityProps()))
-        }
-      }
+      if live { visitIsland(tree, i, box: box, clip: clip, scroll: scroll, opacity: total, access: access,
+                            interactive: interactive, into: &out) }
       return
     default: break
     }
@@ -548,6 +531,33 @@ public enum SnapshotBuilder {
     out.accessibility.append(item)
     if !props.label.isEmpty { muted = true }
     return access < 0 ? Int32(out.accessibility.count - 1) : access
+  }
+
+  /// Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по образу (box) в
+  /// op-пространстве текущего скролла, но по исходному clip'у, не по drawClip (решение M2 финальной волны плана 12):
+  /// drawClip раздут на 3σ для размытого поддерева Metal-содержимого, а остров в размытую текстуру вообще не попадает —
+  /// раздутый clip пропустил бы его там, где реальный (неразмытый) clip уже отрезал.
+  /// ponytail: UIView острова не трансформируется. На уровне своего трансформа (тот же скролл) он встаёт в
+  /// ограничивающий прямоугольник образа: поворот делает его выше, масштаб перекладывает содержимое вместо
+  /// масштабирования; через границу скролла (трансформ снаружи) — в нетрансформированную рамку. Апгрейд-путь:
+  /// передавать аффинное преобразование на main и ставить UIView.transform.
+  /// Пустой остров (лист без размера в стеке: высота 0 по main-оси без границы) — в кадре, когда его угол в clip'е
+  /// (решение 3 плана 16): иначе main не создал бы его view и не измерил бы sizeThatFits никогда. В accessibility пустой
+  /// не идёт — элемент без площади. Отдельно и не inline: visit — горячая рекурсия по всем нодам, а острова редки.
+  @inline(never)
+  private static func visitIsland(_ tree: RenderTree, _ i: Int32, box: Rect, clip: Rect, scroll: Int32, opacity: Float,
+                                  access: Int32, interactive: Bool, into out: inout FrameSnapshot) {
+    let payload = tree.nodes[Int(i)].payload
+    guard payload != RenderTree.none, box.intersects(clip) || box.isEmpty && clip.contains(box.origin) else { return }
+    let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
+    out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: payload), container: scroll, origin: origin,
+                                                size: box.size, opacity: opacity, order: Int32(out.ops.count),
+                                                interactive: interactive))
+    if access == -1, !box.isEmpty {
+      out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .island, node: i, owner: -1, container: scroll,
+                                                                origin: origin, size: box.size, index: payload,
+                                                                props: AccessibilityProps()))
+    }
   }
 
   /// Левый верхний угол frame в координатах контейнера на main (решение 3 плана 7): сцены (скролла нет) или контента
