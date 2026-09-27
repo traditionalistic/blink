@@ -348,7 +348,7 @@ struct ChatScreen: View {
     .onAppear {
       feed.deliver = { receive() }
       feed.typing = { typing = $0 }
-      feed.stopOpened = { openedTask?.cancel(); opened = nil }
+      feed.stopOpened = { openedTask?.cancel(); opened = nil; if recording { stopRecording() } }   // и запись: onDisappear при смене сцены не приходит
     }
     .onDisappear { stopRecording() }   // Task таймера записи сам с экраном не уходит (минор ревью задачи 5)
   }
