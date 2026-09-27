@@ -52,6 +52,37 @@ extension _GroupModifier {
   }
 }
 
+/// Вью, чья тень ложится по её собственной форме (решение F3 финального ревью): фигура-лист (`ShapeView.shadow` — в её
+/// paint) и обёртка заливки (`_GroupModifier.shadow` — сливается в неё). `.frame`/`.padding` сами ничего не рисуют и
+/// передают тень внутрь такому содержимому: `Circle().fill(c).frame(width: 40, height: 40).shadow(…)` ≡
+/// `Circle().fill(c).shadow(…).frame(…)` — круглая тень, как у SwiftUI, а не квадрат обёртки рамки. Прочее содержимое
+/// (текст, материал, стек) — обобщённая `View.shadow`: своя прямоугольная обёртка. Публичный только потому, что
+/// ограничивает публичные перегрузки.
+public protocol _ShapedShadow: View {
+  associatedtype _Shadowed: View
+  func shadow(color: RGBA, radius: Float, x: Float, y: Float) -> _Shadowed
+}
+
+extension _GroupModifier: _ShapedShadow {
+  public typealias _Shadowed = _GroupModifier<Self>
+}
+
+extension _FrameModifier: _ShapedShadow where Content: _ShapedShadow {
+  public typealias _Shadowed = _FrameModifier<Content._Shadowed>
+  public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0)
+    -> _FrameModifier<Content._Shadowed> {
+    .init(layout: layout, content: content.shadow(color: color, radius: radius, x: x, y: y))
+  }
+}
+
+extension _PaddingModifier: _ShapedShadow where Content: _ShapedShadow {
+  public typealias _Shadowed = _PaddingModifier<Content._Shadowed>
+  public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0)
+    -> _PaddingModifier<Content._Shadowed> {
+    .init(insets: insets, content: content.shadow(color: color, radius: radius, x: x, y: y))
+  }
+}
+
 /// `.background(_: Material, cornerRadius:)` (решение I1 финальной волны плана 12): читает
 /// `accessibilityReduceTransparency` окружения в момент reconcile — обычный `_GroupModifier` носил бы готовый paint,
 /// собранный до того, как окружение известно. Корень меняет это значение через `envChanged` (полная пересборка
@@ -233,13 +264,16 @@ extension View {
   /// Это ОБЩИЙ случай (Text, `_MaterialModifier`, любая другая `View`): для `_GroupModifier`-приёмника
   /// (`.background`/`.border`/`.clipShape`/…) более специфичный `_GroupModifier.shadow` выше побеждает — тень
   /// сливается в ту же обёртку и подхватывает её `radii` (round 1 ревью плана 17); у фигур-листьев
-  /// (Circle/Capsule/RoundedRectangle) — `ShapeView.shadow` (Shapes.swift): тень в paint самого листа, по его форме.
+  /// (Circle/Capsule/RoundedRectangle) — `ShapeView.shadow` (Shapes.swift): тень в paint самого листа, по его форме;
+  /// через `.frame`/`.padding` над ними — туда же (`_ShapedShadow`).
   public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0) -> _GroupModifier<Self> {
     .init(paint: PaintProps(shadowColor: color, shadowBlur: radius, shadowOffset: SIMD2(x, y)), content: self)
   }
 
   /// Рамка (как `.border(_:width:)` у SwiftUI, решение 1 плана 17): своя обёртка `_GroupModifier` с
-  /// borderColor/Width и заданным радиусом — рамка обёртки, не содержимого (как `.background`/`.shadow`).
+  /// borderColor/Width и заданным радиусом — рамка обёртки, внутрь от её края. Рисуется ПОВЕРХ содержимого, как overlay
+  /// у SwiftUI (решение F1 финального ревью): snapshot выносит рамку контейнера в op после детей, заливка и тень
+  /// обёртки — до них. Радиусы остаются на обёртке — `.shadow` после `.border` сливается в неё и скругляется.
   public func border(_ color: RGBA, width: Float = 1, cornerRadius: Float = 0) -> _GroupModifier<Self> {
     .init(paint: PaintProps(radii: SIMD4(repeating: cornerRadius), borderColor: color, borderWidth: width), content: self)
   }

@@ -1,26 +1,35 @@
 /// Фигуры-листья (решение 1 плана 17): `Circle`/`Capsule`/`RoundedRectangle` — те же `.rect`-листья, что
 /// `Rectangle`, но заливка/обводка приходят модификаторами (`.fill`/`.stroke`), а не конструктором. Общий протокол
 /// делит эти два модификатора на три типа без дублирования — сам он не публичный API, три конкретных типа ниже — да.
-public protocol ShapeView: PrimitiveView {
+public protocol ShapeView: PrimitiveView, _ShapedShadow where _Shadowed == Self {
   var paint: PaintProps { get set }
 }
 
 extension ShapeView {
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) { r.leaf(Self.self, kind: .rect, paint: view.paint) }
 
-  /// Сплошная заливка; радиусы/форму (заданные `init`) не трогает.
+  /// Сплошная заливка; радиусы/форму (заданные `init`) не трогает. После обводки (`.stroke(b).fill(a)`) заменяет
+  /// краску целиком: обводка снимается (рамка и `centeredStroke` сбрасываются), остаётся заливка. Обратный порядок
+  /// (`.fill(a).stroke(b)`) — заливка и обводка вместе, см. `stroke` (решение F6 финального ревью).
   public func fill(_ color: RGBA) -> Self {
-    var s = self; s.paint.fill = color; s.paint.fill2 = .clear; s.paint.gradientAxis = 0; return s
+    var s = self.unstroked; s.paint.fill = color; s.paint.fill2 = .clear; s.paint.gradientAxis = 0; return s
   }
   /// Линейный градиент как заливка — те же `fill`/`fill2` + `gradientAxis`, что у `.background(_: LinearGradient)`.
+  /// Порядок с обводкой — как у `fill(_: RGBA)`.
   public func fill(_ gradient: LinearGradient) -> Self {
-    var s = self
+    var s = self.unstroked
     s.paint.fill = gradient.colors[0]; s.paint.fill2 = gradient.colors[1]; s.paint.gradientAxis = gradient.axis.rawValue + 1
     return s
   }
+  private var unstroked: Self {
+    var s = self; s.paint.borderColor = .clear; s.paint.borderWidth = 0; s.paint.centeredStroke = false; return s
+  }
   /// Обводка по центру контура, как у SwiftUI (решение M6 ревью Task 2 плана 17): половина линии — снаружи рамки
-  /// ноды. Прозрачная заливка + `borderColor`/`borderWidth` + `centeredStroke`: snapshot раздувает paint-frame и
-  /// радиусы на `lineWidth/2`, рамка рисуется внутрь от раздутого края (SDF, план 11). Hit-test — по рамке ноды.
+  /// ноды. `borderColor`/`borderWidth` + `centeredStroke`: snapshot раздувает paint-frame и радиусы на `lineWidth/2`,
+  /// рамка рисуется внутрь от раздутого края (SDF, план 11). Hit-test — по рамке ноды.
+  /// После заливки (`.fill(a).stroke(b)`, как у SwiftUI iOS 17) заливка остаётся под обводкой — один инстанс рисует
+  /// обе. Без заливки фигура прозрачна внутри. Угловой градиент обводки и линейный заливки делят `fill2`/`gradientAxis`:
+  /// побеждает градиент обводки, заливка — первым цветом своего градиента (решение F6 финального ревью).
   public func stroke(_ color: RGBA, lineWidth: Float = 1) -> Self { stroked(color, .clear, axis: 0, lineWidth, centered: true) }
   /// Обводка внутрь от контура, как `strokeBorder` у SwiftUI: линия целиком в рамке ноды.
   public func strokeBorder(_ color: RGBA, lineWidth: Float = 1) -> Self {
@@ -40,13 +49,18 @@ extension ShapeView {
   }
   private func stroked(_ color: RGBA, _ end: RGBA, axis: UInt8, _ lineWidth: Float, centered: Bool) -> Self {
     var s = self
-    s.paint.fill = .clear; s.paint.fill2 = end; s.paint.gradientAxis = axis
+    if axis == 3 {                                  // угловая обводка: её конец — в fill2
+      s.paint.fill2 = end; s.paint.gradientAxis = 3
+    } else if s.paint.gradientAxis == 3 {           // сплошная обводка поверх угловой — угловой больше нет
+      s.paint.fill2 = .clear; s.paint.gradientAxis = 0
+    }
     s.paint.borderColor = color; s.paint.borderWidth = lineWidth; s.paint.centeredStroke = centered
     return s
   }
   /// Тень по форме самой фигуры (Task 2 плана 17): поля тени — в paint листа, и DisplayListBuilder рисует её тем же
   /// op'ом, что заливку: с её радиусами и рамкой (у `Circle` — квадрат по центру). Обобщённая `View.shadow` дала бы
-  /// прямоугольную обёртку вокруг ноды.
+  /// прямоугольную обёртку вокруг ноды. `.frame`/`.padding` между фигурой и `.shadow` передают тень сюда же
+  /// (`_ShapedShadow`, решение F3 финального ревью): `Circle().fill(c).frame(width: 40, height: 40).shadow(…)` — круглая.
   public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0) -> Self {
     var s = self
     s.paint.shadowColor = color; s.paint.shadowBlur = radius; s.paint.shadowOffset = SIMD2(x, y)

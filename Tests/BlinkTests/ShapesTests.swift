@@ -35,10 +35,35 @@ private struct BorderCard: View {
   }
 }
 
-@Test @UIActor func borderModifierSetsBorderFieldsAndRadiusOnItsOwnWrapper() {
-  let p = firstPaint(snapshot(BorderCard()))
+/// Рамка обёртки — поверх содержимого, как overlay у SwiftUI (решение F1 финального ревью): до детей обёртке рисовать
+/// нечего (ни заливки, ни тени), рамка — своим op'ом после них.
+@Test @UIActor func borderModifierDrawsItsBandAfterTheContent() throws {
+  let snap = snapshot(BorderCard())
+  let rects = snap.ops.filter { $0.kind == .rect }
+  try #require(rects.count == 2)
+  let content = snap.paint[Int(rects[0].paint)], p = snap.paint[Int(rects[1].paint)]
+  #expect(content.fill == RGBA(r: 1, g: 1, b: 1) && content.borderWidth == 0)
   #expect(p.borderWidth == 3 && p.borderColor == RGBA(r: 1, g: 0, b: 0) && p.radii == SIMD4(repeating: 6))
-  #expect(p.hasFill)   // прозрачная заливка + непрозрачная рамка — всё равно видима (isVisible)
+  #expect(p.hasFill && p.fill.a == 0 && !p.hasShadow)   // прозрачная заливка + непрозрачная рамка — видима
+}
+
+/// `.shadow` после `.border` сливается в обёртку рамки (её радиусы): тень — до содержимого, рамка — после.
+@Test @UIActor func shadowAfterBorderStaysUnderTheContentAndRounded() throws {
+  let snap = snapshot(Rectangle(fill: .white).frame(width: 40, height: 40)
+    .border(RGBA(r: 1, g: 0, b: 0), width: 3, cornerRadius: 6).shadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.5), radius: 4))
+  let rects = snap.ops.filter { $0.kind == .rect }.map { snap.paint[Int($0.paint)] }
+  try #require(rects.count == 3)
+  #expect(rects[0].hasShadow && rects[0].radii == SIMD4(repeating: 6) && rects[0].borderWidth == 0)
+  #expect(rects[1].fill == .white)
+  #expect(rects[2].borderWidth == 3 && !rects[2].hasShadow)
+}
+
+/// Пиксели (F1): рамка видна поверх непрозрачного содержимого, которое закрывало бы её при рисовании до детей.
+@Test @UIActor func borderIsVisibleOverOpaqueContent() throws {
+  let snap = snapshot(BorderCard())   // белый 40×40 у корня, красная рамка 3 с радиусом 6
+  let p = try PixelHarness.render(size: (40, 40)) { DisplayListBuilder.build(snap, into: &$0) }
+  #expect(near(p[1, 20], 255, 0, 0) && near(p[20, 1], 255, 0, 0))   // полоса рамки у края — красная, не белая
+  #expect(near(p[20, 20], 255, 255, 255))                             // середина — содержимое
 }
 
 // MARK: - LinearGradient — fill2 + gradientAxis (решение 1 плана 17).
@@ -188,4 +213,74 @@ private struct RoundedShadowCard: View {
   // (33, 28): p = (13.5, 8.5), ρ ≈ 15.95 — внутренняя кромка, доля рамки 1 − 0.547. Красный поверх белого:
   // (255, 139, 139). В straight alpha rgb тянулся к чёрному прозрачной заливки и затем ещё раз умножался — было 192.
   #expect(near(p[33, 28], 255, 139, 139, tol: 3))
+}
+
+// MARK: - .shadow через .frame/.padding — на форму под ними (решение F3 финального ревью).
+
+@Test @UIActor func shadowAfterFrameLandsOnTheShapeBeneath() throws {
+  let circle = snapshot(Circle().fill(RGBA(r: 0, g: 0, b: 1)).frame(width: 40, height: 60)
+    .shadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.9), radius: 3))
+  let ops = circle.ops.filter { $0.kind == .rect }
+  try #require(ops.count == 1)                 // без прямоугольной обёртки тени
+  #expect(circle.paint[Int(ops[0].paint)].isCircle && circle.paint[Int(ops[0].paint)].hasShadow)
+  let card = snapshot(RoundedRectangle(cornerRadius: 12).fill(.white).frame(height: 80).padding(8).shadow(radius: 4))
+  let c = card.ops.filter { $0.kind == .rect }
+  try #require(c.count == 1)
+  #expect(card.paint[Int(c[0].paint)].radii == SIMD4(repeating: 12) && card.paint[Int(c[0].paint)].hasShadow)
+  let bg = snapshot(Rectangle(fill: .clear).frame(width: 40, height: 40).background(RGBA(r: 0, g: 0, b: 1), cornerRadius: 15)
+    .frame(width: 60, height: 60).shadow(radius: 3))
+  let b = bg.ops.filter { $0.kind == .rect }
+  try #require(b.count == 1)
+  #expect(bg.paint[Int(b[0].paint)].radii == SIMD4(repeating: 15) && bg.paint[Int(b[0].paint)].hasShadow)
+}
+
+// MARK: - Заливка и обводка в обоих порядках (решение F6 финального ревью).
+
+private let red = RGBA(r: 1, g: 0, b: 0), blue = RGBA(r: 0, g: 0, b: 1)
+private let angular = AngularGradient(colors: [RGBA(r: 0, g: 1, b: 0), RGBA(r: 1, g: 1, b: 0)])
+
+@Test @UIActor func fillThenStrokeKeepsTheFillUnderTheStroke() throws {
+  let snap = snapshot(Circle().fill(red).stroke(blue, lineWidth: 4).frame(width: 40, height: 40))
+  let p = firstPaint(snap)
+  #expect(p.fill == red && p.borderColor == blue && p.borderWidth == 4 && p.centeredStroke)
+  let px = try PixelHarness.render(size: (44, 44)) { DisplayListBuilder.build(snap, into: &$0) }
+  #expect(near(px[20, 20], 255, 0, 0))         // середина — заливка
+  #expect(near(px[20, 1], 0, 0, 255))           // у контура (ρ ≈ 19.5, линия 18…22) — обводка
+  // Линейная заливка + сплошная обводка: градиент заливки остаётся.
+  let lin = firstPaint(snapshot(Circle().fill(LinearGradient(colors: gradientColors, axis: .horizontal))
+    .stroke(blue, lineWidth: 2).frame(width: 40, height: 40)))
+  #expect(lin.gradientAxis == 1 && lin.fill2 == gradientColors[1] && lin.borderColor == blue)
+  // Линейная заливка + угловая обводка делят fill2/gradientAxis: побеждает обводка, заливка — первым цветом.
+  let ang = firstPaint(snapshot(Circle().fill(LinearGradient(colors: gradientColors, axis: .horizontal))
+    .stroke(angular, lineWidth: 2).frame(width: 40, height: 40)))
+  #expect(ang.fill == gradientColors[0] && ang.gradientAxis == 3 && ang.fill2 == angular.colors[1])
+  #expect(ang.borderColor == angular.colors[0])
+}
+
+@Test @UIActor func strokeThenFillReplacesThePaint() {
+  let p = firstPaint(snapshot(Circle().stroke(blue, lineWidth: 4).fill(red).frame(width: 40, height: 40)))
+  #expect(p.fill == red && p.borderWidth == 0 && p.borderColor.a == 0 && !p.centeredStroke)
+  let op = snapshot(Circle().stroke(blue, lineWidth: 4).fill(red).frame(width: 40, height: 40)).ops.first { $0.kind == .rect }
+  #expect(op?.frame == Rect(x: 0, y: 0, width: 40, height: 40))   // не раздута на полосу обводки
+  let a = firstPaint(snapshot(Circle().stroke(angular, lineWidth: 4).fill(red).frame(width: 40, height: 40)))
+  #expect(a.gradientAxis == 0 && a.fill2.a == 0 && a.borderWidth == 0)
+  // Сплошная обводка после угловой — угловой больше нет.
+  let s = firstPaint(snapshot(Circle().stroke(angular, lineWidth: 4).stroke(blue, lineWidth: 2).frame(width: 40, height: 40)))
+  #expect(s.gradientAxis == 0 && s.borderColor == blue && s.borderWidth == 2)
+}
+
+// MARK: - Непрозрачный проход и дуга (M3 ревью Task 2).
+
+/// Rect с дугой без радиусов (`PaintProps(fill:, trimTo: 0.5)`) — в прозрачный проход: непрозрачный шейдер выходит до
+/// маски дуги и залил бы весь rect.
+@Test @UIActor func rectWithTrimIsNotOpaque() throws {
+  var arc = Rectangle(fill: red)
+  arc.paint.trimTo = 0.5
+  var list = DisplayList()
+  DisplayListBuilder.build(snapshot(arc.frame(width: 40, height: 40)), into: &list)
+  try #require(list.rects.count == 1)
+  #expect(!BatchBuilder.isOpaque(list.rects[0], list.transforms))
+  DisplayListBuilder.build(snapshot(Rectangle(fill: red).frame(width: 40, height: 40)), into: &list)
+  try #require(list.rects.count == 1)
+  #expect(BatchBuilder.isOpaque(list.rects[0], list.transforms))
 }

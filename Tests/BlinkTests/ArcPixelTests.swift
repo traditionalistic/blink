@@ -152,3 +152,36 @@ private struct Progress: View {
   #expect(snapshot(Circle().strokeBorder(white, lineWidth: 10).frame(width: 40, height: 40).offset(x: -42))
     .ops.allSatisfy { $0.kind != .rect })
 }
+
+/// Почти полное кольцо (M2 ревью Task 2): зазор на внешнем радиусе уже полупикселя — кольцо целиком, без выемки на
+/// луче шва. Кольцо 41×41: центр (20.5, 20.5), пиксель (38, 20) — центр ровно на луче 3 часов, ρ = 17.5.
+@Test @UIActor func nearlyFullRingHasNoNotchOnTheSeam() throws {
+  let p = try ring(Circle().trim(from: 0, to: 0.9999).strokeBorder(white, lineWidth: 4), side: 41)
+  #expect(near(p[38, 20], 255, 255, 255))                       // было 127
+  let gap = try ring(Circle().trim(from: 0, to: 0.99).strokeBorder(white, lineWidth: 4), side: 41)
+  #expect(gap[38, 20].r < 200)                                  // зазор ≈ 1.3 pt — дуга, шов виден
+}
+
+/// `setPaint` под анимацией (M4 ревью Task 2): `trimFrom` и `isCircle` неанимируемы — встают сразу, `trimTo` едет.
+private struct Arc: View {
+  var from: Float, to: Float, circle: Bool
+  var body: some View {
+    var r = Rectangle(fill: white)
+    r.paint.trimFrom = from; r.paint.trimTo = to; r.paint.isCircle = circle
+    return r.frame(width: 40, height: 40)
+  }
+}
+
+@Test @UIActor func trimFromAndIsCircleJumpWhileTrimToAnimates() {
+  let clock = Clock()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.clock = { clock.now }
+  s.setContent(Arc(from: 0, to: 0.1, circle: false))
+  s.commit()
+  withAnimation(.linear(duration: 1)) { s.setContent(Arc(from: 0.1, to: 0.9, circle: true)) }
+  s.commit()
+  clock.now = 0.5
+  s.commit()
+  let p = s.source.snapshot.paint[Int(s.source.snapshot.ops.first { $0.kind == .rect }!.paint)]
+  #expect(p.trimFrom == 0.1 && p.isCircle && abs(p.trimTo - 0.5) < 1e-4)
+}

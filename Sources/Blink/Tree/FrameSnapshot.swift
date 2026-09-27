@@ -451,6 +451,12 @@ public enum SnapshotBuilder {
       return
     default: break
     }
+    // Рамка контейнера — поверх детей, как `.border` у SwiftUI (overlay, решение F1 финального ревью): до детей — тень
+    // и заливка, рамка — своим op'ом после них, иначе непрозрачное содержимое (картинка, `.background`) её закроет.
+    // У листа детей нет — один op, как раньше. Скролл рисует детей в visitScroll — там рамка по-прежнему под ними.
+    let overlay = p.borderWidth > 0 && p.borderColor.a > 0 && tree.nodes[n].firstChild != RenderTree.none
+      && tree.nodes[n].kind != .scroll
+    var drawn = false
     if p.isVisible {
       // Тень выходит за frame: blur размывает во все стороны, offset сдвигает. Культим по раздутому
       // прямоугольнику, иначе нода чуть за clip теряет тень, которая ещё видна. Обводка по центру выходит за frame
@@ -460,11 +466,18 @@ public enum SnapshotBuilder {
         let bleed = SIMD2(p.shadowBlur + abs(p.shadowOffset.x), p.shadowBlur + abs(p.shadowOffset.y))
         bound = Rect(origin: bound.origin - bleed, size: bound.size + bleed * 2)
       }
-      if transformedHere { bound = p.hasShadow || outset > 0 ? entry.cull.bounds(bound) : box }
-      if bound.intersects(drawClip) {
+      // Под трансформом — образ того, что рисуется (тень, раздутая обводка, квадрат круга — аудит PA5), а не всей рамки.
+      if transformedHere { bound = bound == frame ? box : entry.cull.bounds(bound) }
+      drawn = bound.intersects(drawClip)
+      // У overlay до детей — только тень и заливка (угловой градиент — рамки, он уходит с ней); нечего — op'а нет.
+      if drawn, !overlay || p.hasShadow || p.fill.a > 0 || (p.gradientAxis == 1 || p.gradientAxis == 2) && p.fill2.a > 0 {
         out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
                           transform: xform))
         out.paint.append(p)
+        if overlay {                                 // рамка — после детей (правка на месте: без копии paint)
+          out.paint[out.paint.count - 1].borderWidth = 0
+          if p.gradientAxis == 3 { out.paint[out.paint.count - 1].gradientAxis = 0 }
+        }
         // Радиусы раздутой обводки: ненулевые — на половину линии (скругление смещённого контура), нулевые остаются
         // острыми (miter у SwiftUI). Рамка — внутрь от раздутого края на полную ширину: внутренний край — на месте
         // прежнего контура минус половина линии.
@@ -508,6 +521,15 @@ public enum SnapshotBuilder {
     }
     if clipped {
       out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: inner, frame: childClip, transform: clipXform))
+    }
+    if overlay, drawn {
+      var b = p                                      // только рамка: заливка и тень уже нарисованы под детьми
+      b.fill = .clear; b.shadowColor = .clear; b.shadowBlur = 0
+      if b.gradientAxis != 3 { b.gradientAxis = 0; b.fill2 = .clear }
+      if outset > 0 { b.radii += SIMD4<Float>(repeating: 0).replacing(with: outset, where: p.radii .> 0) }
+      out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
+                        transform: xform))
+      out.paint.append(b)
     }
   }
 

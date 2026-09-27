@@ -199,3 +199,22 @@ private func clippedRowUnderAnOuterScale() -> (tree: RenderTree, root: Int32, ro
   #expect(list.clips == [.infinite, Rect(x: 0, y: 0, width: 100, height: 100), Rect(x: 0, y: 30, width: 100, height: 70)])
   #expect(list.rects.count == 1 && list.items[0].clip == 2 && list.rects[0].transform == 1)
 }
+
+/// Аудит PA5: круг под трансформом культится по образу своего квадрата, а не всей рамки. Рамка 20×90 по центру
+/// (центр (50, 50)), поворот 90° и сдвиг −70 по x: образ рамки задевает экран, квадрат круга (20×20 по центру) — нет.
+@Test func transformedCircleIsCulledByItsSquareNotItsFrame() throws {
+  var t = RenderTree()
+  let root = t.makeNode(.zstack, layout: LayoutProps(alignment: SIMD2(0.5, 0.5)))
+  let leaf = t.makeNode(.frame, layout: LayoutProps(minSize: SIMD2(20, 90), maxSize: SIMD2(20, 90)),
+                        paint: PaintProps(fill: .white, radii: ClipShape.capsule.radii, isCircle: true))
+  t.appendChild(leaf, to: root)
+  t.setTransform(leaf, Transform2D(rotation: .pi / 2, translation: SIMD2(-3.5, 0)))   // доли рамки: −70 pt
+  t.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  let s = snap(t, root)
+  let f = t.frames[Int(leaf)]
+  let square = Rect(origin: f.origin + (f.size - SIMD2(20, 20)) * 0.5, size: SIMD2(20, 20))
+  let screen = Rect(x: 0, y: 0, width: 100, height: 100)
+  #expect(s.transforms.count == 2 && s.transforms[1].cull.bounds(f).intersects(screen))    // рамка — в кадре
+  #expect(!s.transforms[1].cull.bounds(square).intersects(screen))                         // квадрат — нет
+  #expect(!s.ops.contains { $0.kind == .rect })
+}
