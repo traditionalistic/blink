@@ -159,6 +159,9 @@ extension Text {
   }
   /// Фон-подсветка всего текста (решение 6 плана 15), например под совпадение поиска.
   public nonisolated func highlight(_ color: RGBA) -> Text { applyingWholeText(TextAttributes(background: color)) }
+  /// Ссылка на весь текст (решение 5 плана 15): тап по ней зовёт `openURL` окружения (`.onOpenURL`) с `target`;
+  /// долгое нажатие и тап мимо ссылок уходят предку. ponytail: VoiceOver ссылок не видит — подпись текста — строка
+  /// целиком; ссылки (rotor, custom actions) — в проходе VoiceOver в конце.
   public nonisolated func link(_ target: String) -> Text { applyingWholeText(TextAttributes(link: target)) }
   public nonisolated func trailingReserve(width: Float, height: Float) -> Text {
     var t = self; t.reserve = SIMD2(width, height); return t
@@ -201,6 +204,7 @@ extension Text {
       if let link = run.link { attrs.link = link.absoluteString }
       if let fg = run[BlinkAttributes.ForegroundColor.self] { attrs.color = fg }
       if let bg = run[BlinkAttributes.BackgroundColor.self] { attrs.background = bg }
+      if attrs == TextAttributes() { continue }          // обычный текст между разметкой — без спана
       built.append(TextSpan(range: r.location..<(r.location + r.length), attributes: attrs))
     }
     spans = built

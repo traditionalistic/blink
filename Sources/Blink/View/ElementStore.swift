@@ -25,7 +25,7 @@
 }
 
 /// Класс на элемент есть только там, где нужно хранить значение view (composite: body и @State) или ids (ForEach).
-/// Структурные view и примитивы боксов не имеют.
+/// Структурные view и примитивы боксов не имеют (кроме `Text` со ссылками — `TextLinksBox`).
 @UIActor open class ElementBox {
   public nonisolated init() {}
   /// Пересобрать элемент по его сохранённому значению (после мутации @State). Реализует ViewBox (Reconciler.swift).
@@ -129,6 +129,7 @@ struct PropertyLayout { var offsets: [Int] }
       switch b {
       case let env as EnvironmentBox: freeEnvironments.append(env.slot)
       case let g as GestureBox: gestures[g.id] = nil
+      case let t as TextLinksBox: for g in t.links { gestures[g.id] = nil }
       default: break
       }
     }
@@ -152,10 +153,15 @@ struct PropertyLayout { var offsets: [Int] }
 
   /// Выдать боксу id цели и записать его в реестр (при создании элемента-модификатора жеста).
   mutating func register(_ g: GestureBox) {
+    g.id = issueID()
+    gestures[g.id] = g
+  }
+
+  /// Следующий id счётчика целей (0 пропускается): цели жестов и боксы `.onOpenURL`.
+  mutating func issueID() -> UInt32 {
     nextGestureID &+= 1
     if nextGestureID == 0 { nextGestureID = 1 }
-    g.id = nextGestureID
-    gestures[g.id] = g
+    return nextGestureID
   }
 
   public mutating func pushEnvironment(_ v: EnvironmentValues) -> Int32 {

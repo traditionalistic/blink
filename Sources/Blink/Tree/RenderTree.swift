@@ -106,6 +106,8 @@ public struct RenderTree: Sendable {
   public struct TextPayload: Sendable {
     public var props: TextProps
     public internal(set) var shaped: ShapedText?
+    /// id целей ссылок (решение 5 плана 15): `linkIDs[k]` — цель `shaped.linkTargets[k]`; пусто — ссылок нет.
+    public internal(set) var linkIDs: ContiguousArray<UInt32> = []
   }
   public internal(set) var texts: ContiguousArray<TextPayload> = []
   var freeTexts: ContiguousArray<Int32> = []
@@ -166,8 +168,19 @@ public struct RenderTree: Sendable {
     } else if sameProps(Int(t), p) {
       return
     }
-    texts[Int(t)] = TextPayload(props: p, shaped: nil)
+    texts[Int(t)].props = p          // по полям: linkIDs переживают смену props
+    texts[Int(t)].shaped = nil
     markNeedsLayout(i)
+  }
+
+  /// id целей ссылок текста (решение 5 плана 15), после setText. Пишет только если изменилось; меняет snapshot
+  /// (hit-op'ы ссылок, paintGeneration), не layout.
+  public mutating func setTextLinks(_ i: Int32, _ ids: ContiguousArray<UInt32>) {
+    precondition(nodes[Int(i)].kind == .text && nodes[Int(i)].payload != RenderTree.none, "setTextLinks до setText")
+    let t = Int(nodes[Int(i)].payload)
+    guard texts[t].linkIDs != ids else { return }
+    texts[t].linkIDs = ids
+    paintGeneration &+= 1
   }
 
   /// `texts[t].props == p` по полям, на месте. Целиком `==` копирует props из элемента (retain/release хранилища
@@ -395,7 +408,7 @@ public struct RenderTree: Sendable {
     if payload != RenderTree.none {
       switch nodes[n].kind {
       case .text:
-        texts[Int(payload)] = TextPayload(props: TextProps(""), shaped: nil)   // слот во free list не держит строку
+        texts[Int(payload)] = TextPayload(props: TextProps(""), shaped: nil)   // слот во free list не держит строку и ссылки
         freeTexts.append(payload)
       case .scroll:
         freedScrollIDs.append(scrolls[Int(payload)].id)

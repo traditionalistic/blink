@@ -402,6 +402,13 @@ public enum SnapshotBuilder {
           frame.origin.x += (frame.size.x - s.size.x) * k
         }
         out.ops.append(Op(kind: .text, node: i, paint: Int32(out.texts.count), opacity: inner, frame: frame, transform: xform))
+        // Ссылки (решение 5 плана 15): hit-op'ы поверх текста, по рамке глифов после сдвига; общего hit-op'а у текста
+        // нет. Не нарисованный текст (прозрачный, вне clip'а) ссылок не даёт. До TextRun: он — последний пользователь s
+        // и забирает его без лишнего retain/release на каждый текст (+4 µs на snapshot `text 2k` иначе).
+        if !s.links.isEmpty, live, interactive {
+          linkHits(s, tree.texts[Int(tree.nodes[n].payload)].linkIDs, node: i, origin: frame.origin, opacity: a,
+                   xform: xform, into: &out)
+        }
         out.texts.append(FrameSnapshot.TextRun(shaped: s, color: p.fill))
       }
       return
@@ -476,6 +483,25 @@ public enum SnapshotBuilder {
     }
     if p.clipsChildren {
       out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: inner, frame: childClip, transform: clipXform))
+    }
+  }
+
+  /// Hit-op на каждый кусок ссылки текста (`ShapedText.links` — в координатах блока глифов, его верх-лево — origin) с id её
+  /// цели (`linkIDs[link]`), маска .tap. `end` — сразу за своим op'ом: поддерева у ссылки нет. Индекс вне linkIDs
+  /// (reconcile и шейпер считают цели одинаково — страховка) — без цели. Отдельная функция: visit не раздувается редким
+  /// циклом.
+  @inline(never)
+  private static func linkHits(_ s: ShapedText, _ ids: ContiguousArray<UInt32>, node i: Int32, origin: SIMD2<Float>,
+                               opacity: Float, xform: Int32, into out: inout FrameSnapshot) {
+    var j = 0
+    while j < s.links.count {
+      let l = s.links[j]
+      if Int(l.link) < ids.count {
+        out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: opacity,
+                          frame: Rect(origin: origin + l.rect.origin, size: l.rect.size), transform: xform))
+        out.hits.append(FrameSnapshot.HitTarget(id: ids[Int(l.link)], mask: .tap, end: Int32(out.ops.count)))
+      }
+      j += 1
     }
   }
 

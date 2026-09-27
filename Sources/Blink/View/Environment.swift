@@ -31,12 +31,25 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var textAlignment = TextAlignment.leading
   /// Межстрочный интервал (решение 6 плана 15): `Text._reconcile` кладёт в `TextProps.lineSpacing`.
   public var lineSpacing: Float = 0
+  /// Открытие ссылки (решение 5 плана 15): ближайший `.onOpenURL` над текстом — тап по ссылке зовёт его обработчик с
+  /// целью ссылки; по умолчанию — ничего.
+  public var openURL = OpenURLAction()
   public nonisolated init() {}
+}
+
+/// Действие открытия ссылки (решение 5 плана 15) — ссылка на ближайший `.onOpenURL`: его элемент и id бокса (слот
+/// элемента переиспользуется — id сверяется). Обработчик — в боксе (`OpenURLBox`), не здесь: замыкание сделало бы
+/// `EnvironmentValues` нетривиально копируемым — каждая его копия (`match`, `Text._reconcile`) стала бы retain/release,
+/// +12% к `text 2k` build. Равенство — по полям: id постоянен на весь век элемента, так что пересборка родителя с новым
+/// замыканием окружение не меняет и поддерево целиком не пересобирает. id 0 — по умолчанию, ничего.
+public struct OpenURLAction: Equatable, Sendable {
+  var element: Int32 = ElementStore.none
+  var id: UInt32 = 0
 }
 
 /// Слот окружения, который модификатор выдал своим детям. Живёт в боксе, а не в Element.env: match при
 /// переиспользовании элемента пишет туда окружение родителя, и читать «свой» слот из этого поля нельзя.
-final class EnvironmentBox: ElementBox {
+class EnvironmentBox: ElementBox {
   var slot: Int32 = ElementStore.none
 }
 
@@ -49,27 +62,61 @@ public struct _EnvironmentModifier<Content: View, T>: PrimitiveView {
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, created) = r.match(Self.self, node: nil) { EnvironmentBox() }
-    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: EnvironmentBox.self)
     var values = r.store.environments[Int(r.env)]
     values[keyPath: view.key] = view.value
+    r.environment(e, values, created: created, content: view.content)
+  }
+}
+
+extension Reconciler {
+  /// Поддерево content элемента e под окружением values: слот — в EnvironmentBox элемента, при rebuild перезаписывается
+  /// на месте.
+  mutating func environment<C: View>(_ e: Int32, _ values: EnvironmentValues, created: Bool, content: C) {
+    let box = unsafeDowncast(store.boxes[Int(e)]!, to: EnvironmentBox.self)
     // Значения изменились → поддерево обязано пересобраться целиком, даже если его Equatable-view равны:
     // иначе @Environment-ссылки не перепривязываются (см. Reconciler.envChanged).
-    let changed = !created && r.store.environments[Int(box.slot)] != values
-    if created { box.slot = r.store.pushEnvironment(values) }
-    else { r.store.environments[Int(box.slot)] = values }
-    let saved = r.env
-    r.env = box.slot
-    if changed { r.envChanged += 1 }
-    r.children(of: e) { $0.child(view.content) }
-    if changed { r.envChanged -= 1 }
-    r.env = saved
-    r.finish(e)
+    let changed = !created && store.environments[Int(box.slot)] != values
+    if created { box.slot = store.pushEnvironment(values) }
+    else { store.environments[Int(box.slot)] = values }
+    let saved = env
+    env = box.slot
+    if changed { envChanged += 1 }
+    children(of: e) { $0.child(content) }
+    if changed { envChanged -= 1 }
+    env = saved
+    finish(e)
+  }
+}
+
+/// Бокс `.onOpenURL` (решение 5 плана 15): слот окружения, id на весь век элемента и обработчик из последнего rebuild.
+final class OpenURLBox: EnvironmentBox {
+  var id: UInt32 = 0
+  var handler: @UIActor (String) -> Void = { _ in }
+}
+
+/// `.onOpenURL(perform:)`: `.environment(\.openURL, …)` с ссылкой на свой бокс — значение окружения постоянно между
+/// пересборками, новое замыкание пишется в бокс.
+public struct _OpenURLModifier<Content: View>: PrimitiveView {
+  let perform: @UIActor (String) -> Void
+  let content: Content
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, created) = r.match(Self.self, node: nil) { OpenURLBox() }
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: OpenURLBox.self)
+    if created { box.id = r.store.issueID() }
+    box.handler = view.perform
+    var values = r.store.environments[Int(r.env)]
+    values.openURL = OpenURLAction(element: e, id: box.id)
+    r.environment(e, values, created: created, content: view.content)
   }
 }
 
 extension View {
   public func environment<T>(_ key: WritableKeyPath<EnvironmentValues, T>, _ value: T) -> _EnvironmentModifier<Self, T> {
     .init(key: key, value: value, content: self)
+  }
+  /// Тап по ссылке `Text` в поддереве зовёт action с целью ссылки (решение 5 плана 15); ближайший к ссылке побеждает.
+  public func onOpenURL(perform action: @escaping @UIActor (String) -> Void) -> _OpenURLModifier<Self> {
+    .init(perform: action, content: self)
   }
 }
 

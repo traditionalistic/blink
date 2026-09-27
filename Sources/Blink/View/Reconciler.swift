@@ -247,11 +247,13 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     finish(e)
   }
 
-  /// Лист .text: props в side-массив (setText сравнивает и сбрасывает shaped), цвет — в paint.fill.
+  /// Лист .text: props в side-массив (setText сравнивает и сбрасывает shaped), цвет — в paint.fill, ссылки спанов —
+  /// цели жестов (textLinks, решение 5 плана 15; бокс только у текста со ссылками).
   mutating func text<V: View>(_: V.Type, _ props: TextProps, color: RGBA) {
     let (e, created) = match(V.self, node: .text) { nil }
     let n = store.elements[Int(e)].node
     tree.setText(n, props)
+    if !props.spans.isEmpty || store.boxes[Int(e)] != nil { textLinks(e, n, props) }   // простой текст — мимо
     setPaint(n, PaintProps(fill: color), created: created)
     place(n)
     finish(e)

@@ -1,0 +1,52 @@
+/// Бокс `Text` со ссылками (решение 5 плана 15): цель жеста (`GestureBox`, маска `.tap`) на каждую ссылку, в порядке
+/// `ShapedText.linkTargets`. Только у текста со ссылками: простой `Text` бокса не держит (элемент без аллокации, как
+/// до плана 15); ссылки пропали — бокс снимается.
+final class TextLinksBox: ElementBox {
+  var links: ContiguousArray<GestureBox> = []
+  /// Цель ссылки k; `links[k].tap` читает её и `opener` отсюда в момент тапа — замыкание заводится раз на GestureBox.
+  var targets: ContiguousArray<String> = []
+  /// Ближайший `.onOpenURL` (`EnvironmentValues.openURL`) с последнего reconcile; nil — тап ничего не делает.
+  var opener: OpenURLBox?
+}
+
+extension Reconciler {
+  /// Ссылки текста e с нодой n (решение 5 плана 15): уникальные цели спанов в порядке первого появления — тот же
+  /// порядок, что у шейпера (`ShapedText.linkTargets`, спаны обрезаются по строке так же), так что `linkIDs[k]` — цель
+  /// `linkTargets[k]`. Недостающие GestureBox заводятся и регистрируются, лишние снимаются с реестра; id — в payload
+  /// текста (`setTextLinks`), только когда набор целей изменился (id бокса постоянны). Тап зовёт обработчик `.onOpenURL`
+  /// из окружения текста на последнем reconcile.
+  mutating func textLinks(_ e: Int32, _ n: Int32, _ props: TextProps) {
+    var box = store.boxes[Int(e)].map { unsafeDowncast($0, to: TextLinksBox.self) }
+    var k = 0, length = -1, changed = false
+    var i = 0
+    while i < props.spans.count {
+      defer { i += 1 }
+      guard let target = props.spans[i].attributes.link else { continue }
+      if length < 0 { length = props.string.utf16.count }
+      let range = props.spans[i].range
+      guard max(0, range.lowerBound) < min(length, range.upperBound) else { continue }
+      if let b = box, b.targets[..<k].contains(target) { continue }
+      let b: TextLinksBox
+      if let box { b = box } else { b = TextLinksBox(); box = b; store.boxes[Int(e)] = b }
+      if k < b.links.count {
+        if b.targets[k] != target { b.targets[k] = target }
+      } else {
+        let g = GestureBox()
+        store.register(g)
+        let index = k
+        g.tap = { [weak b] in if let b { b.opener?.handler(b.targets[index]) } }
+        b.links.append(g); b.targets.append(target)
+        changed = true
+      }
+      k += 1
+    }
+    guard let b = box else { return }
+    let open = store.environments[Int(env)].openURL
+    let opener = open.id == 0 ? nil : store.boxes[Int(open.element)] as? OpenURLBox
+    b.opener = opener?.id == open.id ? opener : nil
+    while b.links.count > k { store.gestures[b.links.removeLast().id] = nil; b.targets.removeLast(); changed = true }
+    guard changed else { return }
+    tree.setTextLinks(n, ContiguousArray(b.links.lazy.map(\.id)))
+    if k == 0 { store.boxes[Int(e)] = nil }
+  }
+}
