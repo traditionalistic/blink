@@ -17,7 +17,7 @@ import Synchronization
 /// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
 /// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
 /// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
-/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets` и `hitDeltas` → `scrollOffsets`,
+/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets` и `hit` → `scrollOffsets`,
 /// обратного нет. `latest` и `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются сразу; сам хук
 /// зовётся вне всех замков.
 public final class SnapshotSource: FrameSource, Sendable {
@@ -40,9 +40,49 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// показа следующего кадра, и UIActor пересобирает snapshot под него. Флаг — Atomic: читается каждый vsync без замка.
   private let animating = Atomic<Bool>(false)
   private let frameHook = Mutex<(@Sendable (Double) -> Void)?>(nil)
-  /// Скретч смещений для hit-test'ов main'а (hitTest, isCovered; решение M5 финальной волны плана 14): ёмкость держится
-  /// между касаниями. Под ним — только `scrollOffsets` (как под `render`); `latest` к этому моменту уже отпущен.
-  private let hitDeltas = Mutex(ContiguousArray<SIMD2<Float>>())
+  /// Скретч и память hit-test'ов main'а (hitTest, isCovered; решение M5 финальной волны плана 14, решения 3 и 5
+  /// финальной волны плана 16): ёмкости держатся между касаниями. Под ним — только `scrollOffsets` (как под `render`);
+  /// `latest` к этому моменту уже отпущен.
+  private let hit = Mutex(HitMemo())
+
+  /// Одно касание UIKit спрашивает host 7–9 раз (hitTest, shouldReceive каждого распознавателя, зависимости, shouldBegin),
+  /// почти всегда в точке касания. Память — верхний hit-op и цели по маскам для последнего ключа (generation
+  /// snapshot'а, версия ScrollOffsets, точка): это весь вход чистого `HitTester.target`, так что ответ из памяти равен
+  /// пересчёту. generation уникален на каждый publish (его ставит только `Scene.commit`, растёт монотонно — на этом
+  /// же стоит пропуск кадров render thread'а), версия растёт на каждой записи смещений. Новое касание в другой точке,
+  /// новый snapshot или сдвиг скролла — ключ другой, память пересчитывается. Snapshot память не держит — только
+  /// индексы и записи целей (копия держала бы буферы, и следующий commit UIActor'а копировал бы их при записи).
+  private struct HitMemo {
+    var deltas = ContiguousArray<SIMD2<Float>>()
+    var scratch = HitTester.Scratch()
+    var generation: UInt64 = 0, version: UInt64 = 0
+    var point = SIMD2<Float>(repeating: .nan)          // NaN ни с чем не равен: до первого запроса памяти нет
+    var top: Int?
+    var targets = ContiguousArray<(mask: GestureMask, target: FrameSnapshot.HitTarget?)>()
+
+    /// Верхний hit-op в p по s и нынешним смещениям — из памяти, если ключ тот же.
+    mutating func topmost(_ s: FrameSnapshot, _ offsets: ScrollOffsets, _ p: SIMD2<Float>) -> Int? {
+      let v = offsets.deltas(for: s.scrolls, into: &deltas)
+      if s.generation == generation, v == version, p == point { return top }
+      generation = s.generation; version = v; point = p
+      targets.removeAll(keepingCapacity: true)
+      top = HitTester.topmost(s, deltas: deltas, at: p, scratch: &scratch)
+      return top
+    }
+
+    mutating func target(_ s: FrameSnapshot, _ offsets: ScrollOffsets, _ p: SIMD2<Float>,
+                         _ mask: GestureMask) -> FrameSnapshot.HitTarget? {
+      guard let top = topmost(s, offsets, p) else { return nil }
+      var i = 0
+      while i < targets.count {
+        if targets[i].mask == mask { return targets[i].target }
+        i += 1
+      }
+      let t = HitTester.target(s, top: top, mask: mask)
+      targets.append((mask, t))
+      return t
+    }
+  }
 
   public init(clearColor: RGBA = .black, scrollOffsets: ScrollOffsets = ScrollOffsets()) {
     self.clearColor = clearColor
@@ -93,10 +133,7 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// Main: запись цели жеста в p — с осью drag и выдержкой long press (решение 4 плана 16).
   public func hitTarget(_ p: SIMD2<Float>, mask: GestureMask) -> FrameSnapshot.HitTarget? {
     let s = latest.withLock { $0 }
-    return hitDeltas.withLock { d in
-      _ = scrollOffsets.deltas(for: s.scrolls, into: &d)
-      return HitTester.target(s, deltas: d, at: p, mask: mask)
-    }
+    return hit.withLock { $0.target(s, scrollOffsets, p, mask) }
   }
 
   /// Main (решение 4 плана 16, поправка I1 ревью задачи 3): drag-цель в p лежит внутри скролла `scroll` — её поддерево
@@ -106,10 +143,7 @@ public final class SnapshotSource: FrameSource, Sendable {
     guard let k = s.scrolls.firstIndex(where: { $0.id == scroll }),
           let push = s.ops.firstIndex(where: { $0.kind == .pushScroll && $0.paint == Int32(k) }),
           let pop = s.ops[push...].firstIndex(where: { $0.kind == .popScroll && $0.paint == Int32(k) }),
-          let t = hitDeltas.withLock({ d in
-            _ = scrollOffsets.deltas(for: s.scrolls, into: &d)
-            return HitTester.target(s, deltas: d, at: p, mask: .drag)
-          }) else { return false }
+          let t = hit.withLock({ $0.target(s, scrollOffsets, p, .drag) }) else { return false }
     return Int32(push) < t.end && t.end <= Int32(pop)
   }
 
@@ -128,11 +162,7 @@ public final class SnapshotSource: FrameSource, Sendable {
             let pop = s.ops.firstIndex(where: { $0.kind == .popScroll && $0.paint == Int32(k) }) else { return nil }
       below = pop
     }
-    let top = hitDeltas.withLock { d in
-      _ = scrollOffsets.deltas(for: s.scrolls, into: &d)
-      return HitTester.topmost(s, deltas: d, at: p)
-    }
-    guard let top else { return false }
+    guard let top = hit.withLock({ $0.topmost(s, scrollOffsets, p) }) else { return false }
     return top > below
   }
 

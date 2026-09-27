@@ -403,8 +403,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     var subsOf: UIView?
     for info in infos {
       let v: BlinkScrollView
-      let fresh = scrollViews[info.id] == nil
-      if let old = scrollViews[info.id] {
+      let old = scrollViews[info.id]
+      let fresh = old == nil
+      if let old {
         v = old
       } else {
         v = BlinkScrollView(id: info.id)
@@ -581,7 +582,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего уровня — над
   /// UIScrollView зеркала, под остальными subview host'а (оверлеи), в порядке отрисовки snapshot'а
   /// (`s.islands` — pre-order): k-й остров верхнего уровня этого прохода переезжает на индекс `base + k`, где base —
-  /// число ведущих UIScrollView; переезд — только если он ещё не там. ponytail: острова внутри одного скролла держат
+  /// число ведущих UIScrollView; переезд — только если он ещё не там. subviews host'а — мостом раз на проход, как в
+  /// syncScrollViews (аудит производительности плана 16: `firstIndex(of:)` на каждый остров — O(n²)); любая вставка или
+  /// переезд view сбрасывает копию. ponytail: острова внутри одного скролла держат
   /// порядок первого появления (addSubview) — не порядок отрисовки; апгрейд — тот же insertSubview по индексу.
   /// ponytail: направление Blink UIKit-view острова не получает (semanticContentAttribute) — только traits host'а: под
   /// `.environment(\.layoutDirection, …)` рамка острова отражена, а плейсхолдер поля и UISwitch — нет. Апгрейд — нести
@@ -589,7 +592,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   func syncIslands(_ s: FrameSnapshot) {
     guard let scene else { return }
     var seen = Set<UInt32>()
-    let base = subviews.prefix { $0 is BlinkScrollView }.count
+    var subs = subviews
+    var subsFresh = true
+    let base = subs.prefix { $0 is BlinkScrollView }.count
     var topIndex = 0
     for item in s.islands {
       guard let entry = scene.islands.entry(item.id) else { continue }
@@ -613,10 +618,15 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       }
       if container === self {
         let want = base + topIndex
-        if subviews.firstIndex(of: slot.view) != want { insertSubview(slot.view, at: want) }
+        if !subsFresh { subs = subviews; subsFresh = true }
+        if want >= subs.count || subs[want] !== slot.view {
+          insertSubview(slot.view, at: want)
+          subsFresh = false
+        }
         topIndex += 1
       } else if slot.view.superview !== container {
-        container.addSubview(slot.view)
+        container.addSubview(slot.view)   // мог уйти из subviews host'а
+        subsFresh = false
       }
       let f = CGRect(x: item.origin.x, y: item.origin.y, width: CGFloat(item.size.x), height: CGFloat(item.size.y))
       if slot.view.frame != f { slot.view.frame = f }

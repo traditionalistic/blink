@@ -136,3 +136,18 @@ private struct Cancellable: View {
   for _ in 0..<200 where ends.values.count < 3 { try? await Task.sleep(for: .milliseconds(5)) }
   #expect(ends.values.map(\.isCancelled) == [true, true, false])
 }
+
+/// Память hit-test'а касания (решение 3 финальной волны плана 16): та же точка после нового commit'а — ответ по новому
+/// snapshot'у, другая маска в той же точке — своя цель, а не чужая из памяти.
+@Test @UIActor func hitMemoAnswersForTheCurrentSnapshot() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Rectangle(fill: .white).frame(width: 50, height: 50).onTapGesture {})
+  s.commit()
+  let tap = s.source.hitTest(SIMD2(10, 10), mask: .tap)
+  #expect(tap != nil && s.source.hitTest(SIMD2(10, 10), mask: .longPress) == nil)
+  #expect(s.source.hitTest(SIMD2(10, 10), mask: .tap) == tap)
+  s.setContent(Rectangle(fill: .white).frame(width: 50, height: 50).onLongPressGesture {})
+  s.commit()
+  #expect(s.source.hitTest(SIMD2(10, 10), mask: .tap) == nil)
+  #expect(s.source.hitTest(SIMD2(10, 10), mask: .longPress) != nil)
+}
