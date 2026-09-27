@@ -62,6 +62,24 @@ private func near(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 1e-
   #expect(d.delays.count == 65 && near(d.delays[0], 0.1) && near(d.delays.reduce(0, +), 6.5))
 }
 
+/// APNG — задержки из `{PNG}` (ключи APNG). WebP ImageIO не пишет: его ветка `delay` тестом не покрыта.
+@Test func decoderReadsAPNGDelays() throws {
+  let space = CGColorSpaceCreateDeviceRGB()
+  let data = NSMutableData()
+  let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 2, nil)!
+  for (c, d) in zip(rgb, [0.1, 0.25]) {
+    let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: space,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+    ctx.setFillColor(CGColor(colorSpace: space, components: [c.0, c.1, c.2, 1])!)
+    ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+    CGImageDestinationAddImage(dest, ctx.makeImage()!,
+                               [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: d]] as CFDictionary)
+  }
+  CGImageDestinationFinalize(dest)
+  let d = try #require(ImageDecoder.decode(.data(data as Data), maxPixel: 8, animated: true))
+  #expect(d.delays.count == 2 && near(d.delays[0], 0.1) && near(d.delays[1], 0.25) && d.cell == SIMD2(4, 4))
+}
+
 @Test func storeResolvesAnimatedFrameByTimeInLoop() async throws {
   let ctx = try MetalContext.make()
   let table = TextureTable(device: ctx.device)
