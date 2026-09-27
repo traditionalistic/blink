@@ -16,10 +16,13 @@ appId: dev.blink.BlinkDemo
     timeout: 5000
 - tapOn:
     id: "chat-photo"
-- assertVisible: "Просмотр фото"
+- assertVisible:
+    id: "chat-photo-viewer"
 - takeScreenshot: chat-a11y-photo-open
-- tapOn: "Просмотр фото"
-- assertNotVisible: "Просмотр фото"
+- tapOn:
+    id: "chat-photo-viewer"
+- assertNotVisible:
+    id: "chat-photo-viewer"
 - takeScreenshot: chat-a11y-photo-closed
 # Поле по id: ввод и отправка (кнопка "Отправить" тоже получает id — chat-send).
 - tapOn:

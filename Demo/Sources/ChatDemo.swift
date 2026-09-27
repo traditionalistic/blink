@@ -387,6 +387,7 @@ private struct PhotoPage: View, Equatable {
       .onPinch(changed: { v in scale = v.scale }, ended: { _ in withAnimation { scale = 1 } })
       .onTapGesture { onClose() }
       .accessibilityLabel("Просмотр фото")   // цель Maestro: видна, пока открыт просмотр (как «Копировать» у меню)
+      .accessibilityIdentifier("chat-photo-viewer")   // chat-a11y.yaml закрывает и проверяет по id (I1 ревью задачи 4)
   }
 }
 

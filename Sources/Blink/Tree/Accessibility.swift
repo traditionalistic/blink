@@ -162,8 +162,9 @@ extension FrameSnapshot {
     /// Модальный оверлей кадра (решение 5 плана 18): диапазон записей последней в pre-order верхнеуровневой записи
     /// (не части владельца — `owner == -1`, как у контейнера и элемента) с трейтом `.isModal`. nil — модальных
     /// записей нет, кадр открыт целиком. Host передаёт диапазон в `resolve(_:in:)`: скроллы и острова внутри него —
-    /// как обычно, вне — не попадают в ответ вовсе, и их зеркала (`UIScrollView.accessibilityElements`, острова)
-    /// host лишает элементов отдельно. Чистая, как resolve.
+    /// как обычно, вне — не попадают в ответ вовсе, и потому не получают записей в зеркале host'а (ни элементов в
+    /// `UIScrollView.accessibilityElements`, ни места среди элементов host'а) — отдельного прохода скрытия нет.
+    /// Чистая, как resolve.
     public static func modalRange(_ items: ContiguousArray<AccessibilityItem>) -> Range<Int>? {
       guard let m = items.lastIndex(where: { $0.owner == -1 && $0.props.traits.contains(.isModal) }) else { return nil }
       return m..<Int(items[m].end)
