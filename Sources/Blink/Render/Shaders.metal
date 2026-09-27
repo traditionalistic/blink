@@ -146,9 +146,12 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
       fill = mix(border, fill, inner);
     }
   }
-  float span = r.trimTo - r.trimFrom;
+  // Доли вне [0, 1] обрезаются, как у SwiftUI (M1 ревью Task 2): перелёт пружины trimTo за 1 — полное кольцо, а не
+  // завёрнутый зазор. «Дуги нет» ⇔ trimFrom ≤ 0 && trimTo ≥ 1 — то же условие у BatchBuilder.isOpaque.
+  float from = saturate(r.trimFrom), to = saturate(r.trimTo);
+  float span = to - from;
   if (span < 1.0) {                               // дуга: у обводки — дуга кольца, у заливки — сектор (ponytail)
-    alpha = span > 0.0 ? alpha * saturate(0.5 - sd_arc(in.local - halfSize, r.trimFrom, r.trimTo) / px) : 0.0;
+    alpha = span > 0.0 ? alpha * saturate(0.5 - sd_arc(in.local - halfSize, from, to) / px) : 0.0;
   }
   if (r.shape != 0u) alpha *= clip_coverage(shapes, r.shape, in.position.xy / u.scale + u.origin, u.scale);
   return fill * alpha;                            // premultiplied

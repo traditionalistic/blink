@@ -66,6 +66,14 @@ private let redToBlue = AngularGradient(colors: [RGBA(r: 1, g: 0, b: 0), RGBA(r:
   #expect(near(empty[37, 20], 0, 0, 0) && near(empty[32, 32], 0, 0, 0))
 }
 
+/// Доли вне [0, 1] обрезаются, как у SwiftUI (M1 ревью Task 2), а не заворачиваются по кругу.
+@Test @UIActor func trimOutsideZeroOneIsClampedNotWrapped() throws {
+  let before = try ring(Circle().trim(from: -0.25, to: 0.25).stroke(white, lineWidth: 4))   // → [0, 0.25]
+  #expect(near(before[32, 32], 255, 255, 255) && near(before[32, 7], 0, 0, 0))
+  let past = try ring(Circle().trim(from: 0.25, to: 1.25).stroke(white, lineWidth: 4))      // → [0.25, 1], не кольцо
+  #expect(near(past[32, 32], 0, 0, 0) && near(past[7, 7], 255, 255, 255) && near(past[32, 7], 255, 255, 255))
+}
+
 @Test @UIActor func angularGradientStartsAtThreeIsHalfwayAtNineAndIgnoresTheTrim() throws {
   let p = try ring(Circle().stroke(redToBlue, lineWidth: 4))
   #expect(near(p[38, 20], 255, 0, 0))             // 3 часа, под швом: доля ≈ 0.004

@@ -106,3 +106,23 @@ private func rect(_ a: Float = 1, radius: Float = 0) -> RectInstance {
   #expect(out.opaque.isEmpty && out.transparent.isEmpty)
   #expect(out.clips == [.infinite])
 }
+
+/// M3 ревью Task 2 плана 17: непрозрачный осевой rect с дугой — в прозрачный проход (непрозрачный шейдер выходит до
+/// маски дуги); доли за пределами [0, 1] — «дуги нет» (шейдер их обрезает), rect остаётся непрозрачным.
+@Test func trimmedRectGoesToTheTransparentPass() {
+  var list = DisplayList()
+  var arc = rect()
+  arc.trimTo = 0.5
+  list.addRect(arc)
+  var late = rect()
+  late.trimFrom = 0.25
+  list.addRect(late)
+  var overshoot = rect()
+  overshoot.trimFrom = -0.1; overshoot.trimTo = 1.02
+  list.addRect(overshoot)
+  var out = FrameBatches()
+  BatchBuilder.build(list, into: &out)
+  #expect(out.opaque == [Batch(kind: .rect, start: 0, count: 1, clip: 0)])
+  #expect(out.transparent == [Batch(kind: .rect, start: 1, count: 2, clip: 0)])
+  #expect(out.rects[1].trimTo == 0.5 && out.rects[2].trimFrom == 0.25)   // painter's order в прозрачном
+}

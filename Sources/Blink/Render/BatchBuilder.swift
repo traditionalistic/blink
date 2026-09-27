@@ -81,9 +81,11 @@ public enum BatchBuilder {
   /// у нетрансформированных rect'ов, а масштаб листа не должен гнать все его непрозрачные rect'ы в overdraw.
   /// transforms — `DisplayList.transforms`.
   /// С формой clip'а — в прозрачный проход: край формы сглажен blending'ом (решение 2 плана 11).
+  /// С дугой (trim, решение 2 плана 17) — тоже: непрозрачный шейдер выходит до маски дуги и залил бы весь rect.
   static func isOpaque(_ r: RectInstance, _ transforms: ContiguousArray<Affine2D>) -> Bool {
     guard r.color0.w >= 1 && (r.gradientAxis == 0 || r.color1.w >= 1)
-      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero && r.shape == 0 else { return false }
+      && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero && r.shape == 0
+      && r.trimFrom <= 0 && r.trimTo >= 1 else { return false }
     if r.transform == 0 { return true }
     let a = transforms[Int(r.transform)]
     return a.c0.y == 0 && a.c1.x == 0
