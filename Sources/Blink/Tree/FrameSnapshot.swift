@@ -646,16 +646,19 @@ public enum SnapshotBuilder {
     return ContiguousArray(actions.indices.lazy.filter(shown).map { actions[$0] })
   }
 
-  /// id ноды только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18) — записям-элементам её поддерева
-  /// (с индекса from) без своего id. Части не трогает: их id сливается во владельца в `resolve`.
+  /// id ноды только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18) — записям-элементам, скроллам и
+  /// островам её поддерева (с индекса from) без своего id. Скролл и остров — граница (F5 финального ревью, как в
+  /// SwiftUI): id — на контейнере, строки скролла его не получают (обход прыгает на `end`), в UIKit-поддерево острова он
+  /// не идёт. Части не трогает: их id сливается во владельца в `resolve`.
   @inline(never)
   private static func inheritIdentifier(_ id: String, from: Int32, into out: inout FrameSnapshot) {
     var k = Int(from)
     while k < out.accessibility.count {
-      if out.accessibility[k].kind == .element, out.accessibility[k].props.identifier.isEmpty {
+      let kind = out.accessibility[k].kind
+      if kind == .element || kind == .scroll || kind == .island, out.accessibility[k].props.identifier.isEmpty {
         out.accessibility[k].props.identifier = id
       }
-      k += 1
+      k = kind == .scroll ? Int(out.accessibility[k].end) : k + 1
     }
   }
 

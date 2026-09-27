@@ -127,6 +127,26 @@ private struct Profile: View {
             .map(\.props.identifier) == ["inner", "outer"])
 }
 
+private final class DummyView {}
+private struct Probe: _Island {
+  @MainActor func _makeView() -> AnyObject { DummyView() }
+  @MainActor func _updateView(_ view: AnyObject) {}
+}
+
+/// id на скролле и острове (F5 финального ревью, как в SwiftUI): записи `.scroll` и `.island` его получают, а
+/// наследование на них останавливается — строки скролла outer id не получают; свой id внутри — свой.
+@Test @UIActor func identifierStampsScrollsAndIslandsAndStopsThere() {
+  let feed = items(VStack {
+    ScrollView { Text("a"); Text("b").accessibilityIdentifier("own") }.frame(height: 40)
+    Probe().frame(width: 20, height: 20)
+    Text("c")
+  }.accessibilityIdentifier("feed"))
+  #expect(feed.map(\.kind) == [.scroll, .element, .element, .island, .element])
+  #expect(feed.map(\.props.identifier) == ["feed", "", "own", "feed", "feed"])
+  #expect(items(ScrollView { Text("a") }.frame(height: 40).accessibilityIdentifier("s")).map(\.props.identifier)
+          == ["s", ""])
+}
+
 /// Адресная активация (решение 2 плана 18): target — hitID цели тапа, сделавшей ноду элементом, или цели-части, если
 /// у владельца своей нет; у элемента без цели и у цели под `.allowsHitTesting(false)` — 0.
 @Test @UIActor func elementsCarryTheirTapTarget() throws {

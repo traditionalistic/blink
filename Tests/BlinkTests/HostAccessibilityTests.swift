@@ -396,4 +396,36 @@ private struct ModalWithIslandDemo: View {
   #expect(await patiently { (view.accessibilityElements ?? []).contains { ($0 as AnyObject) === island } })
   #expect(view.accessibilityElements?.count == 2)
 }
+
+/// Остров, чей UIKit-код сам ставит id (как `chat-field` в `updateUIView`).
+private struct UIKitIDIsland: _Island {
+  @MainActor func _makeView() -> AnyObject { UIView() }
+  @MainActor func _updateView(_ view: AnyObject) { (view as? UIView)?.accessibilityIdentifier = "uikit" }
+}
+
+private struct IdentifiedContainers: View {
+  var body: some View {
+    VStack {
+      ScrollView { Text("row") }.frame(height: 40).accessibilityIdentifier("feed")
+      DemoIsland().frame(width: 20, height: 20).accessibilityIdentifier("plain")
+      UIKitIDIsland().frame(width: 20, height: 20).accessibilityIdentifier("blink")
+    }
+  }
+}
+
+/// `.accessibilityIdentifier` на скролле и острове (F5 финального ревью): id — у `BlinkScrollView` и view острова, не
+/// у строк; id, поставленный UIKit-кодом острова, побеждает.
+@MainActor
+@Test func identifierReachesScrollViewsAndIslandViews() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(IdentifiedContainers()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 3 })
+  let els = view.accessibilityElements ?? []
+  let sv = try #require(els[0] as? BlinkScrollView)
+  #expect(sv.accessibilityIdentifier == "feed")
+  #expect((sv.accessibilityElements?.first as? UIAccessibilityElement)?.accessibilityIdentifier == nil)
+  #expect((els[1] as? UIView)?.accessibilityIdentifier == "plain")
+  #expect((els[2] as? UIView)?.accessibilityIdentifier == "uikit")
+}
 #endif
