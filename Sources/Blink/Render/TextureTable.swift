@@ -4,7 +4,7 @@ import Metal
 public final class TextureTable: @unchecked Sendable {
   // ponytail: 256 слотов; поднять или сделать страницы, когда упрёмся. Обязан совпадать с MSL
   // `kTextureSlots` в Shaders.metal (используется и в размере array<texture2d<float>, kTextureSlots>, и в
-  // клампе quad_fragment: `min(q.slot, kTextureSlots - 1u)` — рассинхрон с capacity даёт не «безопасный
+  // клампе quad_fragment: `min(q.slot & 0x7FFFFFFFu, kTextureSlots - 1u)` — рассинхрон с capacity даёт не «безопасный
   // no-op», а либо чужую картинку, либо чтение gpuResourceID вытесненного слота). Пункт 7 фикс-волны: 64
   // было реально достижимо обычным List — 3-экранное окно строк 44pt держит ~64 картинки одновременно, все
   // нужны прошлым кадром → нечего вытеснять → голодание и лишний повторный декод.

@@ -150,6 +150,19 @@ private final class Harness {
   #expect(!h.next(60.5) && h.next(60.601) && h.frame.quads[0].uv0 == uv0)   // снова кадр 0
 }
 
+/// Решение M1 ревью Task 4: кадр GIF выбирается по времени показа строящегося кадра (`presentationTime`), а не
+/// следующего (`nextFrameTime` — для анимаций UIActor'а).
+@Test func animatedFrameFollowsPresentationTime() async throws {
+  let h = try Harness(.data(makeGIF(rgb, delays: [0.1, 0.2, 0.3])), animated: true)
+  await h.warm(at: 60.01)
+  func next(_ p: Double) -> Bool {
+    h.source.nextFrame(into: &h.frame, context: FrameContext(targetTime: 0, images: h.store, nextFrameTime: p + 1.0 / 60,
+                                                             presentationTime: p))
+  }
+  #expect(!next(60.09))                          // следующий vsync (60.107) уже в кадре 1, строящийся — ещё в кадре 0
+  #expect(next(60.101))
+}
+
 /// Анимированных в кадре нет (та же GIF статичной `Image`) — время идёт, а кадры не строятся, как раньше.
 @Test func sceneWithoutAnimatedImagesStaysQuiet() async throws {
   let h = try Harness(.data(makeGIF(rgb, delays: [0.1, 0.2, 0.3])), animated: false)

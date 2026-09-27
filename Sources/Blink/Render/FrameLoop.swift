@@ -88,7 +88,8 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     }
     lastPresentation = presentation
     let context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs,
-                               images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval)
+                               images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval,
+                               presentationTime: presentation)
     guard source.nextFrame(into: &frame, context: context) else { return }
     inflight.wait()
     let t0 = CACurrentMediaTime()

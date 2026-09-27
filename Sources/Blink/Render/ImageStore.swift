@@ -41,7 +41,8 @@ public final class ImageStore: @unchecked Sendable {
   }
 
   /// Что рисовать: слот, размер кадра в px, его uv в текстуре. `next` — когда анимированная сменит кадр (время
-  /// показа), у статичной — ∞; `frame` — индекс кадра.
+  /// показа), у статичной — ∞; `frame` — индекс кадра. `turns` — поворот видео по часовой в четвертях (VideoStore),
+  /// `size` тогда — уже повёрнутый.
   struct Resolved {
     var slot: UInt32
     var size: SIMD2<Float>
@@ -49,6 +50,7 @@ public final class ImageStore: @unchecked Sendable {
     var uv1 = SIMD2<Float>(1, 1)
     var frame = 0
     var next = Double.infinity
+    var turns: UInt8 = 0
   }
 
   static let slotReserve = 4

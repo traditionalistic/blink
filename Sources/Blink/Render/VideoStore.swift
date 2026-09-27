@@ -12,7 +12,8 @@ public enum VideoGravity: Sendable { case fill, fit }
 /// Владение:
 /// - запись заводит и снимает UIActor (`add`/`remove`);
 /// - output создаёт, прикрепляет к item'у и снимает main (`AVPlayer` и `AVPlayerItem` — `@MainActor`); смену
-///   `currentItem` main ловит KVO и ставит новый output (nil item — нет output'а);
+///   `currentItem` main ловит KVO и ставит новый output (nil item — нет output'а). Render thread видит output вместе
+///   с поворотом дорожки (`preferredTransform`, решение I2 ревью Task 4): публикуются, когда поворот загружен;
 /// - render thread берёт output под замком (`output(_:)`) и только тянет из него кадры: `hasNewPixelBuffer`,
 ///   `copyPixelBuffer`, `itemTime(forHostTime:)` потокобезопасны, класс `Sendable` в SDK.
 /// `version` растёт на каждую смену output'а или записи: VideoStore по нему сверяет свои текстуры.
@@ -21,6 +22,8 @@ public final class VideoRegistry: Sendable {
 
   private struct Entry {
     var output: AVPlayerItemVideoOutput?
+    /// Поворот дорожки в четвертях оборота по часовой (0–3).
+    var turns: UInt8 = 0
     var link: VideoLink?
   }
   private struct State {
@@ -38,6 +41,11 @@ public final class VideoRegistry: Sendable {
   /// Output записи id; nil — записи нет или у плеера нет item'а. Любой тред.
   public func output(_ id: UInt32) -> AVPlayerItemVideoOutput? { state.withLock { $0.entries[id]?.output } }
 
+  /// Output записи id и поворот его дорожки (render thread).
+  func source(_ id: UInt32) -> (output: AVPlayerItemVideoOutput, turns: UInt8)? {
+    state.withLock { s in s.entries[id].flatMap { e in e.output.map { ($0, e.turns) } } }
+  }
+
   /// Есть ли запись id (тесты: удаление view снимает запись).
   public func contains(_ id: UInt32) -> Bool { state.withLock { $0.entries[id] != nil } }
 
@@ -53,11 +61,12 @@ public final class VideoRegistry: Sendable {
     return id
   }
 
-  /// UIActor: запись уходит сразу (render thread больше не тянет кадры), output снимет с item'а main.
+  /// Любой тред (UIActor при удалении элемента, deinit бокса при уходе сцены): запись уходит сразу (render thread больше
+  /// не тянет кадры), output снимет с item'а main. Повторный remove того же id — ничего.
   func remove(_ id: UInt32) {
-    let link = state.withLock { $0.entries.removeValue(forKey: id)?.link }
+    guard let entry = state.withLock({ $0.entries.removeValue(forKey: id) }) else { return }
     changes.add(1, ordering: .releasing)
-    if let link { Task { @MainActor in link.detach() } }
+    if let link = entry.link { Task { @MainActor in link.detach() } }
   }
 
   /// Main: связь записи с плеером. Запись уже снята (remove раньше attach) — ничего не делаем.
@@ -73,7 +82,9 @@ public final class VideoRegistry: Sendable {
     link.observation = player.observe(\.currentItem) { @Sendable _, _ in Task { @MainActor in self.sync(id) } }
   }
 
-  /// Main: output — на текущий item плеера; item сменился — старый output снимается, новому item'у — новый.
+  /// Main: output — на текущий item плеера; item сменился — старый output снимается, новому item'у — новый. Новый
+  /// output публикуется вместе с поворотом дорожки, когда тот загружен (у готового item'а — сразу): первый кадр не
+  /// мелькает боком, до него на экране прежний кадр.
   @MainActor private func sync(_ id: UInt32) {
     guard let link = state.withLock({ $0.entries[id]?.link }) else { return }   // запись снята: detach уже в очереди
     let item = link.player.currentItem
@@ -89,8 +100,26 @@ public final class VideoRegistry: Sendable {
     }
     link.item = item
     link.output = output
-    state.withLock { s in if s.entries[id] != nil { s.entries[id]!.output = output } }
+    guard let item, let output else { publish(id, nil, 0); return }
+    Task { @MainActor in
+      let turns = await VideoRegistry.quarterTurns(item.asset)
+      guard link.output === output else { return }                       // item сменился ещё раз или detach
+      self.publish(id, output, turns)
+    }
+  }
+
+  private func publish(_ id: UInt32, _ output: AVPlayerItemVideoOutput?, _ turns: UInt8) {
+    state.withLock { s in if s.entries[id] != nil { s.entries[id]!.output = output; s.entries[id]!.turns = turns } }
     changes.add(1, ordering: .releasing)
+  }
+
+  /// Поворот первой видеодорожки (`preferredTransform`) в четвертях оборота по часовой: камера iPhone пишет вертикальное
+  /// видео в ориентации сенсора с поворотом 90°. ponytail: зеркальные transform'ы (det < 0) и углы не кратные 90° —
+  /// ближайшая четверть без отражения.
+  @MainActor static func quarterTurns(_ asset: AVAsset) async -> UInt8 {
+    guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+          let t = try? await track.load(.preferredTransform) else { return 0 }
+    return UInt8(Int((atan2(t.b, t.a) / (.pi / 2)).rounded()) & 3)
   }
 }
 
@@ -119,16 +148,16 @@ public final class VideoRegistry: Sendable {
 /// перезапись слота на месте подменила бы текстуру кадрам в полёте. У видео в обороте ≤ reuseDelay + 1 слотов.
 /// CVMetalTexture и pixel buffer отставленного кадра живут столько же, сколько его слот, — reuseDelay построенных кадров:
 /// GPU к этому времени кадр дочитал, и декодер AVFoundation не пишет в IOSurface, которую ещё читает шейдер.
-/// Время — `FrameContext.nextFrameTime`, как у GIF: это показ кадра через один после строящегося (показ этого + период),
-/// так что видео опережает свои часы на период экрана (8–17 мс). ponytail: апгрейд — время показа этого кадра в
-/// FrameContext. ponytail: `preferredTransform` дорожки (повёрнутое видео с камеры) не применяется — приложение может
-/// задать item'у `videoComposition`; HDR/10-bit — только BGRA 8 бит.
+/// Время — `FrameContext.presentationTime`: когда покажут строящийся кадр. Поворот дорожки (`turns`) текстура не
+/// меняет: размер кадра — на экране (для нечётных четвертей w и h меняются местами), поворот делают uv квада
+/// (DisplayListBuilder, бит транспонирования в `slot`). ponytail: HDR/10-bit — только BGRA 8 бит.
 final class VideoStore {
   private struct Frame {
     var slot: UInt32
     var size: SIMD2<Float>
     var texture: CVMetalTexture
     var buffer: CVPixelBuffer
+    var turns: UInt8
   }
   /// ponytail: сброс неиспользуемых текстур кэша CoreVideo раз в 120 построенных кадров (~1 с при 120 Гц).
   static let flushEvery: UInt64 = 120
@@ -163,17 +192,17 @@ final class VideoStore {
     for id in frames.keys where registry.output(id) == nil { retire(id) }   // только при смене реестра
   }
 
-  /// Слот и размер (px) кадра видео id на время показа `time`; nil — кадра ещё не было. time 0 — неизвестно
-  /// (headless): новых кадров не тянем, рисуем прежний.
+  /// Слот, размер кадра на экране (px, после поворота) и поворот видео id на время показа `time`; nil — кадра ещё не
+  /// было. time 0 — неизвестно (headless): новых кадров не тянем, рисуем прежний.
   func resolve(_ id: UInt32, time: Double) -> ImageStore.Resolved? {
-    if time > 0, let cache, let o = registry.output(id) {
+    if time > 0, let cache, let (o, turns) = registry.source(id) {
       let t = o.itemTime(forHostTime: time)
       if o.hasNewPixelBuffer(forItemTime: t), let pb = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
-        show(id, pb, cache)
+        show(id, pb, turns, cache)
       }
     }
     guard let f = frames[id] else { return nil }
-    return ImageStore.Resolved(slot: f.slot, size: f.size)
+    return ImageStore.Resolved(slot: f.slot, size: f.size, turns: f.turns)
   }
 
   /// Есть ли у видимых видео (`DisplayList.videos` прошлого кадра) новый кадр к времени показа (SnapshotSource.nextFrame).
@@ -190,14 +219,15 @@ final class VideoStore {
     return false
   }
 
-  private func show(_ id: UInt32, _ pb: CVPixelBuffer, _ cache: CVMetalTextureCache) {
+  private func show(_ id: UInt32, _ pb: CVPixelBuffer, _ turns: UInt8, _ cache: CVMetalTextureCache) {
     let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
     var cv: CVMetalTexture?
     guard CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, .bgra8Unorm, w, h, 0, &cv)
             == kCVReturnSuccess, let cv, let t = CVMetalTextureGetTexture(cv),
           let slot = textures.tryRegister(t) else { return }                  // нет слота — остаётся прежний кадр
     retire(id)
-    frames[id] = Frame(slot: slot, size: SIMD2(Float(w), Float(h)), texture: cv, buffer: pb)
+    let size = turns & 1 == 0 ? SIMD2(Float(w), Float(h)) : SIMD2(Float(h), Float(w))   // размер на экране
+    frames[id] = Frame(slot: slot, size: size, texture: cv, buffer: pb, turns: turns)
   }
 
   private func retire(_ id: UInt32) {

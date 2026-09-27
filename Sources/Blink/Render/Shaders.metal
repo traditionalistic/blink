@@ -170,7 +170,7 @@ vertex QuadVarying quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
   float2 c = unit_corner(vid);
   QuadVarying o;
   o.position = to_clip(apply(transforms[q.transform], q.origin + c * q.size), u, q.depth);
-  o.uv = mix(q.uv0, q.uv1, c);
+  o.uv = mix(q.uv0, q.uv1, (q.slot >> 31) != 0u ? c.yx : c);   // бит 31 — транспонировать uv (поворот видео)
   o.iid = iid;
   return o;
 }
@@ -183,7 +183,7 @@ fragment float4 quad_fragment(QuadVarying in [[stage_in]],
                               constant TextureTable& table [[buffer(2)]],
                               constant ShapeClip* shapes [[buffer(4)]]) {
   QuadInstance q = quads[in.iid];
-  float4 t = table.tex[min(q.slot, kTextureSlots - 1u)].sample(quad_sampler, in.uv);   // premultiplied
+  float4 t = table.tex[min(q.slot & 0x7FFFFFFFu, kTextureSlots - 1u)].sample(quad_sampler, in.uv);   // premultiplied
   float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale + u.origin, u.scale) : 1.0;
   return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
 }

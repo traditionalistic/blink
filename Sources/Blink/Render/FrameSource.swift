@@ -13,10 +13,15 @@ public struct FrameContext {
   /// Когда покажут кадр, который UIActor соберёт в ответ на этот vsync (время показа этого + период, шкала
   /// CACurrentMediaTime). Под него Scene считает анимации (решение 6 плана 6); 0 — неизвестно (headless).
   public var nextFrameTime: Double
+  /// Когда покажут строящийся кадр (`targetPresentationTimestamp`, шкала CACurrentMediaTime): по нему render thread
+  /// выбирает кадр GIF и тянет кадр видео (решение M1 ревью Task 4 плана 17). Не задан — `nextFrameTime` (тесты,
+  /// headless: время одно).
+  public var presentationTime: Double
   public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, loop: UInt64 = 0,
-              nextFrameTime: Double = 0) {
+              nextFrameTime: Double = 0, presentationTime: Double? = nil) {
     self.targetTime = targetTime; self.scale = scale; self.glyphs = glyphs; self.images = images; self.loop = loop
     self.nextFrameTime = nextFrameTime
+    self.presentationTime = presentationTime ?? nextFrameTime
   }
 }
 

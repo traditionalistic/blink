@@ -284,7 +284,8 @@ public struct AnimatedImage: PrimitiveView, Equatable {
 /// Видео (решение 4 плана 17): нода .image с битом видео и id записи VideoRegistry. Кадры `player.currentItem` тянет
 /// render thread (AVPlayerItemVideoOutput → CVMetalTextureCache), пока видео на экране; играет — кадр перестраивается
 /// по частоте видео, на паузе — нет. Плеером (play/pause, item, звук, AirPlay, PiP) управляет приложение на main.
-/// Размер задаёт .frame(); gravity — как кадр ложится в рамку. Удаление view снимает output с item'а и запись.
+/// Размер задаёт .frame(); gravity — как кадр ложится в рамку. Поворот дорожки (`preferredTransform`, кратный 90°:
+/// вертикальное видео камеры) учитывается — и в gravity. Удаление view (и уход сцены) снимает output с item'а и запись.
 /// ponytail: при уходе с переходом призрак без видео — запись снята вместе с элементом; апгрейд — снимать её с призраком.
 public struct VideoLayer: PrimitiveView, Equatable {
   public var player: AVPlayer
@@ -306,9 +307,12 @@ public struct VideoLayer: PrimitiveView, Equatable {
   }
 }
 
-/// Бокс видео: запись VideoRegistry живёт, пока жив элемент.
+/// Бокс видео: запись VideoRegistry живёт, пока жив элемент. Удаление элемента снимает её в `willFree`; уход всей
+/// сцены `willFree` не зовёт (ElementStore рушится целиком) — тогда её снимает `deinit` (решение I1 ревью Task 4).
+/// `remove` идемпотентен и потокобезопасен: deinit бывает на любом треде, output с item'а снимает main.
 final class VideoBox: ElementBox {
   var id: UInt32 = 0
   var player: AVPlayer?
   override func willFree() { VideoRegistry.shared.remove(id) }
+  deinit { VideoRegistry.shared.remove(id) }
 }

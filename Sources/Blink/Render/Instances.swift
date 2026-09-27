@@ -44,8 +44,10 @@ import simd
   }
 }
 
-/// 64 байта. uv в [0,1] по текстуре слота `slot` из TextureTable.
+/// 64 байта. uv в [0,1] по текстуре слота `slot` из TextureTable. Бит 31 `slot` — `transposeUV`: uv угла квада
+/// берётся по переставленным осям (поворот видео на 90°/270°); слот — биты 0–30.
 @frozen public struct QuadInstance: Sendable {
+  public static let transposeUV: UInt32 = 1 << 31
   public var origin: SIMD2<Float>   // 0
   public var size: SIMD2<Float>     // 8
   public var uv0: SIMD2<Float>      // 16

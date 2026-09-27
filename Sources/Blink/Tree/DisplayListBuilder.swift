@@ -173,8 +173,17 @@ public enum DisplayListBuilder {
           uv0 = (1 - part) / 2
           uv1 = uv0 + part
         }
+        // Поворот дорожки видео (решение I2 ревью Task 4): uv выше — в осях экрана, здесь — в оси текстуры; 90°/270°
+        // меняют оси местами — это делает quad_vertex по биту 31 slot'а (uv0/uv1 сами поворот не выражают).
+        var slot = img.slot
+        switch img.turns {
+        case 1: (uv0, uv1) = (SIMD2(uv0.y, 1 - uv0.x), SIMD2(uv1.y, 1 - uv1.x)); slot |= QuadInstance.transposeUV
+        case 2: (uv0, uv1) = (1 - uv0, 1 - uv1)
+        case 3: (uv0, uv1) = (SIMD2(1 - uv0.y, uv0.x), SIMD2(1 - uv1.y, uv1.x)); slot |= QuadInstance.transposeUV
+        default: break
+        }
         list.addQuad(QuadInstance(origin: f.origin, size: f.size, uv0: uv0, uv1: uv1, tint: SIMD4(1, 1, 1, op.opacity),
-                                  slot: img.slot, transform: xf))
+                                  slot: slot, transform: xf))
       }
     }
   }

@@ -5,16 +5,21 @@ import CoreVideo
 import QuartzCore
 @testable import Blink
 
-/// Видео 64×64, 0.5 с по 30 кадров/с (H.264): кадры 0–7 (0…0.267 с) сплошь красные, 8–14 — синие.
-private func makeVideo() async throws -> URL {
+private let red: [UInt8] = [0, 0, 255, 255], green: [UInt8] = [0, 255, 0, 255], blue: [UInt8] = [255, 0, 0, 255]   // BGRA
+
+/// Видео width×height, 0.5 с по 30 кадров/с (H.264): пиксель (x, y) кадра k — `color(k, x, y)` (BGRA); `transform` —
+/// `preferredTransform` дорожки.
+private func makeVideo(width: Int = 64, height: Int = 64, transform: CGAffineTransform = .identity,
+                       _ color: (Int, Int, Int) -> [UInt8]) async throws -> URL {
   let url = FileManager.default.temporaryDirectory.appendingPathComponent("blink-video-\(UUID().uuidString).mov")
   let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
   let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64,
+    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
   ])
+  input.transform = transform
   let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-    kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 64,
+    kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
   ])
   writer.add(input)
   #expect(writer.startWriting())
@@ -27,8 +32,7 @@ private func makeVideo() async throws -> URL {
     CVPixelBufferLockBaseAddress(b, [])
     let p = CVPixelBufferGetBaseAddress(b)!.assumingMemoryBound(to: UInt8.self)
     let row = CVPixelBufferGetBytesPerRow(b)
-    let bgra: [UInt8] = k < 8 ? [0, 0, 255, 255] : [255, 0, 0, 255]
-    for y in 0..<64 { for x in 0..<64 { for c in 0..<4 { p[y * row + x * 4 + c] = bgra[c] } } }
+    for y in 0..<height { for x in 0..<width { let c = color(k, x, y); for i in 0..<4 { p[y * row + x * 4 + i] = c[i] } } }
     CVPixelBufferUnlockBaseAddress(b, [])
     adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(k), timescale: 30))
   }
@@ -39,7 +43,16 @@ private func makeVideo() async throws -> URL {
   return url
 }
 
-private let video = Task { try await makeVideo() }
+/// 64×64: кадры 0–7 (0…0.267 с) сплошь красные, 8–14 — синие.
+private let video = Task { try await makeVideo { k, _, _ in k < 8 ? red : blue } }
+
+/// Дорожка 64×32, повёрнутая на `degrees` по часовой (как вертикальное видео камеры iPhone): левая половина красная,
+/// правая верхняя четверть синяя, правая нижняя — зелёная (отличает поворот от отражения).
+private func rotatedVideo(_ degrees: Double) async throws -> URL {
+  try await makeVideo(width: 64, height: 32, transform: CGAffineTransform(rotationAngle: degrees * .pi / 180)) { _, x, y in
+    x < 32 ? red : y < 16 ? blue : green
+  }
+}
 
 /// Ждёт (≤ 3 с), пока условие не станет истинным.
 @MainActor private func until(_ cond: () throws -> Bool) async rethrows -> Bool {
@@ -50,23 +63,27 @@ private let video = Task { try await makeVideo() }
   return false
 }
 
-/// Сцена 32×16 с VideoLayer под SnapshotSource; тест играет роль render thread'а: `next()` — nextFrame со временем
-/// показа «сейчас». Готов, когда main прикрепил output и item готов к показу.
+/// Сцена size (по умолчанию 32×16) с VideoLayer во всю рамку под SnapshotSource; тест играет роль render thread'а:
+/// `next()` — nextFrame со временем показа «сейчас». Готов, когда main прикрепил output и item готов к показу.
 @MainActor private final class VideoHarness {
   let player: AVPlayer
-  let scene = Scene(viewport: SIMD2(32, 16))
+  let scene: Scene
   let store: ImageStore
   var frame = FrameBatches()
   private(set) var id: UInt32 = 0
 
-  init(store: ImageStore? = nil) async throws {
-    let url = try await video.value
+  init(url: URL? = nil, size: SIMD2<Float> = SIMD2(32, 16), gravity: VideoGravity = .fill,
+       store: ImageStore? = nil) async throws {
+    var url = url
+    if url == nil { url = try await video.value }
     let ctx = try MetalContext.make()
     self.store = store ?? ImageStore(device: ctx.device, textures: TextureTable(device: ctx.device))
-    let player = AVPlayer(url: url)
+    let player = AVPlayer(url: url!)
     self.player = player
-    await Task { @UIActor [scene] in
-      scene.setContent(VideoLayer(player: player).frame(width: 32, height: 16))
+    let scene = Scene(viewport: size)
+    self.scene = scene
+    await Task { @UIActor in
+      scene.setContent(VideoLayer(player: player, gravity: gravity).frame(width: size.x, height: size.y))
       _ = scene.commit()
     }.value
     let op = try #require(scene.source.snapshot.ops.first { $0.kind == .image })
@@ -151,12 +168,44 @@ private let video = Task { try await makeVideo() }
   let old = try #require(h.player.currentItem)
   let item = AVPlayerItem(url: try await video.value)
   h.player.replaceCurrentItem(with: item)
-  #expect(await until { old.outputs.isEmpty && item.outputs.count == 1 })
-  #expect(VideoRegistry.shared.output(h.id) === item.outputs.first)
+  // Новый output виден render thread'у, когда загружен поворот дорожки (решение I2 ревью Task 4) — ждать и его.
+  #expect(await until { old.outputs.isEmpty && item.outputs.count == 1 && VideoRegistry.shared.output(h.id) === item.outputs.first })
   #expect(h.next() && h.frame.quads.count == 1)          // реестр сменился — пересборка; прежний кадр, пока нет нового
   h.player.replaceCurrentItem(with: nil)
   #expect(await until { item.outputs.isEmpty && VideoRegistry.shared.output(h.id) == nil })
   #expect(h.next() && h.frame.quads.isEmpty)
+}
+
+/// Решение I1 ревью Task 4: сцена ушла целиком (ElementStore рушится без willFree) — deinit бокса снимает запись, main
+/// снимает output с item'а; сцена, плеер и output освобождаются.
+@MainActor @Test func releasingSceneReleasesVideoEntryAndPlayer() async throws {
+  weak var scene: Scene?
+  weak var player: AVPlayer?
+  weak var output: AVPlayerItemVideoOutput?
+  var id: UInt32 = 0
+  do {
+    let h = try await VideoHarness()
+    id = h.id
+    scene = h.scene
+    player = h.player
+    output = VideoRegistry.shared.output(id)
+    #expect(output != nil)
+  }
+  #expect(await until { scene == nil && player == nil && output == nil })
+  #expect(!VideoRegistry.shared.contains(id))
+}
+
+/// Решение I2 ревью Task 4: дорожка 64×32 с поворотом 90° — кадр на экране 32×64 (портрет), `.fit` в 32×64 занимает
+/// всю рамку; uv — в осях текстуры, квад транспонирует их (бит в slot).
+@MainActor @Test func rotatedTrackShowsPortrait() async throws {
+  let h = try await VideoHarness(url: try await rotatedVideo(90), size: SIMD2(32, 64), gravity: .fit)
+  await h.seek(0.1)
+  #expect(await until { h.next(); return h.frame.quads.count == 1 })
+  let r = try #require(h.store.videos.resolve(h.id, time: 0))
+  #expect(r.size == SIMD2(32, 64) && r.turns == 1)
+  let q = h.frame.quads[0]
+  #expect(q.origin == .zero && q.size == SIMD2(32, 64) && q.slot == r.slot | QuadInstance.transposeUV)
+  #expect(q.uv0 == SIMD2(0, 1) && q.uv1 == SIMD2(1, 0))
 }
 
 #if targetEnvironment(simulator)
@@ -187,4 +236,40 @@ func videoPixelsFollowPlayerTime() async throws {
   let p = ImagePayload.encode(id: id, fit: true, video: true)
   #expect(ImagePayload.decode(p) == (id, true) && ImagePayload.isVideo(p) && !ImagePayload.isAnimated(p))
   #expect(!ImagePayload.isVideo(ImagePayload.encode(id: id, fit: true, animated: true)))
+}
+
+private func looks(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8), _ c: [UInt8]) -> Bool {
+  func on(_ v: UInt8, _ want: UInt8) -> Bool { want == 255 ? v > 150 : v < 60 }
+  return on(p.b, c[0]) && on(p.g, c[1]) && on(p.r, c[2])
+}
+
+/// Пиксели повёрнутой дорожки на Mac (решение I2 ревью Task 4). 90° по часовой: сверху красный, снизу слева зелёный,
+/// справа синий; 270°: сверху слева синий, справа зелёный, снизу красный. `.fit` 32×64 — весь портрет; `.fill` 32×32 —
+/// его средняя половина по высоте (обрезка — по повёрнутому размеру).
+@MainActor @Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"), arguments: [90.0, 270.0])
+func rotatedTrackPixels(_ degrees: Double) async throws {
+  let renderer = try Renderer(context: MetalContext.make())
+  let h = try await VideoHarness(url: try await rotatedVideo(degrees), size: SIMD2(32, 64), gravity: .fit, store: renderer.images)
+  func render(_ snap: FrameSnapshot, _ size: (Int, Int), time: Double) throws -> Pixels {
+    try PixelHarness.render(size: size, renderer: renderer) { list in
+      DisplayListBuilder.build(snap, images: renderer.images, time: time, into: &list)
+    }
+  }
+  await h.seek(0.1)
+  func fitOK(_ p: Pixels) -> Bool {
+    degrees == 90
+      ? looks(p[16, 16], red) && looks(p[8, 48], green) && looks(p[24, 48], blue)
+      : looks(p[8, 16], blue) && looks(p[24, 16], green) && looks(p[16, 48], red)
+  }
+  #expect(try await until { try fitOK(render(h.scene.source.snapshot, (32, 64), time: CACurrentMediaTime())) })
+  var fill = FrameSnapshot()
+  fill.viewport = SIMD2(32, 32)
+  fill.ops = [FrameSnapshot.Op(kind: .image, node: 0, paint: ImagePayload.encode(id: h.id, fit: false, video: true),
+                               opacity: 1, frame: Rect(x: 0, y: 0, width: 32, height: 32))]
+  let p = try render(fill, (32, 32), time: 0)                    // тот же кадр; видна полоса y 16…48 портрета
+  if degrees == 90 {
+    #expect(looks(p[16, 6], red) && looks(p[8, 26], green) && looks(p[24, 26], blue))
+  } else {
+    #expect(looks(p[8, 6], blue) && looks(p[24, 6], green) && looks(p[16, 26], red))
+  }
 }
