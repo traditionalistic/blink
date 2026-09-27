@@ -87,7 +87,7 @@ private func mid(_ r: Rect) -> SIMD2<Float> { r.origin + r.size / 2 }
   let log = Log()
   let s = Scene(viewport: SIMD2(300, 100))
   s.setContent(VStack(alignment: .leading, spacing: 0) {
-    Text("сайт").link("a").frame(width: 300).onLinkTap { log.opened.append($0) }
+    HStack(spacing: 0) { Text("сайт").link("a").flexGrow(1) }.onLinkTap { log.opened.append($0) }   // текст шире глифов
     Spacer()
   }.environment(\.layoutDirection, .rightToLeft))
   s.commit()

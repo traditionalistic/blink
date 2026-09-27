@@ -473,6 +473,7 @@ public struct RenderTree: Sendable {
     let model = modelLayout(i)
     guard model != p else { return }
     var present = layoutProps[n]
+    present.frameFlags = p.frameFlags   // неанимируемое: сразу
     var k = 0
     while k < AnimatableProperty.layoutCases.count {
       let prop = AnimatableProperty.layoutCases[k]

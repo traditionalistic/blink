@@ -3,7 +3,7 @@ import Testing
 
 @UIActor private final class Clock { var now = 0.0 }
 
-/// Три полосы 10, 20, 30 подряд в строке шириной 100.
+/// Три полосы 10, 20, 30 подряд (стек 60) у leading-края строки шириной 100.
 private struct Row: View {
   var body: some View {
     HStack(spacing: 0) {
@@ -11,18 +11,18 @@ private struct Row: View {
       Rectangle(fill: .white).frame(width: 20)
       Rectangle(fill: .white).frame(width: 30)
     }
-    .frame(width: 100, height: 10)
+    .frame(width: 100, height: 10, alignment: .leading)
   }
 }
 
-/// Столбец 100 × 20 с выравниванием leading: полоса 30 и такая же с отступом leading 12.
+/// Столбец (42 × 20) с выравниванием leading у leading-края рамки 100 × 20: полоса 30 и такая же с отступом leading 12.
 private struct Column: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Rectangle(fill: .white).frame(width: 30, height: 10)
       Rectangle(fill: .white).frame(width: 30, height: 10).padding(Insets(leading: 12))
     }
-    .frame(width: 100, height: 20)
+    .frame(width: 100, height: 20, alignment: .leading)
   }
 }
 
@@ -52,11 +52,11 @@ private struct Mover: View {
   s.updateEnvironment { $0.layoutDirection = .rightToLeft }
   s.setContent(Row())
   s.commit()
-  let stack = s.tree.children(of: s.tree.children(of: s.root)[0])[0]
-  #expect(xs(s, stack) == [90, 70, 40])
+  let row = s.tree.children(of: s.root)[0], stack = s.tree.children(of: row)[0]
+  #expect(xs(s, row) == [40] && xs(s, stack) == [50, 30, 0])   // стек у правого края рамки: полосы на 90, 70, 40
   s.updateEnvironment { $0.layoutDirection = .leftToRight }
   s.commit()
-  #expect(xs(s, stack) == [0, 10, 30])
+  #expect(xs(s, row) == [0] && xs(s, stack) == [0, 10, 30])
 }
 
 @Test @UIActor func alignmentAndPaddingMirror() {
@@ -64,8 +64,8 @@ private struct Mover: View {
   s.updateEnvironment { $0.layoutDirection = .rightToLeft }
   s.setContent(Column())
   s.commit()
-  let stack = s.tree.children(of: s.tree.children(of: s.root)[0])[0]
-  #expect(xs(s, stack) == [70, 58])                         // leading — справа; padding 42 шириной
+  let column = s.tree.children(of: s.root)[0], stack = s.tree.children(of: column)[0]
+  #expect(xs(s, column) == [58] && xs(s, stack) == [12, 0])  // leading — справа (полоса на 70); padding 42 шириной
   #expect(xs(s, s.tree.children(of: stack)[1]) == [0])      // отступ leading 12 — справа от полосы
 }
 
@@ -74,8 +74,8 @@ private struct Mover: View {
   s.setContent(VStack(spacing: 0) { Row(); Row().environment(\.layoutDirection, .rightToLeft) })
   s.commit()
   let rows = s.tree.children(of: s.tree.children(of: s.root)[0])
-  #expect(xs(s, s.tree.children(of: rows[0])[0]) == [0, 10, 30])
-  #expect(xs(s, s.tree.children(of: rows[1])[0]) == [90, 70, 40])
+  #expect(xs(s, rows[0]) == [0] && xs(s, s.tree.children(of: rows[0])[0]) == [0, 10, 30])
+  #expect(xs(s, rows[1]) == [40] && xs(s, s.tree.children(of: rows[1])[0]) == [50, 30, 0])
 }
 
 @Test @UIActor func horizontalScrollContentStartsAtTheRightInRightToLeft() {

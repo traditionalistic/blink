@@ -112,20 +112,28 @@ extension View {
   public func padding(_ insets: Insets) -> _PaddingModifier<Self> { .init(insets: insets, content: self) }
   public func padding(_ all: Float = 16) -> _PaddingModifier<Self> { padding(Insets(all: all)) }
 
-  /// Фиксированный размер по заданным осям (Flutter ConstrainedBox: ребёнок принуждается).
-  public func frame(width: Float? = nil, height: Float? = nil) -> _FrameModifier<Self> {
-    var l = LayoutProps()
-    if let w = width { l.minSize.x = w; l.maxSize.x = w }
-    if let h = height { l.minSize.y = h; l.maxSize.y = h }
+  /// Фиксированный размер по заданным осям (как у SwiftUI, решение 1 плана 16): рамка этого размера, ребёнку —
+  /// предложение до него (не принуждение), ребёнок встаёт в рамке по `alignment`. Незаданная ось — насквозь.
+  public func frame(width: Float? = nil, height: Float? = nil, alignment: Alignment = .center) -> _FrameModifier<Self> {
+    frame(minWidth: width, maxWidth: width, minHeight: height, maxHeight: height, alignment: alignment)
+  }
+  /// Границы рамки (как у SwiftUI): по оси с заданной границей рамка берёт предложение родителя, зажатое в
+  /// [min, max] (незаданная граница — размер ребёнка), ребёнку предлагает то же без минимума. `maxWidth: .infinity` —
+  /// вся предложенная ширина. В main-оси стека предложения нет (Flutter): там рамка обнимает ребёнка в [min, max] —
+  /// растянуть по main — `.flexGrow`. nil — граница не задана.
+  public func frame(minWidth: Float? = nil, maxWidth: Float? = nil, minHeight: Float? = nil, maxHeight: Float? = nil,
+                    alignment: Alignment = .center) -> _FrameModifier<Self> {
+    typealias F = LayoutProps.FrameFlag
+    var l = LayoutProps(alignment: alignment.simd)
+    if let v = minWidth { l.minSize.x = v; l.frameFlags |= F.minX }
+    if let v = maxWidth { l.maxSize.x = v; l.frameFlags |= F.maxX }
+    if let v = minHeight { l.minSize.y = v; l.frameFlags |= F.minY }
+    if let v = maxHeight { l.maxSize.y = v; l.frameFlags |= F.maxY }
     return .init(layout: l, content: self)
   }
-  public func frame(minWidth: Float = 0, maxWidth: Float = .infinity, minHeight: Float = 0, maxHeight: Float = .infinity) -> _FrameModifier<Self> {
-    .init(layout: LayoutProps(minSize: SIMD2(minWidth, minHeight), maxSize: SIMD2(maxWidth, maxHeight)), content: self)
-  }
-  /// Доля свободного места по main-оси родительского стека. Модификаторы — ноды: стек видит flex только у прямого
-  /// ребёнка, поэтому `.flexGrow` ставьте ПОСЛЕДНИМ (снаружи) — `.opacity(…)`, `.background(…)`, жест и прочие обёртки
-  /// после него прячут flex от стека. ponytail: сквозной flex через обёртки отложен (нужна передача constraints ребёнку
-  /// обёртки; подпроект 16).
+  /// Доля свободного места по main-оси родительского стека. Стек видит flex и сквозь однодетные обёртки (`.opacity`,
+  /// `.background`, `.padding`, жесты — решение 2 плана 16): `.flexGrow(1).opacity(x)` ≡ `.opacity(x).flexGrow(1)`.
+  /// Через `.frame(…)` с заданными границами flex не проходит — рамка задаёт размер сама.
   public func flexGrow(_ grow: Float = 1) -> _FrameModifier<Self> { .init(layout: LayoutProps(flexGrow: grow), content: self) }
 
   public func opacity(_ value: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(opacity: value), content: self) }

@@ -10,7 +10,7 @@ private struct Panel: View {
       Rectangle(fill: taps == 0 ? .black : .white).frame(width: 40, height: 40)
         .onTapGesture { taps += 1 }
     }
-    .frame(width: 100, height: 100)
+    .frame(width: 100, height: 100, alignment: .topLeading)
     .onLongPressGesture { holds += 1 }
   }
 }

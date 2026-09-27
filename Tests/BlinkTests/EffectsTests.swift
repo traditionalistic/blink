@@ -45,7 +45,7 @@ private struct Probe: _Island {
   let off = ZStack(alignment: .topLeading) {
     Rectangle(fill: .white).frame(width: 10, height: 10).offset(x: 105, y: 0)
   }
-  .frame(width: 100, height: 100)
+  .frame(width: 100, height: 100, alignment: .topLeading)
   #expect(!snapshot(off).ops.contains { $0.kind == .rect })
   let blurred = snapshot(off.blur(radius: 4))
   #expect(blurred.ops.map(\.kind) == [.pushGroup, .rect, .popGroup] && blurred.effects[0].blur == 4)

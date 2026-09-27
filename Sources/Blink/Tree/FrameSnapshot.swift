@@ -390,7 +390,7 @@ public enum SnapshotBuilder {
       if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
          p.fill.a > 0 || s.hasVisiblePalette, box.intersects(drawClip) {
         // Блок глифов сдвигается в рамке по выравниванию (решение 3 плана 15), когда она шире текста (flexGrow,
-        // .frame(width:)): k — доля свободного места слева. Прежний RTL-сдвиг (решение 3 плана 10) — случай k = 1
+        // жёсткие constraints): k — доля свободного места слева. Прежний RTL-сдвиг (решение 3 плана 10) — случай k = 1
         // (rightToLeft, alignment по умолчанию .leading). Поля props читаются на месте и только здесь: копия props на
         // каждый текст — retain строки и спанов (аудит производительности плана 15).
         var frame = frame

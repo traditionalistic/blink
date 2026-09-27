@@ -216,23 +216,20 @@ struct ChatScreen: View {
     }
   }
 
-  /// Шапка на всю ширину: Spacer'ы по бокам — `.frame(maxWidth: .infinity)` в Blink не растягивает (ConstrainedBox
-  /// Flutter: ребёнок в свободных constraints остаётся своего размера), и бар был шириной с текст — заслон тоже (I3).
+  /// Шапка на всю ширину (`.frame(maxWidth: .infinity)`, решение 1 плана 16): бар шириной с текст дал бы и заслон
+  /// шириной с текст (I3).
   private var header: some View {
-    HStack(spacing: 0) {
-      Spacer()
-      VStack(spacing: 2) {
-        Text("Blink").font(Font(size: 17, weight: 600))
-        if let opened {
-          Text("открыто: \(opened)").lineLimit(1).foregroundColor(palette.secondaryText)
-        } else if typing {
-          HStack(spacing: 4) { Text("печатает").foregroundColor(palette.secondaryText); TypingDots(color: palette.secondaryText) }
-        } else {
-          Text("в сети").foregroundColor(palette.secondaryText)
-        }
+    VStack(spacing: 2) {
+      Text("Blink").font(Font(size: 17, weight: 600))
+      if let opened {
+        Text("открыто: \(opened)").lineLimit(1).foregroundColor(palette.secondaryText)
+      } else if typing {
+        HStack(spacing: 4) { Text("печатает").foregroundColor(palette.secondaryText); TypingDots(color: palette.secondaryText) }
+      } else {
+        Text("в сети").foregroundColor(palette.secondaryText)
       }
-      Spacer()
     }
+    .frame(maxWidth: .infinity)
     .padding(Insets(top: 8, leading: 16, bottom: 8, trailing: 16))
     .background(.bar)
     .contentShape()   // фон касаний не заслоняет: без заслона долгое нажатие и прокрутка шли бы ленте под баром (I3)
@@ -240,8 +237,6 @@ struct ChatScreen: View {
 
   private var composer: some View {
     HStack(spacing: 10) {
-      // flexGrow ПОСЛЕДНИМ: он должен остаться на прямом ребёнке HStack'а — модификатор поверх (opacity — свой
-      // .zstack) иначе прячет его на уровень глубже, и стек делит место как без flex-детей (поле не растёт).
       ChatFieldIsland(text: draft) { draft = $0 }
         .frame(height: 36)
         .opacity(menu == nil ? 1 : 0.35)

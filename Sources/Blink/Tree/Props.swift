@@ -29,18 +29,25 @@
   }
 }
 
-/// 48 байт. Какие поля читает какой kind — см. Layout.swift; остальные игнорируются.
+/// 49 байт (stride 56). Какие поля читает какой kind — см. Layout.swift; остальные игнорируются.
 @frozen public struct LayoutProps: Equatable, Sendable {
-  public var minSize: SIMD2<Float>      // frame: нижняя граница собственных constraints
+  public var minSize: SIMD2<Float>      // frame: нижняя граница (без флагов — собственных constraints, Flutter)
   public var maxSize: SIMD2<Float>      // frame: верхняя граница (.infinity = нет)
-  public var alignment: SIMD2<Float>    // zstack: обе оси; hstack/vstack: cross-ось. 0 leading/top, 0.5 center, 1 trailing/bottom
+  public var alignment: SIMD2<Float>    // zstack, frame с флагами: обе оси; hstack/vstack: cross-ось. 0 leading/top, 0.5 center, 1 trailing/bottom
   public var padding: Insets            // padding
   public var spacing: Float             // hstack/vstack
   public var flexGrow: Float            // ребёнок hstack/vstack: доля свободного места по main-оси
+  /// frame: какие границы заданы (`FrameFlag`, решение 1 плана 16). Ось с флагом — предложение как у SwiftUI, без
+  /// флагов — прежний Flutter-ConstrainedBox (императивные frame-ноды, `.flexGrow`).
+  public var frameFlags: UInt8
+  public enum FrameFlag {
+    public static let minX: UInt8 = 1, maxX: UInt8 = 2, minY: UInt8 = 4, maxY: UInt8 = 8
+  }
   public init(minSize: SIMD2<Float> = .zero, maxSize: SIMD2<Float> = SIMD2(.infinity, .infinity),
-              alignment: SIMD2<Float> = .zero, padding: Insets = .zero, spacing: Float = 0, flexGrow: Float = 0) {
+              alignment: SIMD2<Float> = .zero, padding: Insets = .zero, spacing: Float = 0, flexGrow: Float = 0,
+              frameFlags: UInt8 = 0) {
     self.minSize = minSize; self.maxSize = maxSize; self.alignment = alignment
-    self.padding = padding; self.spacing = spacing; self.flexGrow = flexGrow
+    self.padding = padding; self.spacing = spacing; self.flexGrow = flexGrow; self.frameFlags = frameFlags
   }
 }
 

@@ -109,7 +109,7 @@ private struct ScrolledCard: View {
 /// E4: рендер при scale 2 — фрагмент делит экранную позицию на `u.scale`.
 @Test @UIActor func shapeCutsCorrectlyAtScale2() throws {
   let v = ZStack { Rectangle(fill: .white).frame(width: 40, height: 40) }.frame(width: 40, height: 40).cornerRadius(20).offset(x: 10, y: 10)
-  let s = snapshot(ZStack(alignment: .topLeading) { v }.frame(width: 100, height: 100))
+  let s = snapshot(ZStack(alignment: .topLeading) { v }.frame(width: 100, height: 100, alignment: .topLeading))
   let p = try PixelHarness.render(size: (200, 200), scale: 2) { DisplayListBuilder.build(s, scale: 2, into: &$0) }
   #expect(p[22, 22].r < 10 && p[60, 60].r > 245 && p[60, 22].r > 200 && p[98, 98].r < 10)
 }

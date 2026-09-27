@@ -50,6 +50,29 @@ extension RenderTree {
     return c
   }
 
+  /// Эффективный flexGrow ребёнка стека (решение 2 плана 16): свой, иначе — единственного живого ребёнка обёртки
+  /// (`.zstack` с одним живым ребёнком, `.padding`, `.frame` без флагов и без своих границ — `.flexGrow`), вниз по
+  /// цепочке. Frame-нода без флагов, но с границами (императивный ConstrainedBox) задаёт размер сама — flex ребёнка
+  /// (скролла) через неё не идёт, как раньше. Payload обёртки (жест, доступность, safe area) не мешает. Без
+  /// аллокаций; цепочки короткие.
+  @inline(__always) func effectiveFlexGrow(_ i: Int32) -> Float {
+    var k = Int(i)
+    while true {
+      let g = layoutProps[k].flexGrow
+      if g > 0 { return g }
+      switch nodes[k].kind {
+      case .zstack, .padding: break
+      case .frame:
+        guard layoutProps[k].frameFlags == 0, layoutProps[k].minSize == .zero,
+              layoutProps[k].maxSize == SIMD2(repeating: .infinity) else { return 0 }
+      default: return 0
+      }
+      let c = live(nodes[k].firstChild)
+      guard c != RenderTree.none, live(nodes[Int(c)].nextSibling) == RenderTree.none else { return 0 }
+      k = Int(c)
+    }
+  }
+
   /// RTL (решение 2 плана 10): дети уже расставлены слева направо — отразить их по ширине ноды (у скролла — по ширине
   /// контента, если он шире: первый ребёнок горизонтального — у правого края контента). Порядок стека, выравнивания,
   /// leading/trailing отступов и верхний левый угол обёрток зеркалятся этим одним шагом.
@@ -102,22 +125,62 @@ extension RenderTree {
     return c.constrain(size)
   }
 
+  /// Frame (решение 1 плана 16). Ось без флагов — Flutter ConstrainedBox: свои [min, max], зажатые в constraints
+  /// родителя, ребёнок в 0. Ось с флагами — как у SwiftUI: предложение p = c.max (∞ — «нет предложения»); ребёнку —
+  /// [0, clamp(p, min, max)]; рамка — clamp(p ?? ребёнок, min ?? ребёнок, max ?? ребёнок) (min > max — побеждает min),
+  /// зажатая в c; ребёнок встаёт в ней по alignment. Нет ребёнка — ребёнок нулевого размера.
   private mutating func layoutFrame(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
-    let cc = c.enforcing(min: layoutProps[n].minSize, max: layoutProps[n].maxSize)
+    let l = layoutProps[n]
+    let f = l.frameFlags
+    var cc = c.enforcing(min: l.minSize, max: l.maxSize)
+    var k = 0
+    while k < 2 {
+      let minBit: UInt8 = k == 0 ? LayoutProps.FrameFlag.minX : LayoutProps.FrameFlag.minY, maxBit = minBit << 1
+      if f & (minBit | maxBit) != 0 {
+        let lo: Float = f & minBit != 0 ? l.minSize[k] : 0, hi: Float = f & maxBit != 0 ? l.maxSize[k] : .infinity
+        cc.min[k] = 0
+        cc.max[k] = max(lo, min(c.max[k], hi))   // c.max = ∞ и hi = ∞ — ∞ (без предложения)
+      }
+      k += 1
+    }
     let child = live(nodes[n].firstChild)
-    guard child != RenderTree.none else { return cc.biggest }
-    assert(live(nodes[Int(child)].nextSibling) == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
-    let cs = layoutNode(child, cc)
-    frames[Int(child)].origin = .zero
-    return cc.constrain(cs)
+    var cs = SIMD2<Float>.zero
+    var size = cc.biggest
+    if child != RenderTree.none {
+      assert(live(nodes[Int(child)].nextSibling) == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
+      cs = layoutNode(child, cc)
+      size = cc.constrain(cs)
+    }
+    guard f != 0 else {
+      if child != RenderTree.none { frames[Int(child)].origin = .zero }
+      return size
+    }
+    var origin = SIMD2<Float>.zero
+    k = 0
+    while k < 2 {
+      let minBit: UInt8 = k == 0 ? LayoutProps.FrameFlag.minX : LayoutProps.FrameFlag.minY, maxBit = minBit << 1
+      if f & (minBit | maxBit) != 0 {
+        let p = c.max[k].isFinite ? c.max[k] : cs[k]
+        let lo = f & minBit != 0 ? l.minSize[k] : cs[k], hi = f & maxBit != 0 ? l.maxSize[k] : cs[k]
+        size[k] = min(max(max(lo, min(p, hi)), c.min[k]), c.max[k])
+        origin[k] = (size[k] - cs[k]) * l.alignment[k]
+      }
+      k += 1
+    }
+    if child != RenderTree.none { frames[Int(child)].origin = origin }
+    return size
   }
 
+  /// ZStack: дети — в ослабленных constraints (min 0). Единственный flex-ребёнок (решение 2 плана 16) — в
+  /// constraints как есть: обёртка `.opacity`/`.background`/жеста над `.flexGrow` отдаёт ему долю стека целиком.
   private mutating func layoutZStack(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
-    let loose = BoxConstraints(min: .zero, max: c.max)
+    let first = live(nodes[n].firstChild)
+    let single = first != RenderTree.none && live(nodes[Int(first)].nextSibling) == RenderTree.none
+    let cc = single && effectiveFlexGrow(first) > 0 ? c : BoxConstraints(min: .zero, max: c.max)
     var size = c.min
-    var child = live(nodes[n].firstChild)
+    var child = first
     while child != RenderTree.none {
-      size = pointwiseMax(size, layoutNode(child, loose))
+      size = pointwiseMax(size, layoutNode(child, cc))
       child = live(nodes[Int(child)].nextSibling)
     }
     size = c.constrain(size)
@@ -143,7 +206,7 @@ extension RenderTree {
     while child != RenderTree.none {
       let k = Int(child)
       count += 1
-      let grow = layoutProps[k].flexGrow
+      let grow = effectiveFlexGrow(child)
       if grow > 0 {
         totalGrow += grow
       } else {
@@ -162,7 +225,7 @@ extension RenderTree {
       child = live(nodes[n].firstChild)
       while child != RenderTree.none {
         let k = Int(child)
-        let grow = layoutProps[k].flexGrow
+        let grow = effectiveFlexGrow(child)
         if grow > 0 {
           var cc = BoxConstraints(min: .zero, max: c.max)
           let share = free * grow / totalGrow

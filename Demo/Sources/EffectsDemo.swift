@@ -7,7 +7,7 @@ struct OverlapPair: View {
       Rectangle(fill: RGBA(r: 0.95, g: 0.3, b: 0.25), radius: 30).frame(width: 60, height: 60)
       Rectangle(fill: RGBA(r: 0.25, g: 0.45, b: 0.95), radius: 30).frame(width: 60, height: 60).offset(x: 30, y: 0)
     }
-    .frame(width: 90, height: 60)
+    .frame(width: 90, height: 60, alignment: .topLeading)   // ZStack 60 × 60 (offset раскладку не трогает) — у левого края
   }
 }
 
