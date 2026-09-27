@@ -223,10 +223,10 @@ struct ChatMenu: Equatable {
   let composerTop: Float
 }
 
-/// Страница просмотра фото (решение 6 плана 16): во весь экран, `.onPinch` — зум вокруг центра касаний, отпустил —
-/// пружина к 1. Тап где угодно на странице закрывает просмотр: фото — `.scaledToFit()` во всю страницу, отдельного
-/// «фона» под letterboxing внутри страницы не выгородить, поэтому тап по нему и тап по чёрной подложке снаружи (края
-/// safe area) закрывают одинаково.
+/// Страница просмотра фото (решение 6 плана 16): во весь экран, `.onPinch` — зум вокруг центра страницы (`scaleEffect`
+/// с якорем по умолчанию; центр касаний `PinchValue.center` не используется), отпустил — пружина к 1. Тап где угодно на
+/// странице закрывает просмотр: фото — `.scaledToFit()` во всю страницу, отдельного «фона» под letterboxing внутри
+/// страницы не выгородить, поэтому тап по нему и тап по чёрной подложке снаружи (края safe area) закрывают одинаково.
 private struct PhotoPage: View, Equatable {
   let message: ChatMessage
   let size: SIMD2<Float>
@@ -314,7 +314,7 @@ struct ChatScreen: View {
     ZStack(alignment: .bottomTrailing) {
       List(messages, estimatedRowHeight: 44) { m in
         Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
-               onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { viewingPhoto = $0 })
+               onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) })
           .onLongPressGesture { openMenu(m) }
           .onAppear { if m.id == oldest { loadOlder() } }
       }
@@ -350,6 +350,7 @@ struct ChatScreen: View {
       feed.typing = { typing = $0 }
       feed.stopOpened = { openedTask?.cancel(); opened = nil }
     }
+    .onDisappear { stopRecording() }   // Task таймера записи сам с экраном не уходит (минор ревью задачи 5)
   }
 
   /// Шапка на всю ширину (`.frame(maxWidth: .infinity)`, решение 1 плана 16): бар шириной с текст дал бы и заслон
@@ -380,9 +381,12 @@ struct ChatScreen: View {
         if recording {
           recordingIndicator
         } else {
+          // Остров всегда над Metal (§11): под меню — приглушён, под просмотром фото — прозрачность 0 (M2 финальной
+          // волны плана 16), иначе набранный текст и каретка висели бы поверх чёрного просмотра. Опасити 0 выводит
+          // остров из кадра: host прячет view (`isHidden`) — касаний он тоже не берёт.
           ChatTextView(text: draft) { draft = $0 }
             .frame(minHeight: 36)
-            .opacity(menu == nil ? 1 : 0.35)
+            .opacity(viewingPhoto != nil ? 0 : (menu == nil ? 1 : 0.35))
             .flexGrow(1)
         }
         trailingButton
@@ -395,7 +399,9 @@ struct ChatScreen: View {
 
   private func replyBar(_ m: ChatMessage) -> some View {
     HStack(spacing: 8) {
-      Text("Ответ: \(m.text)").lineLimit(1).foregroundColor(palette.secondaryText).flexGrow(1)
+      // Как в пузыре — через markdownText: сырой `**`, `` ` `` и `[…](…)` не видны (минор ревью задачи 5).
+      (Text("Ответ: ") + ChatScreen.markdownText(m.text, accent: palette.accent)).lineLimit(1)
+        .foregroundColor(palette.secondaryText).flexGrow(1)
       Text("✕").padding(6).onTapGesture { replyTo = nil }.accessibilityLabel("Отменить ответ")
     }
     .padding(Insets(top: 6, leading: 12, bottom: 0, trailing: 12))
@@ -413,8 +419,13 @@ struct ChatScreen: View {
         .frame(width: 36, height: 36)
         .background(recording ? RGBA(r: 0.96, g: 0.24, b: 0.2, a: 1) : RGBA(r: 0.23, g: 0.48, b: 0.96, a: 1), cornerRadius: 18)
         .onLongPressGesture(minimumDuration: 0.3, perform: { startRecording() },
-                            onChanged: { v in cancelArmed = v.translation.x < -100 },
-                            onEnded: { _ in cancelArmed ? cancelRecording() : sendVoice() })
+                            onChanged: { v in
+                              // Пишем только смену (M3 финальной волны): запись @State пересобирает весь экран.
+                              let armed = v.translation.x < -100
+                              if armed != cancelArmed { cancelArmed = armed }
+                            },
+                            // Отмена системой (звонок, Центр управления) — не «отпустил» (M4 финальной волны плана 16).
+                            onEnded: { v in v.isCancelled || cancelArmed ? cancelRecording() : sendVoice() })
         .accessibilityLabel("Голосовое сообщение")
     } else {
       ZStack { Text("↑").font(Font(size: 18, weight: 700)) }
@@ -509,6 +520,15 @@ struct ChatScreen: View {
     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = ChatMenu(message: m, frame: f, composerTop: top) }
   }
 
+  /// Просмотр фото (M2 финальной волны плана 16): скрытое под ним поле отдаёт клавиатуру — иначе она закрывала бы низ
+  /// просмотра, а набор шёл бы в невидимое поле. Острова вне кадра `updateUIView` не получают, поэтому — через UIKit.
+  private func openPhoto(_ m: ChatMessage) {
+    viewingPhoto = m
+    Task { @MainActor in
+      UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+  }
+
   private func closeMenu() {
     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = nil }
   }
@@ -567,6 +587,7 @@ struct ChatScreen: View {
     stopRecording()
     messages.append(ChatMessage(id: next, text: label, outgoing: true))
     next += 1
+    replyTo = nil   // как send(): ответ ушёл вместе с сообщением
     scroller.scrollTo(edge: .bottom, animated: false)
   }
 
@@ -595,8 +616,7 @@ struct ChatScreen: View {
   }
 
   /// Markdown-источники (план 15, решение 7): **жирный**, *курсив*, `код`, [ссылка](url) и упоминание `@Имя` —
-  /// вперемешку, чтобы `markdownText` шейпила все виды спанов. «Ок» (i % 6 == 3) и «👍» — как раньше, без разметки:
-  /// `Demo/Maestro/chat.yaml` держит `longPressOn: "Ок · 1059"` (1059 % 6 == 3) — менять текст этой фразы нельзя.
+  /// вперемешку, чтобы `markdownText` шейпила все виды спанов. «Ок» (i % 6 == 3) и «👍» — как раньше, без разметки.
   nonisolated static func text(_ i: Int) -> String {
     let phrases = ["Привет, @Иван! Ты видел **новый** релиз?", "Как дела? *Расскажи*, если будет время",
                    "Смотри — [Blink](https://github.com) на `Metal`, без UIKit. Длинное сообщение, чтобы строка переносилась и высота пузыря расходилась с оценкой",
