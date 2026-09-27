@@ -47,7 +47,7 @@
 - Аллокации: прежние asserts не меняются (тихий commit 0 malloc, `text 2k`/`text rich 2k` warm 0, `anim 2k *`, `list 100k a11y`, `clip 2k`, `effects 2k`, `chat 1k`). Раскладка — без аллокаций, индексные циклы.
 - Смена семантики frame (решение 1) может сдвинуть существующие раскладки. Каждый изменённый тест исполнитель перечисляет в отчёте с причиной (SwiftUI-паритет). Демо и Maestro-flows должны пройти.
 - Бюджет на устройстве (спек §1): UIActor ≤ 4 мс, render ≤ 3 мс; asserts времени — только на устройстве (исключение `chat 1k` prepend на Mac — как было).
-- Команды — как в плане 14 (`TEST`, `TEST-IOS`, `BENCH`, `DEMO`, `MAESTRO`): `docs/superpowers/plans/2026-09-26-environment-geometry.md`, Global Constraints. Реальные касания XCTest не синтезирует. Распознаватели проверяются вызовом delegate-методов и обработчиков, как в `HostViewTests`. Сценарии — Maestro (`swipe`, `longPressOn`, `doubleTapOn`, pinch Maestro не умеет — только unit).
+- Команды — как в плане 14 (`TEST`, `TEST-IOS`, `DEMO`, `MAESTRO`): `docs/superpowers/plans/2026-09-26-environment-geometry.md`, Global Constraints. `BENCH` — без покрытия кода (с ним Release инструментирован, и оптимизатор оставляет копии `RenderTree` в layout: времена раскладки на Mac завышены в 2.4–4 раза; решение ревью задачи 2): `BENCH` = `xcodebuild test -scheme Blink -destination 'platform=macOS' -configuration Release ENABLE_TESTABILITY=YES -enableCodeCoverage NO -derivedDataPath .build/dd-rel -only-testing:BlinkBenchmarks 2>&1 | grep -E " ms|allocs|quads|layers|passed|failed|error"`. Реальные касания XCTest не синтезирует. Распознаватели проверяются вызовом delegate-методов и обработчиков, как в `HostViewTests`. Сценарии — Maestro (`swipe`, `longPressOn`, `doubleTapOn`, pinch Maestro не умеет — только unit).
 - Коммиты: `git commit -m "<type>: <what>" -m "Co-Authored-By: <модель исполнителя> <noreply@anthropic.com>"`; с падающим тестом не коммитить.
 - Стиль: doc-комментарии по-русски; осознанные потолки — `ponytail:` с апгрейд-путём; индексные `while`-циклы на горячих путях; `@State` в тестах — `private`; `rm`/`cp` — `/bin/rm`, `/bin/cp`; SourceKit устаревает — верить `xcodebuild`.
 
@@ -74,9 +74,9 @@
    - `UIViewRepresentable` получает `@MainActor func sizeThatFits(_ proposal: SIMD2<Float>, uiView: UIViewType) -> SIMD2<Float>?` (по умолчанию nil — заполняет). `_Island` — `_sizeThatFits`.
    - Host зовёт его:
      - после `_updateView`;
-     - когда у острова сменилась ширина рамки;
+     - когда у острова сменилась предложенная ширина;
      - по `BlinkIsland.invalidateSize(_ view: UIView)` — статический вызов, который ищет host вверх по superview.
-   - Предложение — `(ширина рамки острова, ∞)`. Результат уходит `scene.setIslandSize(id, size)` (UIActor).
+   - Предложение — `(предложенная ширина, ∞)`: `c.max.x` листа из layout (`IslandItem.proposal`), ∞ — ширина host'а (поправка ревью задачи 2: ширина рамки запирала остров по ширине текста в первом ответе). Результат уходит `scene.setIslandSize(id, size)` (UIActor).
    - `RenderTree`: размер острова по id. Лист `.island` с размером — `c.constrain(size)`, без размера — `c.biggest`.
    - Смена размера — relayout следующего commit'а (кадр задержки, ponytail).
    - Удаление острова снимает размер.
