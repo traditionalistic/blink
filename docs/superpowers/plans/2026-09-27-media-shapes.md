@@ -22,7 +22,7 @@
 - §3 потоки: render thread решает, рисовать ли кадр;
 - §10 картинки: декод в фоне, бюджет, вытеснение.
 
-Подпроекты 1–16 в `main`. Используются:
+Подпроекты 1–16 в `main` (6fe49ba). Используются:
 - `RectInstance`, `QuadInstance`, `rect_fragment`, `quad_fragment`;
 - `DisplayListBuilder` (`.rect`, `.image`);
 - `ImageStore`, `DecodeQueue`, `TextureTable`, `ImageRegistry`, `Image`;
@@ -37,7 +37,8 @@
 - Аллокации: прежние asserts не меняются. Кадр с анимированной картинкой или видео на тёплом пути — без аллокаций: текстуры переиспользуются, пул и кэш.
 - Шейдеры: инстанс `RectInstance` остаётся 112 байт — новые поля только в `_pad1/_pad2` и в кодировке `gradientAxis`. Пиксельные тесты — только на Mac, на симуляторе нет bindless.
 - Бюджет на устройстве (спек §1): UIActor ≤ 4 мс, render ≤ 3 мс. Asserts времени — только на устройстве.
-- Команды — как в плане 14 (`TEST`, `TEST-IOS`, `BENCH`, `DEMO`, `MAESTRO`): `docs/superpowers/plans/2026-09-26-environment-geometry.md`, Global Constraints.
+- `PaintProps` заполнен (128 байт, свободен 1 байт): поля дуги `trimFrom`/`trimTo` (2 × Float) растят его до 144 — решение контроллера до исполнения. Assert stride обновить на 144, BENCH snapshot/declarative/anim сравнить до и после.
+- Команды `TEST`, `TEST-IOS`, `DEMO`, `MAESTRO` — как в плане 14 (`docs/superpowers/plans/2026-09-26-environment-geometry.md`, Global Constraints). `BENCH` — только с `-enableCodeCoverage NO`: `xcodebuild test -scheme Blink -destination 'platform=macOS' -configuration Release ENABLE_TESTABILITY=YES -enableCodeCoverage NO -derivedDataPath .build/dd-rel -only-testing:BlinkBenchmarks 2>&1 | grep -E " ms|allocs|quads|layers|passed|failed|error"`. Схема по умолчанию собирает Release с покрытием, и цифры искажены.
 - Коммиты: `git commit -m "<type>: <what>" -m "Co-Authored-By: <модель исполнителя> <noreply@anthropic.com>"`; с падающим тестом не коммитить.
 - Стиль:
   - doc-комментарии по-русски;
@@ -94,7 +95,7 @@
 ```
 Sources/Blink/View/Shapes.swift            (create) Circle, Capsule, RoundedRectangle, fill/stroke/trim, LinearGradient, AngularGradient
 Sources/Blink/View/Modifiers.swift         (modify) shadow, border, background(gradient)
-Sources/Blink/Tree/Props.swift             (modify) PaintProps.trimFrom/trimTo? (или отдельные поля) — в пределах stride 128
+Sources/Blink/Tree/Props.swift             (modify) PaintProps.trimFrom/trimTo (stride 144)
 Sources/Blink/Tree/AnimationTable.swift    (modify) AnimatableProperty.trimTo
 Sources/Blink/Render/Instances.swift       (modify) RectInstance trimFrom/trimTo вместо _pad
 Sources/Blink/Render/Shaders.metal         (modify) дуга, угловой градиент
@@ -138,7 +139,7 @@ docs/superpowers/specs/2026-09-18-blink-architecture-design.md (modify) §6, §1
 - **Interfaces:**
   - `RectInstance.trimFrom/trimTo`;
   - `gradientAxis 3`;
-  - `PaintProps` — поля дуги в padding-байтах, `stride` 128 проверить;
+  - `PaintProps.trimFrom/trimTo` (stride 144, см. Global Constraints);
   - `AnimatableProperty.trimTo` — последний case, `count` +1;
   - `Circle().trim(from:to:)`, `.stroke(AngularGradient(colors:), lineWidth:)`.
 - **Tests:**
