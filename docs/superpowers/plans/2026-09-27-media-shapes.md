@@ -59,11 +59,12 @@
      - `RoundedRectangle(cornerRadius:)`.
    - Модификаторы фигур `.fill(_ color | gradient)` и `.stroke(_ color, lineWidth:)` возвращают фигуру (Equatable-лист). `stroke` — `borderWidth/borderColor` при прозрачной заливке.
 2. **Дуга и конический градиент.**
-   - `RectInstance._pad1/_pad2` становятся `trimFrom`/`trimTo`, доли от 0 до 1 по часовой от 12 часов. `trimTo − trimFrom < 1` включает дугу. Только для фигуры-обводки: у заливки дуга — сектор, ponytail.
-   - `gradientAxis == 3` — угловой градиент: `color0` на 12 часах, к `color1` по часовой, со смещением на `trimFrom` для колец.
+   - `RectInstance._pad1/_pad2` становятся `trimFrom`/`trimTo`, доли от 0 до 1 по часовой от 3 часов (ось +x), как у SwiftUI (решение контроллера после ревью Task 2; было — от 12 часов). `trimTo − trimFrom < 1` включает дугу. Только для фигуры-обводки: у заливки дуга — сектор, ponytail.
+   - `gradientAxis == 3` — угловой градиент рамки: `borderColor` на 3 часах, к `fill2` (`color1`) по часовой. Как у SwiftUI, привязан к форме, а не к `trim`: смещения на `trimFrom` нет (решение контроллера после ревью Task 2).
+   - Кольцо от 12 часов — как в SwiftUI: `.rotationEffect(.degrees(-90))`.
    - API: `Circle().trim(from:to:)`, `.stroke(AngularGradient(colors: [a, b]), lineWidth:)`.
    - Анимируются: `trimTo` — новое `AnimatableProperty` (кольцо прогресса), цвета и ширина — как раньше.
-   - SDF дуги в `rect_fragment`: угол пикселя относительно центра, альфа 0 вне [from, to]. Концы плоские, скругление концов — ponytail.
+   - SDF дуги в `rect_fragment`: клин [from, to] полуплоскостями лучей-концов и биссектрисы дуги (без неё у клина или зазора уже пикселя — «призрак» напротив), альфа 0 вне него. Концы плоские, скругление концов — ponytail.
 3. **Анимированные картинки.**
    - `AnimatedImage(_ source: ImageSource)` — лист `.image` с флагом «анимированная» в payload: бит 30.
    - `ImageStore` декодирует все кадры и их задержки (`kCGImagePropertyGIFDictionary`/`APNG`/`WebP`, `DelayTime`). Даунсэмплинг — по `maxPixel`. Лимит: ≤ 120 кадров или ≤ 16 МБ на картинку, дальше каждый n-й кадр (ponytail).
@@ -77,13 +78,13 @@
    - Удаление view — output снимается с item'а, запись реестра — тоже.
    - ponytail: звук, AirPlay и PiP — забота приложения (`AVPlayer`).
 5. **Демо.**
-   - Кольца сторис у аватаров в шапке: конический градиент дугой 0…1.
-   - Кольцо загрузки у исходящего фото: `trim`, анимируется до 1.
+   - Кольца сторис у аватаров в шапке: конический градиент дугой 0…1, повёрнутый на −90° (`.rotationEffect(.degrees(-90))`) — шов на 12 часах.
+   - Кольцо загрузки у исходящего фото: `trim`, анимируется до 1; повёрнуто на −90°, чтобы начинаться сверху.
    - Сообщение-GIF: анимированная картинка, сгенерированная демо при запуске через `CGImageDestination` (12 кадров градиента со смещением).
    - Кружок-видео:
      - видео 2 с, записанное демо при первом запуске через `AVAssetWriter` (кадры CoreGraphics) в tmp;
      - `VideoLayer` внутри `.clipShape(.capsule)` 200×200, по тапу — play/pause;
-     - кольцо прогресса вокруг по `currentTime`.
+     - кольцо прогресса вокруг по `currentTime` (повёрнуто на −90°, начало сверху).
    - Карточки: тень и рамка у пузырей-фото.
 
 ## Отложено (не в этом плане)
@@ -143,12 +144,12 @@ docs/superpowers/specs/2026-09-18-blink-architecture-design.md (modify) §6, §1
   - `AnimatableProperty.trimTo` — последний case, `count` +1;
   - `Circle().trim(from:to:)`, `.stroke(AngularGradient(colors:), lineWidth:)`.
 - **Tests:**
-  - пиксели на Mac: дуга 0…0.25 — закрашен только правый верхний квадрант кольца; 0…1 — полное кольцо;
-  - угловой градиент: на 12 часах `color0`, на 6 — середина;
+  - пиксели на Mac: дуга 0…0.25 — закрашен только правый нижний квадрант кольца (от 3 часов), под `.rotationEffect(.degrees(-90))` — правый верхний; 0…1 — полное кольцо;
+  - угловой градиент: на 3 часах `color0`, на 9 — середина;
   - анимация `trimTo` через `withAnimation` едет — запись в `AnimationTable`.
 - **Implement:**
-  - `rect_fragment`: при `trimTo − trimFrom < 1` считать угол `atan2(x, −y)` → [0, 1), маска дуги со сглаживанием 1 px по дуге (на концах);
-  - `gradientAxis 3`: `mix(color0, color1, fract(angle − trimFrom))`;
+  - `rect_fragment`: при `trimTo − trimFrom < 1` — маска клина дуги (полуплоскости концов и биссектрисы) со сглаживанием 1 px на концах;
+  - `gradientAxis 3`: `mix(borderColor, color1, angle)`, angle = `atan2(y, x)` → [0, 1) от 3 часов;
   - DisplayListBuilder переносит поля.
 - **Run:** `TEST`, `TEST-IOS`, `BENCH`. Commit `feat: дуга обводки (trim) и угловой градиент в шейдере`.
 
