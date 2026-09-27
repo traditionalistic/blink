@@ -81,3 +81,50 @@ private struct Probe: _Island {
   let r = Item.resolve(items, in: range)
   #expect(r.map(\.kind) == [.element, .island])
 }
+
+/// Модальный внутри контента скролла (C1 ревью задачи 3): предок-скролл лежит до диапазона (visitScroll пишет его
+/// запись перед контентом), и обычный обход её пропускает бы — но без неё зеркало предка выпало бы из достижимого
+/// дерева хоста вместе со всем модальным поддеревом. `resolve` отдаёт его первой записью — обычной `.scroll`, до
+/// содержимого диапазона; сосед по скроллу ("row") в диапазон не входит и в ответе не появляется.
+@Test @UIActor func resolveKeepsTheEnclosingScrollChainOfANestedModal() throws {
+  let s = scene(ScrollView {
+    VStack {
+      Text("row")
+      VStack { Text("Меню") }.accessibilityAction(.escape) {}.accessibilityAddTraits(.isModal)
+    }
+  })
+  let items = s.source.snapshot.accessibility
+  let range = try #require(Item.modalRange(items))
+  let r = Item.resolve(items, in: range)
+  #expect(r.map(\.kind) == [.scroll, .element])
+  #expect(r[0].kind == .scroll && r[0].container == -1)          // предок — на верхнем уровне host'а
+  #expect(r.filter { $0.kind == .element }.map(\.props.label) == ["Меню"])   // "row" снаружи диапазона отсутствует
+}
+
+/// Двухуровневая вложенность (C1, продолжение): оба скролла-предка приходят по порядку от внешнего к внутреннему,
+/// каждый — обычной записью своего уровня, и хвост диапазона — по-прежнему только содержимое модального.
+@Test @UIActor func resolveKeepsTwoLevelsOfEnclosingScrolls() throws {
+  let s = scene(ScrollView {
+    ScrollView {
+      VStack { Text("Меню") }.accessibilityAction(.escape) {}.accessibilityAddTraits(.isModal)
+    }.frame(height: 40)
+  })
+  let items = s.source.snapshot.accessibility
+  let range = try #require(Item.modalRange(items))
+  let r = Item.resolve(items, in: range)
+  #expect(r.map(\.kind) == [.scroll, .scroll, .element])
+  #expect(r[0].container == -1 && r[1].container == r[0].index)   // внешний скролл держит внутренний
+}
+
+/// Оверлей частично за пределами viewport (M2 ревью задачи 3): `modalRange`/`resolve` не смотрят на геометрию —
+/// culling решило это раньше и безусловно (контейнер вообще не проверяет clip), так что найденный уголок ничего не
+/// меняет в диапазоне.
+@Test @UIActor func modalRangeStillFindsAPartlyOffscreenModal() throws {
+  let s = scene(
+    Text("Меню").accessibilityAction(.escape) {}.accessibilityAddTraits(.isModal)
+      .frame(width: 40, height: 40).offset(x: 190, y: 390)   // viewport 200×400: почти всё поддерево — за экраном
+  )
+  let items = s.source.snapshot.accessibility
+  let range = try #require(Item.modalRange(items))
+  #expect(Item.resolve(items, in: range).map(\.props.label) == ["Меню"])
+}

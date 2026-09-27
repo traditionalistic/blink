@@ -171,15 +171,20 @@ private struct Overlay: View {
   var texts: [String] = []
 }
 
-/// Объявление (решение 6 плана 18): post() с любого потока доходит до main; VoiceOver в тесте выключен — хук видит
-/// вызов до проверки `isVoiceOverRunning`.
-@MainActor
-@Test func announcementHopsToMain() async {
-  let spoken = Spoken()
-  AccessibilityNotification.willPost = { spoken.texts.append($0) }
-  defer { AccessibilityNotification.willPost = nil }
-  await Task.detached { AccessibilityNotification.Announcement("Новое сообщение: hi").post() }.value
-  #expect(await eventuallyOnMain { spoken.texts == ["Новое сообщение: hi"] })
+/// `AccessibilityNotification.willPost` — `@MainActor static var`, общий на весь процесс (I1 ревью задачи 3, тот же
+/// класс гонки, что был у `willPostScreenChanged` до его переноса на host). Тесты Swift Testing по умолчанию идут
+/// параллельно, и второй тест на тот же хук (план 18 добавляет объявление входящих сообщений в задаче 4) подслушал
+/// бы посты этого. У объявления нет host'а — свободная функция, — так что инстанс-хук сюда не переносится; вместо
+/// этого сам сьют идёт по очереди (`.serialized`, как `HostKeyboardTests`/`VideoTests`) и служит общим домом для
+/// будущих тестов на `willPost`, чтобы они серилизовались друг с другом, а не гонялись с этим вслепую.
+@Suite(.serialized) @MainActor struct AnnouncementTests {
+  @Test func announcementHopsToMain() async {
+    let spoken = Spoken()
+    AccessibilityNotification.willPost = { spoken.texts.append($0) }
+    defer { AccessibilityNotification.willPost = nil }
+    await Task.detached { AccessibilityNotification.Announcement("Новое сообщение: hi").post() }.value
+    #expect(await eventuallyOnMain { spoken.texts == ["Новое сообщение: hi"] })
+  }
 }
 
 /// Меню-оверлей модальное (решение 5 плана 18): лента и её скролл под ним не видны VoiceOver; снятие модальности
@@ -246,5 +251,78 @@ private struct ModalDemo: View {
   await Task { @UIActor in scene.setContent(ModalDemo(showModal: false)) }.value
   #expect(await patiently { seen.count == 2 })
   #expect(seen.count == 2 && seen[1] == nil)
+}
+
+/// Модальный в контенте скролла (C1 ревью задачи 3): без цепочки предков (`resolve(_:in:)`) сам скролл выпал бы из
+/// `hostElements`, и VoiceOver не дошёл бы до правильно отфильтрованного содержимого внутри него.
+private struct ScrollModalDemo: View {
+  var showModal: Bool
+  var body: some View {
+    ScrollView {
+      VStack {
+        Text("row")
+        if showModal {
+          VStack { Text("Меню") }.accessibilityAction(.escape) {}.accessibilityAddTraits(.isModal)
+        }
+      }
+    }
+  }
+}
+
+@MainActor
+@Test func modalInsideAScrollIsReachableThroughItsScrollMirror() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(ScrollModalDemo(showModal: false)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 1 })
+  let sv = try #require(view.accessibilityElements?.first as? BlinkScrollView)
+  #expect((sv.accessibilityElements?.first as? UIAccessibilityElement)?.accessibilityLabel == "row")
+  await Task { @UIActor in scene.setContent(ScrollModalDemo(showModal: true)) }.value
+  #expect(await eventuallyOnMain {
+    (view.accessibilityElements?.first as? BlinkScrollView) === sv &&              // тот же скролл — путь вниз жив
+    (sv.accessibilityElements as? [UIAccessibilityElement])?.map(\.accessibilityLabel) == ["Меню"]   // "row" — снаружи диапазона
+  })
+  #expect(view.accessibilityElements?.count == 1)
+}
+
+/// Остров-заглушка на реальном UIView (M1 ревью задачи 3): чтобы проверить, что host убирает его из зеркала, а не
+/// только из вычислений `resolve` (то уже покрыто `modalRangeHidesIslandsAndScrollsOutsideIt` на чистом уровне).
+private struct DemoIsland: _Island {
+  @MainActor func _makeView() -> AnyObject { UIView() }
+  @MainActor func _updateView(_ view: AnyObject) {}
+}
+
+private struct ModalWithIslandDemo: View {
+  var showModal: Bool
+  var body: some View {
+    ZStack {
+      VStack {
+        Text("Лента")
+        DemoIsland().frame(width: 20, height: 20)
+      }
+      if showModal {
+        VStack { Text("Меню") }.accessibilityAction(.escape) {}.accessibilityAddTraits(.isModal)
+      }
+    }
+  }
+}
+
+/// Остров вне модального скрыт от VoiceOver, пока оверлей открыт, и возвращается тем же объектом после снятия (M1
+/// ревью задачи 3) — тот же диапазонный механизм, что у скролла в `modalOverlayExposesOnlyItsSubtree`.
+@MainActor
+@Test func modalOverlayHidesIslandsOutsideItAndRestoresThem() async throws {
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(ModalWithIslandDemo(showModal: false)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 2 })        // Лента, остров
+  let island = try #require(view.islandViews.values.first?.view)
+  await Task { @UIActor in scene.setContent(ModalWithIslandDemo(showModal: true)) }.value
+  #expect(await eventuallyOnMain {
+    (view.accessibilityElements as? [UIAccessibilityElement])?.map(\.accessibilityLabel) == ["Меню"]
+  })
+  #expect(!(view.accessibilityElements ?? []).contains { ($0 as AnyObject) === island })   // остров скрыт
+  await Task { @UIActor in scene.setContent(ModalWithIslandDemo(showModal: false)) }.value
+  #expect(await patiently { (view.accessibilityElements ?? []).contains { ($0 as AnyObject) === island } })
+  #expect(view.accessibilityElements?.count == 2)
 }
 #endif

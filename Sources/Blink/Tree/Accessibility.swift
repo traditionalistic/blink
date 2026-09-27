@@ -99,6 +99,12 @@ extension FrameSnapshot {
     /// контейнера, у которого они есть (своё — первое в списке, host берёт первое). Контейнеров в ответе нет.
     /// `range` (решение 5 плана 18) сужает обход до диапазона модального (`modalRange`): индексы в записях —
     /// абсолютные (`owner`, вложенные контейнеры), поэтому это срез обхода, а не копия отдельного под-массива.
+    /// Цепочка скроллов-предков диапазона (C1 ревью задачи 3): их запись `.scroll` лежит до `range.lowerBound` —
+    /// visitScroll пишет её перед контентом — и обычный обход её пропускает. Без неё зеркало предка
+    /// (`UIScrollView`) осталось бы вне достижимого дерева хоста, а с ним и всё поддерево диапазона, хоть оно и
+    /// вычислено верно: `rebuildAccessibility` находит объекты только среди того, что вернула эта функция. Такие
+    /// записи идут первыми, от внешнего к внутреннему (по возрастанию индекса — вложенность даёт тот же порядок),
+    /// как обычные `.scroll`; на escape / magic tap внутри диапазона не влияют — открытых контейнеров тут нет.
     /// Чистая; main зовёт её при пересборке элементов, не на каждом кадре.
     public static func resolve(_ items: ContiguousArray<AccessibilityItem>, in range: Range<Int>? = nil) -> [AccessibilityItem] {
       var out: [AccessibilityItem] = []
@@ -106,6 +112,13 @@ extension FrameSnapshot {
       var parts: [[String]] = []                             // подписи частей по индексу в out
       var open: [Inherited] = []                             // контейнеры, внутри которых запись k
       var inherit: [(slot: Int, from: Inherited)] = []      // элементы в контейнерах
+      if let range {
+        for k in 0..<range.lowerBound where items[k].kind == .scroll && items[k].end > range.lowerBound {
+          slot[k] = out.count
+          out.append(items[k])
+          parts.append([])
+        }
+      }
       for k in range ?? items.indices {                      // по индексу: запись не копируется целиком (retain полей)
         while let c = open.last, c.end <= k { open.removeLast() }
         switch items[k].kind {
