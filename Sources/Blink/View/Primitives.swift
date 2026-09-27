@@ -77,17 +77,140 @@ public struct Spacer: PrimitiveView, Equatable {
 }
 
 /// Текстовый лист (нода .text). Шрифт (разрешённый по Dynamic Type) и цвет — из окружения (.font/.foregroundColor), лимит строк — свой.
+/// Спаны, выравнивание строк и межстрочный интервал — Task 3 плана 15 (решение 6): спаны — свои (склеены `+`/модификаторами),
+/// выравнивание и интервал — из окружения (`.multilineTextAlignment`/`.lineSpacing`), хвост — свой (`.trailingReserve`).
 /// Equatable: при пересборке родителя равные Text не трогают ноду (setText сравнивает props).
 public struct Text: PrimitiveView, Equatable {
-  public var string: String
-  public var maxLines: Int32 = 0
+  // nonisolated: чистые данные значимого типа — `Text` строят и читают (`+`, модификаторы, тесты) вне @UIActor,
+  // как и `init`/`lineLimit` ниже (были nonisolated уже до Task 3); без этого конформанс `View` (`@UIActor`) выводит
+  // изоляцию на сами поля, и любое обращение к ним вне UIActor (в т.ч. `Text + Text` и тесты Task 3) не собирается.
+  public nonisolated var string: String
+  public nonisolated var maxLines: Int32 = 0
+  /// Атрибуты по UTF-16 диапазонам: непересекающиеся, по возрастанию (инвариант поддерживают `+` и модификаторы).
+  public nonisolated var spans: ContiguousArray<TextSpan> = []
+  /// Место под хвост последней строки (решение 3 плана 15), points; `.trailingReserve(width:height:)`.
+  public nonisolated var reserve: SIMD2<Float> = .zero
   public nonisolated init(_ s: String) { string = s }
   /// 0 — без лимита; последняя строка усекается с «…».
   public nonisolated func lineLimit(_ n: Int) -> Text { var t = self; t.maxLines = Int32(n); return t }
+
+  /// Склеивает строки; спаны второго сдвигаются на длину первого в UTF-16 (решение 6 плана 15). `maxLines`/`reserve`
+  /// результата — от левой части (правые проигрывают, как отдельный текст без хвоста/лимита).
+  public nonisolated static func + (lhs: Text, rhs: Text) -> Text {
+    var t = lhs
+    t.string += rhs.string
+    let shift = lhs.string.utf16.count
+    var shifted = rhs.spans
+    for i in shifted.indices { shifted[i].range = (shifted[i].range.lowerBound + shift)..<(shifted[i].range.upperBound + shift) }
+    t.spans.append(contentsOf: shifted)
+    return t
+  }
+
+  /// Модификатор на весь текст (решение 6 плана 15): промежутки без спанов получают спан с `a`; у существующих
+  /// спанов доливаются только незаданные поля `a` (`fillingUnset`) — внутреннее (более узкое) побеждает. Соседние
+  /// спаны с равными атрибутами склеиваются. Пустая строка — без спанов.
+  fileprivate nonisolated func applyingWholeText(_ a: TextAttributes) -> Text {
+    let end = string.utf16.count
+    var built: ContiguousArray<TextSpan> = []
+    built.reserveCapacity(spans.count + 1)
+    var pos = 0
+    for span in spans {
+      if span.range.lowerBound > pos { built.append(TextSpan(range: pos..<span.range.lowerBound, attributes: a)) }
+      var inner = span.attributes
+      inner.fillingUnset(from: a)
+      built.append(TextSpan(range: span.range, attributes: inner))
+      pos = span.range.upperBound
+    }
+    if pos < end { built.append(TextSpan(range: pos..<end, attributes: a)) }
+    var merged: ContiguousArray<TextSpan> = []
+    for span in built {
+      if let last = merged.indices.last, merged[last].range.upperBound == span.range.lowerBound, merged[last].attributes == span.attributes {
+        merged[last].range = merged[last].range.lowerBound..<span.range.upperBound
+      } else {
+        merged.append(span)
+      }
+    }
+    var t = self
+    t.spans = merged
+    return t
+  }
+
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let env = r.store.environments[Int(r.env)]
     r.text(Self.self, TextProps(view.string, font: env.font.resolved(for: env.dynamicTypeSize), maxLines: view.maxLines,
-                                rightToLeft: env.layoutDirection == .rightToLeft), color: env.foregroundColor)
+                                rightToLeft: env.layoutDirection == .rightToLeft, spans: view.spans, alignment: env.textAlignment,
+                                lineSpacing: env.lineSpacing, trailingReserve: view.reserve), color: env.foregroundColor)
+  }
+}
+
+extension Text {
+  public nonisolated func bold() -> Text { applyingWholeText(TextAttributes(weight: 700)) }
+  public nonisolated func fontWeight(_ weight: Float) -> Text { applyingWholeText(TextAttributes(weight: weight)) }
+  public nonisolated func italic() -> Text { applyingWholeText(TextAttributes(italic: true)) }
+  public nonisolated func monospaced() -> Text { applyingWholeText(TextAttributes(monospaced: true)) }
+  /// Перегрузка на `Text` (решение 6 плана 15): цвет — атрибут всего текста, а не окружение; на экране то же, что
+  /// у `View.foregroundColor` (палитра спанов рисуется так же, как цвет окружения — просто не index 0).
+  public nonisolated func foregroundColor(_ c: RGBA) -> Text { applyingWholeText(TextAttributes(color: c)) }
+  public nonisolated func underline(_ isActive: Bool = true, color: RGBA? = nil) -> Text {
+    isActive ? applyingWholeText(TextAttributes(underline: true, underlineColor: color)) : self
+  }
+  public nonisolated func strikethrough(_ isActive: Bool = true, color: RGBA? = nil) -> Text {
+    isActive ? applyingWholeText(TextAttributes(strikethrough: true, strikethroughColor: color)) : self
+  }
+  /// Фон-подсветка всего текста (решение 6 плана 15), например под совпадение поиска.
+  public nonisolated func highlight(_ color: RGBA) -> Text { applyingWholeText(TextAttributes(background: color)) }
+  public nonisolated func link(_ target: String) -> Text { applyingWholeText(TextAttributes(link: target)) }
+  public nonisolated func trailingReserve(width: Float, height: Float) -> Text {
+    var t = self; t.reserve = SIMD2(width, height); return t
+  }
+}
+
+/// Свой `AttributeScope` (решение 6 плана 15) — цвета текста/фона для `Text(AttributedString)`, которых нет в
+/// стандартных scope'ах Foundation. `RGBA` не Codable: ключи только `AttributedStringKey` (не `CodableAttributedStringKey`),
+/// кодирование/декодирование scope'а с ними не требуется — заводить `RGBA: Codable` незачем (ponytail).
+public struct BlinkAttributes: AttributeScope {
+  public struct ForegroundColor: AttributedStringKey {
+    public typealias Value = RGBA
+    public static let name = "BlinkForegroundColor"
+  }
+  public struct BackgroundColor: AttributedStringKey {
+    public typealias Value = RGBA
+    public static let name = "BlinkBackgroundColor"
+  }
+  public let foregroundColor: ForegroundColor
+  public let backgroundColor: BackgroundColor
+}
+
+extension Text {
+  /// Переводит `AttributedString` (решение 6 плана 15): `inlinePresentationIntent` → вес/курсив/моно/зачёркивание,
+  /// `link` → `link`, `BlinkAttributes.foregroundColor`/`backgroundColor` → `color`/`background`. UTF-16 диапазон
+  /// run'а — `NSRange(_:in:)`, верно для суррогатных пар (эмодзи).
+  public nonisolated init(_ a: AttributedString) {
+    string = String(a.characters)
+    var built: ContiguousArray<TextSpan> = []
+    for run in a.runs {
+      let r = NSRange(run.range, in: a)
+      guard r.length > 0 else { continue }
+      var attrs = TextAttributes()
+      if let intent = run.inlinePresentationIntent {
+        if intent.contains(.stronglyEmphasized) { attrs.weight = 700 }
+        if intent.contains(.emphasized) { attrs.italic = true }
+        if intent.contains(.code) { attrs.monospaced = true }
+        if intent.contains(.strikethrough) { attrs.strikethrough = true }
+      }
+      if let link = run.link { attrs.link = link.absoluteString }
+      if let fg = run[BlinkAttributes.ForegroundColor.self] { attrs.color = fg }
+      if let bg = run[BlinkAttributes.BackgroundColor.self] { attrs.background = bg }
+      built.append(TextSpan(range: r.location..<(r.location + r.length), attributes: attrs))
+    }
+    spans = built
+  }
+
+  /// `Text(markdown:)` (решение 6 плана 15): только инлайновая разметка (**bold**, *italic*, `code`, [text](url)),
+  /// пробелы как введены. Невалидная разметка — исходная строка без атрибутов (не падает и не теряет текст).
+  public nonisolated init(markdown s: String) {
+    let a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+    self.init(a)
   }
 }
 

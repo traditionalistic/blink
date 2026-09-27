@@ -178,6 +178,12 @@ extension View {
 
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
   public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }
+  /// Выравнивание строк многострочного `Text` в поддереве (решение 6 плана 15).
+  public func multilineTextAlignment(_ a: TextAlignment) -> _EnvironmentModifier<Self, TextAlignment> {
+    environment(\.textAlignment, a)
+  }
+  /// Межстрочный интервал `Text` в поддереве (решение 6 плана 15).
+  public func lineSpacing(_ s: Float) -> _EnvironmentModifier<Self, Float> { environment(\.lineSpacing, s) }
 
   /// Сдвиг поддерева (как .offset у SwiftUI); анимируется. Смещение layout не трогает, но обёртка .zstack — как у
   /// opacity/clipped: tight-constraints родителя ребёнку приходят ослабленными, и он встаёт в top-leading угол.

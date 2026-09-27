@@ -63,6 +63,18 @@ private let red = RGBA(r: 1, g: 0, b: 0, a: 1)
   #expect(s.glyphs.map(\.color) == [0, 1, 0] && s.colors.count == 2 && s.colors[1] == red)
 }
 
+/// underlineColor/strikethroughColor (Task 3 плана 15, `Text.underline(_:color:)`) — своя линия, отдельно от цвета текста.
+@Test func underlineAndStrikethroughColorOverrideTheTextColor() {
+  let blue = RGBA(r: 0, g: 0, b: 1, a: 1)
+  let s = shape("ab", [TextSpan(range: 0..<1, attributes: TextAttributes(color: red, underline: true, underlineColor: blue)),
+                       TextSpan(range: 1..<2, attributes: TextAttributes(strikethrough: true, strikethroughColor: blue))])
+  let u = s.decorations.first { $0.kind == .underline }!, st = s.decorations.first { $0.kind == .strikethrough }!
+  #expect(s.colors[Int(u.color)] == blue && s.colors[Int(st.color)] == blue)
+  // Без явного цвета линии — как раньше, цвет текста спана (или его отсутствие → 0, окружение).
+  let plain = shape("a", [TextSpan(range: 0..<1, attributes: TextAttributes(color: red, underline: true))])
+  #expect(plain.decorations[0].color == plain.glyphs[0].color)
+}
+
 @Test func backgroundUnderlineAndStrikethroughBecomeDecorations() {
   let s = shape("abcdef", [TextSpan(range: 0..<2, attributes: TextAttributes(background: red)),
                            TextSpan(range: 2..<4, attributes: TextAttributes(underline: true)),

@@ -30,6 +30,8 @@ public struct TextProps: Hashable, Sendable {
 public enum TextAlignment: UInt8, Hashable, Sendable { case leading, center, trailing }
 
 /// Атрибуты диапазона текста (решение 1 плана 15): nil и false — как у всего текста. `size` — абсолютный размер.
+/// `underlineColor`/`strikethroughColor` (Task 3 плана 15, `Text.underline(_:color:)`/`.strikethrough(_:color:)`) —
+/// цвет линии отдельно от цвета текста; nil — линия цвета текста (спана или окружения), как раньше.
 public struct TextAttributes: Hashable, Sendable {
   public var weight: Float?
   public var italic: Bool
@@ -38,12 +40,31 @@ public struct TextAttributes: Hashable, Sendable {
   public var color: RGBA?
   public var background: RGBA?
   public var underline: Bool
+  public var underlineColor: RGBA?
   public var strikethrough: Bool
+  public var strikethroughColor: RGBA?
   public var link: String?
   public init(weight: Float? = nil, italic: Bool = false, monospaced: Bool = false, size: Float? = nil, color: RGBA? = nil,
-              background: RGBA? = nil, underline: Bool = false, strikethrough: Bool = false, link: String? = nil) {
+              background: RGBA? = nil, underline: Bool = false, underlineColor: RGBA? = nil, strikethrough: Bool = false,
+              strikethroughColor: RGBA? = nil, link: String? = nil) {
     self.weight = weight; self.italic = italic; self.monospaced = monospaced; self.size = size; self.color = color
-    self.background = background; self.underline = underline; self.strikethrough = strikethrough; self.link = link
+    self.background = background; self.underline = underline; self.underlineColor = underlineColor
+    self.strikethrough = strikethrough; self.strikethroughColor = strikethroughColor; self.link = link
+  }
+  /// Доливает поле только если оно не задано (nil/false) — уже заданное (внутренний спан) побеждает. Для текстовых
+  /// модификаторов `Text` на весь текст (решение 6 плана 15): `.bold()`/`.foregroundColor(_:)`/… .
+  mutating func fillingUnset(from other: TextAttributes) {
+    weight = weight ?? other.weight
+    italic = italic || other.italic
+    monospaced = monospaced || other.monospaced
+    size = size ?? other.size
+    color = color ?? other.color
+    background = background ?? other.background
+    underline = underline || other.underline
+    underlineColor = underlineColor ?? other.underlineColor
+    strikethrough = strikethrough || other.strikethrough
+    strikethroughColor = strikethroughColor ?? other.strikethroughColor
+    link = link ?? other.link
   }
 }
 
@@ -222,6 +243,7 @@ public enum TextShaper {
     var font: CTFont
     var attributes: TextAttributes
     var color: UInt16, background: UInt16
+    var underlineColor: UInt16, strikethroughColor: UInt16
     var link: Int
   }
 
@@ -254,6 +276,7 @@ public enum TextShaper {
         let ct = f == p.font ? font : FontTable.shared.ctFont(for: f)
         if f != p.font { s.addAttribute(key, value: ct, range: NSRange(location: lo, length: hi - lo)) }
         let color = intern(a.color), background = intern(a.background)
+        let underlineColor = intern(a.underlineColor), strikethroughColor = intern(a.strikethroughColor)
         if color != 0 {
           if colorAt.isEmpty { colorAt = [UInt16](repeating: 0, count: length) }
           for i in lo..<hi { colorAt[i] = color }
@@ -267,7 +290,8 @@ public enum TextShaper {
           if spanAt.isEmpty { spanAt = [Int32](repeating: -1, count: length) }
           for i in lo..<hi { spanAt[i] = Int32(spans.count) }
         }
-        spans.append(ResolvedSpan(range: lo..<hi, font: ct, attributes: a, color: color, background: background, link: link))
+        spans.append(ResolvedSpan(range: lo..<hi, font: ct, attributes: a, color: color, background: background,
+                                  underlineColor: underlineColor, strikethroughColor: strikethroughColor, link: link))
       }
       return s
     }
@@ -293,11 +317,13 @@ public enum TextShaper {
       let t = max(1, Float(CTFontGetUnderlineThickness(s.font)))
       if a.underline {
         let y = box.baseline - Float(CTFontGetUnderlinePosition(s.font)) - t / 2
-        decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: s.color, kind: .underline))
+        let c = s.underlineColor != 0 ? s.underlineColor : s.color
+        decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: c, kind: .underline))
       }
       if a.strikethrough {
         let y = box.baseline - Float(CTFontGetXHeight(s.font)) / 2 - t / 2
-        decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: s.color,
+        let c = s.strikethroughColor != 0 ? s.strikethroughColor : s.color
+        decorations.append(TextDecoration(rect: Rect(x: x0, y: y, width: x1 - x0, height: t), color: c,
                                           kind: .strikethrough))
       }
       if s.link >= 0 { links.append(TextLinkRect(rect: rect, link: UInt16(s.link))) }

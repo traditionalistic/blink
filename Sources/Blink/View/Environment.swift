@@ -27,6 +27,10 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var accessibilityReduceTransparency = false
   /// Тема (решение 6 плана 14): host пишет из `userInterfaceStyle`; материалы берут тонировку по ней.
   public var colorScheme = ColorScheme.light
+  /// Выравнивание строк текста (решение 6 плана 15): `Text._reconcile` кладёт в `TextProps.alignment`.
+  public var textAlignment = TextAlignment.leading
+  /// Межстрочный интервал (решение 6 плана 15): `Text._reconcile` кладёт в `TextProps.lineSpacing`.
+  public var lineSpacing: Float = 0
   public nonisolated init() {}
 }
 
