@@ -480,6 +480,9 @@ import Synchronization
   /// последняя точка, а задача на каждое событие копила бы очередь, пока UIActor занят кадром.
   public nonisolated func dispatch(_ e: GestureEvent) {
     let spawn = gestureInbox.withLock { s -> Bool in
+      // ponytail: сравнивается только последнее — pinchChanged и dragChanged одной цели вперемешку (зум с перемещением)
+      // не коалесцируются: пара лишних вызовов обработчиков на застрявший кадр (разбор — за один ход UIActor). Апгрейд —
+      // искать назад по хвосту коалесцируемых событий пару (kind, target).
       if e.kind.coalesces, let last = s.events.last, last.kind == e.kind, last.target == e.target {
         s.events[s.events.count - 1] = e
       } else {

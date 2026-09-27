@@ -748,6 +748,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scene?.source.hitTest(SIMD2(Float(p.x), Float(p.y)), mask: mask)
   }
 
+  /// Есть ли цель маски mask в p (internal: BlinkScrollView и тесты).
+  func hasTarget(_ mask: GestureMask, at p: CGPoint) -> Bool { target(mask, at: p) != nil }
+
   /// Гасит pan, long press и pinch, когда под пальцем нет цели (решение 8) — иначе распознаватель без цели всё равно
   /// начинается и не даёт UIScrollView получить тот же палец (long press признаётся через 0.5 с неподвижности,
   /// после чего UIKit проваливает scroll pan для этого касания). Pan: цель — в точке касания (`pan.start`), до начала
@@ -767,7 +770,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       dragTarget = hit.map { BlinkHostView.panShouldBegin(axis: $0.axis, translation: moved) ? $0.id : 0 } ?? 0
       return dragTarget != 0
     }
-    if g === longPress { return target(.longPress, at: longPress.location(in: self)) != nil }
+    if g === longPress { return hasTarget(.longPress, at: longPress.location(in: self)) }
     if g === pinch {
       pinchTarget = target(.pinch, at: pinch.location(in: self)) ?? 0
       return pinchTarget != 0
@@ -795,10 +798,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// UIKit заводит таймер в touchesBegan, после shouldReceive.
   func receives(_ g: UIGestureRecognizer, on v: UIView?, at p: CGPoint) -> Bool {
     guard ownsTouch(on: v) else { return false }
-    if g === doubleTap { return target(.doubleTap, at: p) != nil }
-    if g === longPress, let t = scene?.source.hitTarget(SIMD2(Float(p.x), Float(p.y)), mask: .longPress),
-       t.duration > 0 {
-      longPress.minimumPressDuration = TimeInterval(t.duration)
+    if g === doubleTap { return hasTarget(.doubleTap, at: p) }
+    if g === longPress, let t = scene?.source.hitTarget(SIMD2(Float(p.x), Float(p.y)), mask: .longPress) {
+      // 0 — выдержка UIKit по умолчанию, а не прошлой цели (поправка M2 ревью задачи 3).
+      longPress.minimumPressDuration = t.duration > 0 ? TimeInterval(t.duration) : 0.5
     }
     return true
   }
@@ -810,16 +813,18 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// без задержки. UIKit спрашивает зависимости после shouldReceive и touchesBegan нового касания (проверено на
   /// симуляторе): tap.location здесь — уже точка касания, как и `pan.start` ниже.
   public func gestureRecognizer(_ g: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
-    g === tap && other === doubleTap && target(.doubleTap, at: tap.location(in: self)) != nil
+    g === tap && other === doubleTap && hasTarget(.doubleTap, at: tap.location(in: self))
   }
 
   /// Прокрутка UIScrollView зеркала ждёт провала pan'а host'а, когда касание началось на drag-цели (решение 4 плана
   /// 16): свайп строки с осью — её, прокрутка с той же строки — скролла (pan цели проваливается по оси). Без цели
-  /// зависимости нет — прокрутка без задержки.
+  /// внутри скролла зависимости нет — прокрутка без задержки.
   public func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
     guard g === pan, let sv = other.view as? BlinkScrollView, other === sv.panGestureRecognizer, let start = pan.start
     else { return false }
-    return target(.drag, at: start) != nil
+    // Только цель внутри этого скролла (поправка I1 ревью задачи 3): объемлющая скролл drag-цель (шторка, карточка с
+    // ScrollView) прокрутку не держит — внутренний скролл первым, как в UIKit/SwiftUI.
+    return scene?.source.dragTarget(SIMD2(Float(start.x), Float(start.y)), inside: sv.id) ?? false
   }
 
   /// Pinch идёт вместе с pan'ом host'а: зум с перемещением (решение 4 плана 16).
@@ -892,6 +897,17 @@ public final class BlinkScrollView: UIScrollView {
   }
 
   required init?(coder: NSCoder) { fatalError("BlinkScrollView: только программно") }
+
+  /// Два пальца на цели pinch — pinch host'а, не прокрутка (решение 4 плана 16, поправка M1 ревью задачи 3): свой pan
+  /// уступает, а не ждёт pinch — ожидание заморозило бы пейджинг одним пальцем до его подъёма (pinch с одним пальцем не
+  /// проваливается). Один палец — прокрутка как была. ponytail: сдвинулся первый палец на порог (10 pt) до касания
+  /// второго — страница уже едет, и pinch проигрывает (асимметричный pinch с неподвижным пальцем тоже может сдвинуть
+  /// центр); апгрейд — отменять прокрутку, когда pinch всё же начался на цели.
+  public override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+    guard super.gestureRecognizerShouldBegin(g) else { return false }
+    guard g === panGestureRecognizer, g.numberOfTouches >= 2, let host = delegate as? BlinkHostView else { return true }
+    return !host.hasTarget(.pinch, at: g.location(in: host))   // центр касаний — та же точка, что у pinch
+  }
 }
 
 /// Pan host'а с прогнозом касания (спек §7, решение 7 плана 10): UIKit досчитывает, где палец будет к показу кадра, —
@@ -901,7 +917,9 @@ final class BlinkPanGestureRecognizer: UIPanGestureRecognizer {
   /// Последний прогноз в координатах view; nil — прогноза нет (начало жеста, UIKit не дал).
   private(set) var predicted: CGPoint?
   /// Точка первого касания в координатах view (решение 4 плана 16): по ней host решает, ждать ли прокрутке провала
-  /// этого pan'а; nil — касаний нет. internal var: тесты ставят её без касаний.
+  /// этого pan'а; nil — касаний нет. internal var: тесты ставят её без касаний. ponytail: ось цели сравнивает центр
+  /// нынешних касаний с первым пальцем — второй палец до начала pan'а добавляет в сдвиг половину разноса; апгрейд —
+  /// держать первый UITouch и мерить его собственный сдвиг.
   var start: CGPoint?
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {

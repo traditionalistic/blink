@@ -185,4 +185,83 @@ private struct Hold: View {
     #expect(abs(view.longPress.minimumPressDuration - 0.3) < 1e-6)
   }
 }
+/// Карточка (шторка) с drag'ом, внутри — List: касание на строках находит объемлющую drag-цель.
+private struct Card: View {
+  var axis: Axis?
+  var body: some View {
+    List(0..<50, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }
+      .onDrag(axis: axis, changed: { _ in })
+  }
+}
+
+/// Поправка I1 ревью задачи 3: прокрутка ждёт pan host'а только ради цели внутри себя — строки со свайпом; List внутри
+/// drag-карточки прокручивается первым (иначе вдоль оси карточки — а без оси вовсе — он мёртв).
+@MainActor
+@Test func scrollWaitsOnlyForDragTargetsInsideIt() async throws {
+  let (rows, rowsScene, rowsLoop) = try await host { $0.setContent(Rows()) }
+  defer { rowsLoop.stop() }
+  let rowsScroll = try #require(rows.scrollViews.values.first)
+  withExtendedLifetime(rowsScene) {
+    rows.pan.start = CGPoint(x: 10, y: 30)
+    #expect(rows.gestureRecognizer(rows.pan, shouldBeRequiredToFailBy: rowsScroll.panGestureRecognizer) == true)
+  }
+  for axis in [Axis?.none, .vertical] {
+    let (card, scene, loop) = try await host { $0.setContent(Card(axis: axis)) }
+    defer { loop.stop() }
+    let sv = try #require(card.scrollViews.values.first)
+    withExtendedLifetime(scene) {
+      card.pan.start = CGPoint(x: 10, y: 30)
+      #expect(scene.source.hitTest(SIMD2(10, 30), mask: .drag) != nil)            // цель под пальцем есть — объемлющая
+      #expect(card.gestureRecognizer(card.pan, shouldBeRequiredToFailBy: sv.panGestureRecognizer) == false)
+    }
+  }
+}
+
+/// Страницы pinch 80×100 через 20 в горизонтальном скролле: в зазоре цели нет. Два пальца на странице — pan скролла
+/// уступает pinch'у (поправка M1): решает `hasTarget(.pinch, at:)` по центру касаний.
+private struct Pager: View {
+  var body: some View {
+    ScrollView(.horizontal) {
+      HStack(spacing: 20) {
+        ForEach(0..<5) { _ in Rectangle(fill: .white).frame(width: 80, height: 100).onPinch(changed: { _ in }) }
+      }
+    }
+  }
+}
+
+@MainActor
+@Test func pinchTargetLookupForTheScrollYield() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Pager()) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  withExtendedLifetime(scene) {
+    #expect(view.hasTarget(.pinch, at: CGPoint(x: 40, y: 50)))
+    #expect(!view.hasTarget(.pinch, at: CGPoint(x: 90, y: 50)))                     // зазор
+    #expect(!view.hasTarget(.drag, at: CGPoint(x: 40, y: 50)))
+    #expect(sv.delegate === view)                                                    // BlinkScrollView находит host так
+  }
+}
+
+/// Цель без выдержки (0 — императивное дерево) возвращает выдержку UIKit, а не прошлой цели (поправка M2).
+private struct TwoHolds: View {
+  var body: some View {
+    HStack(spacing: 0) {
+      Rectangle(fill: .white).frame(width: 50, height: 50).onLongPressGesture(minimumDuration: 2, perform: {})
+      _GestureModifier(mask: .longPress, on: GestureHandlers(longPress: {}),
+                       content: Rectangle(fill: .white).frame(width: 50, height: 50))
+    }
+  }
+}
+
+@MainActor
+@Test func longPressWithoutDurationFallsBackToTheDefault() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(TwoHolds()) }
+  defer { loop.stop() }
+  withExtendedLifetime(scene) {
+    _ = view.receives(view.longPress, on: view, at: CGPoint(x: 10, y: 10))
+    #expect(view.longPress.minimumPressDuration == 2)
+    _ = view.receives(view.longPress, on: view, at: CGPoint(x: 70, y: 10))
+    #expect(view.longPress.minimumPressDuration == 0.5)
+  }
+}
 #endif

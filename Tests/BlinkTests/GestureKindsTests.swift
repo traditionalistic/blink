@@ -103,3 +103,8 @@ private struct Swipe: View {
   #expect(scene(Swipe(axis: .vertical)).source.hitTarget(SIMD2(10, 10), mask: .drag)?.axis == 2)
   #expect(scene(Swipe(axis: nil)).source.hitTarget(SIMD2(10, 10), mask: .drag)?.axis == 0)
 }
+
+/// axis — в padding'е после mask (поправка M3 ревью задачи 3): запись цели — 16 байт.
+@Test func hitTargetStaysSixteenBytes() {
+  #expect(MemoryLayout<FrameSnapshot.HitTarget>.stride == 16)
+}

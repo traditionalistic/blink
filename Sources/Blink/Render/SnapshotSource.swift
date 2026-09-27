@@ -99,6 +99,20 @@ public final class SnapshotSource: FrameSource, Sendable {
     }
   }
 
+  /// Main (решение 4 плана 16, поправка I1 ревью задачи 3): drag-цель в p лежит внутри скролла `scroll` — её поддерево
+  /// между его pushScroll и popScroll. Цель, объемлющая скролл (шторка с ScrollView), — нет: прокрутка её не ждёт.
+  public func dragTarget(_ p: SIMD2<Float>, inside scroll: UInt32) -> Bool {
+    let s = latest.withLock { $0 }
+    guard let k = s.scrolls.firstIndex(where: { $0.id == scroll }),
+          let push = s.ops.firstIndex(where: { $0.kind == .pushScroll && $0.paint == Int32(k) }),
+          let pop = s.ops[push...].firstIndex(where: { $0.kind == .popScroll && $0.paint == Int32(k) }),
+          let t = hitDeltas.withLock({ d in
+            _ = scrollOffsets.deltas(for: s.scrolls, into: &d)
+            return HitTester.target(s, deltas: d, at: p, mask: .drag)
+          }) else { return false }
+    return Int32(push) < t.end && t.end <= Int32(pop)
+  }
+
   /// Main (host hitTest, решение 8 плана 14): нарисовано ли hit-testable над UIScrollView скролла `scroll` (после его
   /// popScroll) или над островом `island` (op'ы с индексом ≥ его order) в точке p — тогда касание host'у. nil — такого
   /// id в последнем snapshot'е нет: UIKit нашёл отставшее зеркало того, что UIActor уже убрал, — касание тоже host'у
