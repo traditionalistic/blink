@@ -52,7 +52,7 @@
 1. **Модификаторы и фигуры.**
    - `.shadow(color:radius:x:y:)` — тень формы обёртки: рамка с радиусами обёртки, а не альфа содержимого, как у SwiftUI (ponytail). Скруглённая тень — `.background(color, cornerRadius:).shadow(…)`: тень ставится на ту же ноду, если сверху обёртка заливки, иначе на свою обёртку.
    - `.border(_ color:, width:, cornerRadius: = 0)` — рамка обёртки, поверх содержимого (overlay, как у SwiftUI; решение F1 финального ревью): snapshot рисует рамку контейнера op'ом после детей.
-   - `.shadow` после `.frame`/`.padding` над фигурой или обёрткой заливки уходит внутрь (`_ShapedShadow`, решение F3 финального ревью).
+   - `.shadow` после `.frame`/`.padding` над фигурой или любой обёрткой `_GroupModifier` уходит внутрь (`_ShapedShadow`, решение F3 финального ревью); ponytail: у обёртки без заливки тень — по её рамке, вторая `.shadow` через `.frame` заменяет первую.
    - `LinearGradient(colors: [a, b], axis: .horizontal | .vertical)` — только 2 цвета и 2 оси, как умеет рендер; `.background(_ gradient:, cornerRadius:)`.
    - Фигуры — листья `.rect` с радиусами:
      - `Circle()` — радиус половины меньшей стороны, как `.capsule` у `ClipShape`, в квадрате;

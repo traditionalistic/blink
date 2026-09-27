@@ -58,6 +58,10 @@ extension _GroupModifier {
 /// `Circle().fill(c).shadow(…).frame(…)` — круглая тень, как у SwiftUI, а не квадрат обёртки рамки. Прочее содержимое
 /// (текст, материал, стек) — обобщённая `View.shadow`: своя прямоугольная обёртка. Публичный только потому, что
 /// ограничивает публичные перегрузки.
+/// ponytail: протокол принимает любой `_GroupModifier`, не только обёртку заливки: `Text(…).opacity(0.5).frame(60, 40)
+/// .shadow(…)` даёт тень по рамке текста, а не 60×40, и вторая `.shadow` поверх первой через `.frame` заменяет её
+/// (`Circle().fill(c).shadow(a).frame(…).shadow(b)` — только b). Апгрейд — признак «рисует заливку» у обёртки и
+/// пересылка только к таким.
 public protocol _ShapedShadow: View {
   associatedtype _Shadowed: View
   func shadow(color: RGBA, radius: Float, x: Float, y: Float) -> _Shadowed

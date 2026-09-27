@@ -289,6 +289,9 @@ final class VideoStore {
       pulled.append((ids[i], f))
       i += 1
     }
+    // Ничего нового — отложенных «пусто» не оставлять: кадр, построенный по другой причине (commit, скролл), опросит
+    // output сам и не опоздает на vsync (N1 перепроверки финальной волны).
+    if !new { pulled.removeAll(keepingCapacity: true) }
     return new
   }
 
