@@ -216,6 +216,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scrollViews.removeAll()
     let exposed = !hostElements.isEmpty
     hostElements = []
+    for e in accessibilityCache.values { e.host = nil }        // id целей старой сцены могут совпасть с новыми
     accessibilityCache = [:]
     accessibilityOrder = []
     lastModalNode = nil

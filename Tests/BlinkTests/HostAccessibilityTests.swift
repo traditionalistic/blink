@@ -271,8 +271,10 @@ private struct ScrollModalDemo: View {
 
 @MainActor
 @Test func modalInsideAScrollIsReachableThroughItsScrollMirror() async throws {
+  var seen: [AnyObject?] = []
   let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(ScrollModalDemo(showModal: false)) }
   defer { loop.stop(); withExtendedLifetime(scene) {} }
+  view.willPostScreenChanged = { seen.append($0) }
   _ = view.accessibilityElements
   #expect(await eventuallyOnMain { view.accessibilityElements?.count == 1 })
   let sv = try #require(view.accessibilityElements?.first as? BlinkScrollView)
@@ -283,6 +285,75 @@ private struct ScrollModalDemo: View {
     (sv.accessibilityElements as? [UIAccessibilityElement])?.map(\.accessibilityLabel) == ["Меню"]   // "row" — снаружи диапазона
   })
   #expect(view.accessibilityElements?.count == 1)
+  // F3 финального ревью: фокус — на первый элемент модального, не на скролл-предок из цепочки.
+  #expect(seen.count == 1 && (seen.first as? UIAccessibilityElement)?.accessibilityLabel == "Меню")
+}
+
+/// Модальный, первый ребёнок которого — скролл (F3 финального ревью, как пейджер просмотра фото): `.screenChanged`
+/// ведёт на первый элемент поддерева — внутри скролла, — а не на сам `UIScrollView`.
+private struct ModalScrollFirstDemo: View {
+  var showModal: Bool
+  var body: some View {
+    ZStack {
+      Text("Лента")
+      if showModal {
+        VStack {
+          ScrollView { Text("стр 1") }.frame(height: 40)
+          Text("Закрыть")
+        }.accessibilityAddTraits(.isModal)
+      }
+    }
+  }
+}
+
+@MainActor
+@Test func modalWhoseFirstChildIsAScrollFocusesItsFirstElement() async throws {
+  var seen: [AnyObject?] = []
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(ModalScrollFirstDemo(showModal: false)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  view.willPostScreenChanged = { seen.append($0) }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 1 })
+  await Task { @UIActor in scene.setContent(ModalScrollFirstDemo(showModal: true)) }.value
+  #expect(await eventuallyOnMain { seen.count == 1 })
+  #expect((seen.first as? UIAccessibilityElement)?.accessibilityLabel == "стр 1")
+}
+
+/// Фото под меню (F2 финального ревью): цель тапа жива, но накрыта модальным.
+private struct CoveredByModalDemo: View {
+  var showModal: Bool
+  let taps: TapLog
+  let calls: Calls
+  var body: some View {
+    ZStack {
+      Rectangle(fill: .white).frame(width: 60, height: 30).onTapGesture { taps.count += 1 }.accessibilityLabel("Фото")
+        .accessibilityAction(named: "Нравится") { calls.log.append("like") }
+      if showModal { VStack { Text("Меню") }.accessibilityAddTraits(.isModal) }
+    }
+  }
+}
+
+/// Элемент, выпавший из зеркала (F2 финального ревью: под модальным, как и снятый или ушедший за экран), разоружён:
+/// VoiceOver ещё держит объект, но ни активация, ни действия не доходят до накрытой цели.
+@MainActor
+@Test func elementDroppedUnderAModalIsDisarmed() async throws {
+  let taps = TapLog(), calls = Calls()
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) {
+    $0.setContent(CoveredByModalDemo(showModal: false, taps: taps, calls: calls))
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 1 })
+  let photo = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+  let like = try #require(photo.accessibilityCustomActions?.first)
+  await Task { @UIActor in scene.setContent(CoveredByModalDemo(showModal: true, taps: taps, calls: calls)) }.value
+  #expect(await eventuallyOnMain {
+    (view.accessibilityElements as? [UIAccessibilityElement])?.map(\.accessibilityLabel) == ["Меню"]
+  })
+  #expect(!photo.accessibilityActivate())
+  #expect(like.actionHandler?(like) == false)
+  try await Task.sleep(for: .milliseconds(50))
+  #expect(await Task { @UIActor in taps.count == 0 && calls.log.isEmpty }.value)
 }
 
 /// Остров-заглушка на реальном UIView (M1 ревью задачи 3): чтобы проверить, что host убирает его из зеркала, а не

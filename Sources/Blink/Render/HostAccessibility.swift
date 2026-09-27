@@ -106,7 +106,10 @@ extension BlinkHostView {
   /// не нужно. Смена модальности (появление, переход на другой оверлей или снятие) постит `.screenChanged`:
   /// аргумент — первый элемент нового оверлея, nil — при снятии. ponytail: при снятии аргумент — не элемент, что был
   /// в фокусе до того (это по спеку допустимо); апгрейд — если понадобится точнее, host мог бы запоминать последний
-  /// сфокусированный объект.
+  /// сфокусированный объект. Аргумент — только запись-элемент (F3 финального ревью): не скролл-предок из цепочки
+  /// `resolve(_:in:)` и не скролл/остров первым ребёнком оверлея; элементов нет — nil.
+  /// Выпавшие из кэша объекты (сняты, ушли за экран, под модальным; F2 финального ревью) теряют host: VoiceOver
+  /// может ещё держать их, но активация и действия вернут false — накрытая модальным живая цель недостижима.
   func rebuildAccessibility(_ s: FrameSnapshot) {
     var lists: [Int32: [Any]] = [:]
     var cache: [AccessibilityKey: BlinkAccessibilityElement] = [:]
@@ -133,10 +136,11 @@ extension BlinkHostView {
       case .part, .container:
         continue                                             // частей и контейнеров после resolve нет
       }
-      if firstModalEntry == nil { firstModalEntry = entry }
+      if firstModalEntry == nil, item.kind == .element { firstModalEntry = entry }
       lists[item.container, default: []].append(entry)
       order.append(ObjectIdentifier(entry))
     }
+    for (key, e) in accessibilityCache where cache[key] == nil { e.host = nil }
     accessibilityCache = cache
     hostElements = lists[-1] ?? []
     for (k, info) in s.scrolls.enumerated() { scrollViews[info.id]?.accessibilityElements = lists[Int32(k)] ?? [] }

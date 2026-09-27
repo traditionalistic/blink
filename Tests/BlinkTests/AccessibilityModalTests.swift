@@ -128,3 +128,19 @@ private struct Probe: _Island {
   let range = try #require(Item.modalRange(items))
   #expect(Item.resolve(items, in: range).map(\.props.label) == ["Меню"])
 }
+
+/// Граница модального (F4 финального ревью, решение: срез): ни escape, ни magic tap внешнего контейнера внутрь
+/// `.isModal`-оверлея без своих не наследуются — внешнее «назад» не должно срабатывать из меню, magic tap — за
+/// компанию, ради простоты правила. Вне модального (без него) те же элементы их получили бы.
+@Test @UIActor func escapeAndMagicTapDoNotCrossTheModalBoundary() throws {
+  let s = scene(VStack {
+    Text("лента")
+    VStack { Text("меню") }.accessibilityAddTraits(.isModal)
+  }.accessibilityAction(.escape) {}.accessibilityAction(.magicTap) {})
+  let items = s.source.snapshot.accessibility
+  #expect(Item.resolve(items).map { $0.props.actions.map(\.kind) } == [[.escape, .magicTap], [.escape, .magicTap]])
+  let range = try #require(Item.modalRange(items))
+  let r = Item.resolve(items, in: range)
+  #expect(r.map(\.props.label) == ["меню"])
+  #expect(r[0].props.actions.isEmpty)
+}

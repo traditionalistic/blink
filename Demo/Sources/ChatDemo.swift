@@ -697,9 +697,12 @@ struct ChatScreen: View {
   private func photoViewer(from tapped: ChatMessage) -> some View {
     let pages = messages.filter { $0.media == .photo && $0.id >= tapped.id }
     return ZStack {
+      // Подложка — не элемент VoiceOver (F1 финального ревью): иначе безымянная «кнопка» во весь экран получала бы фокус
+      // первой и закрывала просмотр двойным тапом; закрыть — escape оверлея.
       Rectangle(fill: RGBA(r: 0, g: 0, b: 0))
         .ignoresSafeArea()
         .onTapGesture { viewingPhoto = nil }
+        .accessibilityHidden(true)
       ScrollView(.horizontal) {
         HStack(spacing: 0) {
           ForEach(pages, id: \.id) { m in
@@ -725,6 +728,7 @@ struct ChatScreen: View {
       Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0.35))
         .onTapGesture { closeMenu() }
         .ignoresSafeArea()
+        .accessibilityHidden(true)                          // как подложка просмотра фото (F1): закрыть — escape
       // Копия — картинка, не цель: ссылки в ней не нажимаются, тап по ней закрывает меню затемнением.
       menuCopy(m.message)
         .frame(width: m.frame.size.x, height: m.frame.size.y)
