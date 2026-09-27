@@ -53,8 +53,10 @@ public struct RoundedRectangle: ShapeView, Equatable {
 /// (`PaintProps.fill`/`fill2` + `gradientAxis`, RectInstance в Shaders.metal). Больше цветов, радиальный и угловой —
 /// не в этом плане (см. «Отложено» и Task 2 — конический для дуг).
 public struct LinearGradient: Equatable, Sendable {
-  public var colors: [RGBA]
-  public var axis: Axis
+  /// `let`, не `var` (round 1 ревью плана 17): инвариант «ровно 2 цвета» проверяет только `init` — мутация после
+  /// конструирования (`g.colors = […]`) тихо обошла бы `precondition`. Нужны другие цвета — новый `LinearGradient`.
+  public let colors: [RGBA]
+  public let axis: Axis
   /// `colors.count` обязано быть 2 — precondition, а не тихое усечение/растяжение: рендер умеет только 2 стопа.
   public nonisolated init(colors: [RGBA], axis: Axis) {
     precondition(colors.count == 2, "LinearGradient: рендер умеет ровно 2 цвета, получено \(colors.count)")

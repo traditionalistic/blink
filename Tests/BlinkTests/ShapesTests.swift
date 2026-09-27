@@ -99,3 +99,50 @@ private let gradientColors = [RGBA(r: 1, g: 0, b: 0), RGBA(r: 0, g: 0, b: 1)]
   #expect(p[41, 20].r < 245 && p[41, 20].g < 245 && p[41, 20].b < 245)   // сразу за правым краем — тень, не белый фон
   #expect(near(p[95, 95], 255, 255, 255))  // далеко от карточки и тени — чистый белый фон
 }
+
+// MARK: - .shadow слито в обёртку заливки под ней (round 1 ревью, Ruling 1 плана 17).
+
+/// Карточка 40×40 с фоном `.background(_:cornerRadius: 15)` и тенью НА НЕЙ ЖЕ (не на своей обёртке): у корня, без
+/// смещения — (0, 0)–(40, 40), как и у `ShadowCard` выше.
+private struct RoundedShadowCard: View {
+  var body: some View {
+    Rectangle(fill: .clear).frame(width: 40, height: 40)
+      .background(RGBA(r: 0, g: 0, b: 1), cornerRadius: 15)
+      .shadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.9), radius: 3)
+  }
+}
+
+@Test @UIActor func shadowMergesIntoTheBackgroundWrapperBeneathIt() {
+  let snap = snapshot(Rectangle(fill: .clear).frame(width: 40, height: 40)
+    .background(RGBA(r: 0, g: 0, b: 1), cornerRadius: 15)
+    .shadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.9), radius: 3, x: 1, y: 2))
+  let rectOps = snap.ops.filter { $0.kind == .rect }
+  #expect(rectOps.count == 1)   // заливка и тень слиты в одну ноду, не в две отдельные обёртки
+  let p = snap.paint[Int(rectOps[0].paint)]
+  #expect(p.radii == SIMD4(repeating: 15) && p.fill == RGBA(r: 0, g: 0, b: 1))   // фон — как было
+  #expect(p.shadowBlur == 3 && p.shadowOffset == SIMD2(1, 2) && p.shadowColor == RGBA(r: 0, g: 0, b: 0, a: 0.9))
+}
+
+@Test @UIActor func shadowMergedIntoARoundedBackgroundIsRoundedNotRectangular() throws {
+  let snap = snapshot(RoundedShadowCard())
+  let p = try PixelHarness.render(size: (100, 100), clear: .white) { DisplayListBuilder.build(snap, into: &$0) }
+  #expect(near(p[20, 20], 0, 0, 255))     // внутри карточки — заливка
+  // Угол СНАРУЖИ скругления (r 15): d ≈ 4.8 от центра формы — вне и заливки, и тени (blur 3 не долетает).
+  // Прямоугольная тень (баг до фикса) залила бы этот угол — d там был бы отрицательным (внутри).
+  #expect(near(p[1, 1], 255, 255, 255))
+  // Прямой край (не угол), 1pt за границей — тень видна: слияние не «съело» её вовсе, просто скруглило.
+  #expect(p[20, 41].r < 230 && p[20, 41].g < 230 && p[20, 41].b < 230)
+}
+
+@Test @UIActor func groupWrapperDoesNotMergeShadowIntoItself() {
+  // .compositingGroup() ставит флаг на СВОЁ обёртке между .background и .shadow — тень не должна слиться в неё
+  // (её rect рисуется бы внутри pushGroup/popGroup) и не должна слиться в .background в обход группы.
+  let snap = snapshot(Rectangle(fill: .clear).frame(width: 40, height: 40)
+    .background(RGBA(r: 0, g: 0, b: 1), cornerRadius: 12)
+    .compositingGroup()
+    .shadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.5), radius: 4))
+  let shadowPaint = snap.paint.first { $0.hasShadow }!
+  #expect(shadowPaint.radii == .zero)   // своя (прямоугольная) обёртка — не подхватила radii 12 фона
+  let fillPaint = snap.paint.first { $0.fill == RGBA(r: 0, g: 0, b: 1) }!
+  #expect(fillPaint.radii == SIMD4(repeating: 12) && !fillPaint.hasShadow)   // фон — как был, тень туда не слилась
+}

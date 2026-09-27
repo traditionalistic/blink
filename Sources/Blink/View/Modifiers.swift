@@ -25,11 +25,44 @@ public struct _GroupModifier<Content: View>: PrimitiveView {
   }
 }
 
+extension _GroupModifier {
+  /// Тень, слитая в ЭТУ ЖЕ обёртку, когда безопасно (Ruling 1 плана 17, round 1 ревью): рендер уже рисует тень и
+  /// заливку/рамку одним `PaintProps.radii` (DisplayListBuilder.swift: тень и заливка — два `RectInstance` из
+  /// одного `paint`), так что `.background(color, cornerRadius:).shadow(…)` даёт СКРУГЛЁННУЮ тень, а не
+  /// прямоугольную. Метод объявлен прямо на `_GroupModifier` (не в `extension View`), поэтому перекрывает
+  /// обобщённую `View.shadow` ниже для любого `_GroupModifier`-приёмника (обычное разрешение перегрузок Swift:
+  /// метод самого типа побеждает реализацию из protocol extension).
+  ///
+  /// Группа-исключение (`compositingGroup`, `blur > 0`, `backdropBlur > 0`) не сливается: `FrameSnapshot.visit`
+  /// рисует собственный rect ноды МЕЖДУ `pushGroup` и `popGroup`, так что слитая туда тень размылась бы или
+  /// скомпозитилась вместе с содержимым группы, вместо того чтобы лечь отдельным слоем позади неё. В этом случае
+  /// (и для `_MaterialModifier` — см. её определение) тень уходит в свою обёртку снаружи, как было до этого фикса.
+  /// Возвращаемый тип — всегда `_GroupModifier<Self>` (та же обёртка что и в общем случае `View.shadow`): при слиянии
+  /// внешняя нода — пустой невидимый проход (`PaintProps()`, `isVisible == false` — `FrameSnapshot.visit` не заводит
+  /// на неё rect-op), а настоящая тень+заливка — на внутренней; итог — те же две ноды, что были бы и без слияния,
+  /// просто с другим распределением paint между ними, без роста дерева.
+  public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0) -> _GroupModifier<Self> {
+    guard !paint.compositingGroup, paint.blur == 0, paint.backdropBlur == 0 else {
+      return _GroupModifier<Self>(paint: PaintProps(shadowColor: color, shadowBlur: radius, shadowOffset: SIMD2(x, y)), content: self)
+    }
+    var merged = paint
+    merged.shadowColor = color; merged.shadowBlur = radius; merged.shadowOffset = SIMD2(x, y)
+    let inner = _GroupModifier<Content>(paint: merged, content: content)
+    return _GroupModifier<Self>(paint: PaintProps(), content: inner)
+  }
+}
+
 /// `.background(_: Material, cornerRadius:)` (решение I1 финальной волны плана 12): читает
 /// `accessibilityReduceTransparency` окружения в момент reconcile — обычный `_GroupModifier` носил бы готовый paint,
 /// собранный до того, как окружение известно. Корень меняет это значение через `envChanged` (полная пересборка
 /// поддерева), так что отдельной инвалидации не нужно — paint пересчитывается заново при каждом commit после смены.
 /// `edges` — края, где материал тянется до края экрана (решение 3 плана 14); скруглённый — нигде.
+/// Тень (`.shadow`) в неё НЕ сливается (round 1 ревью плана 17): итоговый `paint` зависит от окружения
+/// (`accessibilityReduceTransparency`) и известен только внутри `_reconcile`, а `.shadow` вызывается раньше, на
+/// значении `_MaterialModifier` — своего `backdropBlur`/`radii` тут ещё нет, чтобы проверить условие группы или
+/// подхватить радиус. Тень остаётся на своей обёртке снаружи (обобщённая `View.shadow`) — апгрейд-путь, если
+/// понадобится точнее: заранее резолвить материал (принять `ColorScheme`/Reduce Transparency параметром) или
+/// откладывать построение paint до `_reconcile` и там же мержить.
 public struct _MaterialModifier<Content: View>: PrimitiveView {
   let material: Material
   let radius: Float
@@ -197,9 +230,12 @@ extension View {
   /// Тень (как `.shadow(color:radius:x:y:)` у SwiftUI, решение 1 плана 17): своя обёртка `_GroupModifier` с
   /// shadowColor/Blur/Offset — рендер рисует тень как отдельный RectInstance формы ЭТОЙ обёртки (её `radii`, здесь
   /// всегда 0 — прямоугольник), а не по альфе содержимого, как у настоящего SwiftUI (ponytail решения 1 плана 17).
-  /// ponytail: у `.shadow` нет своего cornerRadius — под скруглённым `.background(_:cornerRadius:)` тень остаётся
-  /// прямоугольной, не подхватывает его радиус; апгрейд — cornerRadius-параметр у `.shadow` или слияние с обёрткой
-  /// заливки, когда она — непосредственный родитель.
+  /// Это ОБЩИЙ случай (Text, фигуры-листья Circle/Capsule/RoundedRectangle, `_MaterialModifier`, любая другая
+  /// `View`): для `_GroupModifier`-приёмника (`.background`/`.border`/`.clipShape`/…) более специфичный
+  /// `_GroupModifier.shadow` выше побеждает — тень сливается в ту же обёртку и подхватывает её `radii` (round 1
+  /// ревью плана 17). ponytail: у фигур-листьев (Circle и др.) слияния нет — `.fill(color)` на форме не даёт
+  /// `_GroupModifier`, так что даже скруглённая фигура получает здесь прямоугольную тень; апгрейд — такой же
+  /// оверлоад на `ShapeView`, читающий `paint.radii` формы.
   public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0) -> _GroupModifier<Self> {
     .init(paint: PaintProps(shadowColor: color, shadowBlur: radius, shadowOffset: SIMD2(x, y)), content: self)
   }
