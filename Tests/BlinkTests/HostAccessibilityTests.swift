@@ -84,6 +84,26 @@ private struct Covered: View {
   #expect(await eventually { cover.count == 1 && bubble.count == 1 })
 }
 
+/// Цель элемента исчезла после пересборки зеркала (I1 ревью задачи 1): активация не сообщает успех по устаревшей цели —
+/// сверяется с последним snapshot'ом и уходит в тап по центру, где цели нет.
+@MainActor
+@Test func activationOfAVanishedTargetReportsFailure() async throws {
+  let taps = TapLog()
+  let (view, scene, loop) = try await host(size: SIMD2(100, 100)) {
+    $0.setContent(Rectangle(fill: .white).frame(width: 60, height: 30).onTapGesture { taps.count += 1 }
+      .accessibilityLabel("Go"))
+  }
+  defer { loop.stop() }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 1 })
+  let go = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+  await Task { @UIActor in scene.setContent(Rectangle(fill: .white).frame(width: 60, height: 30)) }.value
+  #expect(await eventuallyOnMain { scene.source.snapshot.hits.isEmpty })
+  #expect(!go.accessibilityActivate())
+  try await Task.sleep(for: .milliseconds(50))
+  #expect(await Task { @UIActor in taps.count }.value == 0)
+}
+
 @MainActor private final class Spoken {
   var texts: [String] = []
 }

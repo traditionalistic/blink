@@ -354,9 +354,14 @@ public enum SnapshotBuilder {
     defer { if hitIndex >= 0 { out.hits[hitIndex].end = Int32(out.ops.count) } }
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
     var muted = muted
+    var idFrom: Int32 = -1
     let access = access == noAccess || !live ? noAccess
       : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, interactive: interactive,
-                      muted: &muted, into: &out)
+                      muted: &muted, idFrom: &idFrom, into: &out)
+    // Нода только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18): после поддерева — её id элементам
+    // без своего. Вложенная такая нода отработала раньше — ближайшая побеждает.
+    defer { if idFrom >= 0 { inheritIdentifier(tree.accessibility[Int(tree.nodes[n].payload)].identifier, from: idFrom,
+                                               into: &out) } }
     // Фон до края экрана (решение 3 плана 14): вне скролла и без трансформа, на краях, которых нода касается.
     var paintFrame = frame
     if p.safeAreaEdges.rawValue != 0, scroll < 0, xform == 0 {
@@ -557,11 +562,13 @@ public enum SnapshotBuilder {
   /// Запись accessibility ноды i (решение 2 плана 7) → `access` для её детей. Элемент — текст, цель тапа, нода
   /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button` и
   /// свой hitID в `target` (решение 2 плана 18), модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
+  /// Нода только с `.accessibilityIdentifier` записи не даёт: вне элемента ставит `idFrom` (индекс первой записи
+  /// поддерева, id раздаёт visit после него), внутри — отдаёт id владельцу без своего.
   /// Записанная нода со своей подписью ставит `muted` поддереву: явная подпись заменяет подписи всего внутри — тексты
   /// не пишутся (кроме подписи им нечего дать), у вложенных модификаторов подпись снята, traits/value/hint остаются.
   /// Culling — как у hit-op: запись только при пересечении frame с clip, иначе дети остаются при прежнем владельце.
   private static func accessibility(_ tree: RenderTree, _ i: Int32, frame: Rect, clip: Rect, scroll: Int32,
-                                    access: Int32, interactive: Bool, muted: inout Bool,
+                                    access: Int32, interactive: Bool, muted: inout Bool, idFrom: inout Int32,
                                     into out: inout FrameSnapshot) -> Int32 {
     let n = Int(i)
     let node = tree.nodes[n]
@@ -576,6 +583,14 @@ public enum SnapshotBuilder {
     case .zstack where node.payload != RenderTree.none:
       props = tree.accessibility[Int(node.payload)]
       if props.hidden { return noAccess }
+      if props.identifierOnly {
+        if access < 0 {
+          idFrom = Int32(out.accessibility.count)
+        } else if out.accessibility[Int(access)].props.identifier.isEmpty {
+          out.accessibility[Int(access)].props.identifier = props.identifier
+        }
+        return access
+      }
       if muted { props.label = "" }
     case .scroll, .list, .island:
       return access
@@ -595,6 +610,19 @@ public enum SnapshotBuilder {
     out.accessibility.append(item)
     if !props.label.isEmpty { muted = true }
     return access < 0 ? Int32(out.accessibility.count - 1) : access
+  }
+
+  /// id ноды только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18) — записям-элементам её поддерева
+  /// (с индекса from) без своего id. Части не трогает: их id сливается во владельца в `resolve`.
+  @inline(never)
+  private static func inheritIdentifier(_ id: String, from: Int32, into out: inout FrameSnapshot) {
+    var k = Int(from)
+    while k < out.accessibility.count {
+      if out.accessibility[k].kind == .element, out.accessibility[k].props.identifier.isEmpty {
+        out.accessibility[k].props.identifier = id
+      }
+      k += 1
+    }
   }
 
   /// Остров (решение 7 плана 7): Metal его не рисует — main кладёт UIView поверх. Culling по образу (box) в

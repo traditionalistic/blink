@@ -37,10 +37,13 @@ extension View {
   public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> _AccessibilityModifier<Self> {
     .init(props: AccessibilityProps(traits: traits), content: self)
   }
-  /// Как `.accessibilityIdentifier` у SwiftUI (решение 1 плана 18): id элемента для UI-тестов (Maestro — `id`).
-  /// Нода модификатора, как у прочих `.accessibility*`, — элемент, собирающий поддерево.
+  /// Как `.accessibilityIdentifier` у SwiftUI (решение 1 плана 18): id для UI-тестов (Maestro — `id`). Один — не
+  /// элемент (решение C2 ревью задачи 1): id получают элементы поддерева без своего. В цепочке с другим
+  /// `.accessibility*` — элемент с этим id.
   public func accessibilityIdentifier(_ identifier: String) -> _AccessibilityModifier<Self> {
-    .init(props: AccessibilityProps(identifier: identifier), content: self)
+    var p = AccessibilityProps(identifier: identifier)
+    p.identifierOnly = true
+    return .init(props: p, content: self)
   }
   /// Поддерево — один элемент с подписью из текстов внутри (как `.accessibilityElement(children: .combine)` у SwiftUI).
   public func accessibilityElement() -> _AccessibilityModifier<Self> { .init(props: AccessibilityProps(), content: self) }
@@ -57,13 +60,20 @@ extension _AccessibilityModifier {
   public func accessibilityValue(_ value: String) -> Self { merged { $0.value = value } }
   public func accessibilityHint(_ hint: String) -> Self { merged { $0.hint = hint } }
   public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> Self { merged { $0.traits.formUnion(traits) } }
-  public func accessibilityIdentifier(_ identifier: String) -> Self { merged { $0.identifier = identifier } }
+  /// Прозрачной ноде (`accessibilityHidden(false)`) — как один `.accessibilityIdentifier`; иначе флаг ноды прежний.
+  public func accessibilityIdentifier(_ identifier: String) -> Self {
+    var p = props ?? AccessibilityProps()
+    if props == nil { p.identifierOnly = true }
+    p.identifier = identifier
+    return .init(props: p, content: content)
+  }
   /// Прозрачная нода (`accessibilityHidden(false)`) становится элементом; у остальных поля не меняются.
   public func accessibilityElement() -> Self { merged { _ in } }
   public func accessibilityHidden(_ hidden: Bool = true) -> Self { hidden ? merged { $0.hidden = true } : self }
 
   private func merged(_ change: (inout AccessibilityProps) -> Void) -> Self {
     var p = props ?? AccessibilityProps()
+    p.identifierOnly = false                                  // другой модификатор делает ноду элементом
     change(&p)
     return .init(props: p, content: content)
   }

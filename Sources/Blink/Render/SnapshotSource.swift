@@ -144,6 +144,14 @@ public final class SnapshotSource: FrameSource, Sendable {
     return hit.withLock { $0.target(s, scrollOffsets, p, mask) }
   }
 
+  /// Main (решение 2 плана 18, I1 ревью задачи 1): цель тапа id в последнем snapshot'е — живая, в кадре и не под
+  /// `.allowsHitTesting(false)` (такие hit-op'ов не дают). Адресная активация VoiceOver сверяется с ним: зеркало
+  /// accessibility отстаёт до `AccessibilityTuning.rebuildInterval`.
+  public func hasTapTarget(_ id: UInt32) -> Bool {
+    let s = latest.withLock { $0 }
+    return s.hits.contains { $0.id == id && $0.mask.contains(.tap) }
+  }
+
   /// Main (решение 4 плана 16, поправка I1 ревью задачи 3): drag-цель в p лежит внутри скролла `scroll` — её поддерево
   /// между его pushScroll и popScroll. Цель, объемлющая скролл (шторка с ScrollView), — нет: прокрутка её не ждёт.
   public func dragTarget(_ p: SIMD2<Float>, inside scroll: UInt32) -> Bool {

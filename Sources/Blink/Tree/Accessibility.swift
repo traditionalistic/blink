@@ -21,6 +21,11 @@ public struct AccessibilityProps: Equatable, Sendable {
   public var traits: AccessibilityTraits
   public var hidden: Bool
   public var identifier: String
+  /// Нода только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18): не элемент и не часть — id
+  /// получают записи-элементы её поддерева без своего (ближайшая такая нода побеждает), внутри элемента — владелец,
+  /// если у него id нет. Тестовый id не меняет дерево VoiceOver, как в SwiftUI. Любой другой модификатор цепочки
+  /// снимает флаг: нода — элемент с этим id.
+  var identifierOnly = false
   public init(label: String = "", value: String = "", hint: String = "", traits: AccessibilityTraits = [],
               hidden: Bool = false, identifier: String = "") {
     self.label = label; self.value = value; self.hint = hint; self.traits = traits; self.hidden = hidden
@@ -61,6 +66,8 @@ extension FrameSnapshot {
     public var props: AccessibilityProps
     /// id цели тапа (hitID, решение 2 плана 18), которая сделала ноду элементом или частью; 0 — цели нет. Активация
     /// VoiceOver шлёт `.tap` прямо ей — не тап в центре через hit-test, который ушёл бы цели поверх элемента.
+    /// ponytail (C1 ревью задачи 1): элемент, собравший несколько целей тапа (`.accessibilityElement()` над рядом
+    /// кнопок), активирует первую из них. Апгрейд — остальные цели как пользовательские действия элемента.
     public var target: UInt32 = 0
 
     /// Части — в своих владельцев (решение 2 плана 7): пустая подпись владельца собирается из подписей частей через

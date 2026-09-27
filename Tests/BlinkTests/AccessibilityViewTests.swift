@@ -104,15 +104,27 @@ private struct Profile: View {
 }
 
 /// Идентификатор (решение 1 плана 18): в props элемента; при слиянии — первый непустой: владелец, затем части.
+/// Один `.accessibilityIdentifier` (решение C2 ревью задачи 1) элемента не создаёт: id получают элементы поддерева без
+/// своего, ближайший побеждает; внутри элемента — владелец, если у него нет. С любым другим модификатором той же ноды
+/// нода — элемент с этим id.
 @Test @UIActor func identifierReachesTheElementAndMergesFirstNonEmpty() {
   #expect(items(Text("Send").accessibilityIdentifier("send")).map(\.props)
-          == [AccessibilityProps(label: "Send", identifier: "send")])
+          == [AccessibilityProps(label: "Send", traits: .staticText, identifier: "send")])   // сам текст — элемент
+  #expect(items(HStack { Text("a"); Text("b") }.accessibilityIdentifier("row")).map(\.props)
+          == [AccessibilityProps(label: "a", traits: .staticText, identifier: "row"),
+              AccessibilityProps(label: "b", traits: .staticText, identifier: "row")])
+  let send = items(Rectangle(fill: .white).frame(width: 40, height: 40).onTapGesture {}.accessibilityIdentifier("send"))
+  #expect(send.map(\.props) == [AccessibilityProps(traits: .button, identifier: "send")] && send[0].target != 0)
   #expect(items(Text("x").accessibilityLabel("y").accessibilityIdentifier("id")).map(\.props)
-          == [AccessibilityProps(label: "y", identifier: "id")])                   // цепочка — одна нода
+          == [AccessibilityProps(label: "y", identifier: "id")])                   // цепочка — одна нода, элемент
+  #expect(items(Text("x").accessibilityIdentifier("id").accessibilityLabel("y")).map(\.props)
+          == [AccessibilityProps(label: "y", identifier: "id")])
+  #expect(items(HStack { Text("a"); Text("b") }.accessibilityElement().accessibilityIdentifier("row")).map(\.props)
+          == [AccessibilityProps(label: "a, b", identifier: "row")])
   #expect(items(HStack { Text("a").accessibilityIdentifier("inner") }.accessibilityLabel("row")).map(\.props.identifier)
           == ["inner"])
-  #expect(items(HStack { Text("a").accessibilityIdentifier("inner") }.accessibilityIdentifier("outer"))
-            .map(\.props.identifier) == ["outer"])
+  #expect(items(HStack { Text("a").accessibilityIdentifier("inner"); Text("b") }.accessibilityIdentifier("outer"))
+            .map(\.props.identifier) == ["inner", "outer"])
 }
 
 /// Адресная активация (решение 2 плана 18): target — hitID цели тапа, сделавшей ноду элементом, или цели-части, если

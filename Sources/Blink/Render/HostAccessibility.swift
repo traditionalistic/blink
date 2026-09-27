@@ -4,7 +4,8 @@ import UIKit
 /// Элемент accessibility одной ноды (решение 5 плана 7). Frame — в пространстве контейнера (host или контент
 /// UIScrollView): прокрутку UIKit учитывает сам, элемент от неё не пересобирается. Активация (двойной тап VoiceOver) —
 /// `.tap` своей цели (`target`, решение 2 плана 18) с точкой в центре элемента: цель поверх элемента её не перехватит.
-/// Элемент без цели — тап в центре через hit-test сцены, как палец.
+/// Элемент без цели или с целью, которой в последнем snapshot'е уже нет (I1 ревью задачи 1: зеркало отстаёт до 0.1 с),
+/// — тап в центре через hit-test сцены, как палец: успех — только если там нашлась цель.
 final class BlinkAccessibilityElement: UIAccessibilityElement {
   weak var host: BlinkHostView?
   var target: UInt32 = 0
@@ -25,8 +26,9 @@ final class BlinkAccessibilityElement: UIAccessibilityElement {
     guard let host, let container = accessibilityContainer as? UIView else { return false }
     let f = accessibilityFrameInContainerSpace
     let centre = container.convert(CGPoint(x: f.midX, y: f.midY), to: host)
-    guard target != 0 else { return host.deliver(.tap, at: centre) }
-    guard let scene = host.scene else { return false }
+    guard target != 0, let scene = host.scene, scene.source.hasTapTarget(target) else {
+      return host.deliver(.tap, at: centre)
+    }
     scene.dispatch(GestureEvent(kind: .tap, target: target, location: SIMD2(Float(centre.x), Float(centre.y))))
     return true
   }
