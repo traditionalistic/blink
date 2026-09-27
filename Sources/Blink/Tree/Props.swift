@@ -77,7 +77,7 @@
   public var shadowBlur: Float          // > 0 включает тень
   public var opacity: Float             // умножается на альфу примитивов поддерева (спек §6, v1)
   /// 0 нет, 1 горизонтально, 2 вертикально (fill → fill2); 3 — угловой градиент обводки (решение 2 плана 17):
-  /// borderColor на 12 часах → fill2 по часовой, заливка — fill как есть.
+  /// borderColor на 3 часах (+x) → fill2 по часовой, как у SwiftUI; заливка — fill как есть.
   public var gradientAxis: UInt8
   public var clipsChildren: Bool        // clip поддерева по собственному frame и форме radii (скруглённый край — SDF, план 11)
   /// Края, где заливка и подложка тянутся до края экрана, если нода его касается (решение 3 плана 14); [] — нет.
@@ -107,9 +107,14 @@
   /// Сколько держать палец до long press цели, с (решение 4 плана 16; 0 — 0.5 по умолчанию UIKit). В хвостовых
   /// padding-байтах.
   public var hitDuration: Float
-  /// Дуга (`Circle().trim(from:to:)`, решение 2 плана 17): доли окружности по часовой от 12 часов; `trimTo − trimFrom
-  /// < 1` рисует только клин [trimFrom, trimTo]. `trimTo` анимируется (кольцо прогресса), `trimFrom` — нет. Эти два
-  /// поля растят stride с 128 до 144 (решение контроллера до исполнения, Global Constraints плана 17).
+  /// Дуга (`Circle().trim(from:to:)`, решение 2 плана 17): доли окружности по часовой от 3 часов (+x), как у SwiftUI;
+  /// `trimTo − trimFrom < 1` рисует только клин [trimFrom, trimTo]. `trimTo` анимируется (кольцо прогресса),
+  /// `trimFrom` — нет. Эти два поля растят stride с 128 до 144 (решение контроллера до исполнения, Global Constraints
+  /// плана 17): size 136, свободен 1 невыровненный байт (после safeAreaEdges), 8 байт хвоста — паддинг.
+  // ponytail: stride 144 (+12.5% к копиям paint в snapshot/declarative/anim, ~3–9% на Mac-BENCH, ≤ 0.01 мс на 2k нод).
+  // Апгрейд, если BENCH на устройстве упрётся в бюджет: упаковать в UInt16 fixed-point сразу три поля — trimFrom/trimTo
+  // (unorm), hitDuration (мс), backdropSaturation (×1000) — с вычисляемыми Float-свойствами (size 128); цена —
+  // квантование trimTo в анимации. Если PaintProps вырастет снова — боковая таблица hit* (10 байт) вне paint.
   public var trimFrom: Float
   public var trimTo: Float
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,

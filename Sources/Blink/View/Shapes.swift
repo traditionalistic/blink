@@ -27,7 +27,7 @@ extension ShapeView {
     return s
   }
   /// Обводка угловым градиентом (решение 2 плана 17, кольца сторис): `gradientAxis == 3` красит рамку от
-  /// `borderColor` (12 часов) к `fill2` по часовой. Второй цвет — в `fill2`, а не в новом поле: `fill2` уже «конец
+  /// `borderColor` (3 часа, как у SwiftUI) к `fill2` по часовой. Второй цвет — в `fill2`, а не в новом поле: `fill2` уже «конец
   /// градиента, если gradientAxis != 0», анимируется, и RectInstance (112 байт) несёт его в `color1`; заливка
   /// (`fill` → `color0`) остаётся прозрачной — `hasFill`/непрозрачный проход BatchBuilder'а не меняются.
   public func stroke(_ gradient: AngularGradient, lineWidth: Float = 1) -> Self {
@@ -53,8 +53,9 @@ extension ShapeView {
 public struct Circle: ShapeView, Equatable {
   public var paint = PaintProps(radii: ClipShape.capsule.radii, isCircle: true)
   public nonisolated init() {}
-  /// Дуга (решение 2 плана 17, кольца прогресса): доли окружности по часовой от 12 часов (у SwiftUI путь круга
-  /// начинается с 3 часов). Для обводки: заливка дугой — сектор (ponytail). `to` анимируется.
+  /// Дуга (решение 2 плана 17, кольца прогресса): доли окружности по часовой от 3 часов (+x), как у SwiftUI; кольцо
+  /// от 12 часов — `.rotationEffect(.degrees(-90))`. Для обводки: заливка дугой — сектор (ponytail). `to`
+  /// анимируется.
   public func trim(from: Float = 0, to: Float = 1) -> Self {
     var s = self; s.paint.trimFrom = from; s.paint.trimTo = to; return s
   }
@@ -87,9 +88,9 @@ public struct LinearGradient: Equatable, Sendable {
   }
 }
 
-/// Угловой (конический) градиент (решение 2 плана 17): `colors[0]` на 12 часах, к `colors[1]` по часовой; у дуги —
-/// от её начала. Только для обводки (`.stroke(_: AngularGradient, lineWidth:)`) и только 2 цвета — как у
-/// `LinearGradient`. Шов (colors[1] → colors[0]) — в начале дуги (у полного кольца — на 12 часах).
+/// Угловой (конический) градиент (решение 2 плана 17): `colors[0]` на 3 часах (+x), к `colors[1]` по часовой — как у
+/// SwiftUI, привязан к форме, а не к `trim`. Только для обводки (`.stroke(_: AngularGradient, lineWidth:)`) и только
+/// 2 цвета — как у `LinearGradient`. Шов (colors[1] → colors[0]) — на 3 часах.
 public struct AngularGradient: Equatable, Sendable {
   public let colors: [RGBA]
   public nonisolated init(colors: [RGBA]) {

@@ -163,3 +163,13 @@ private struct RoundedShadowCard: View {
   // Сразу под кругом (20, 51): d = 1.5 — тень 0.9 · (1 − smoothstep(−3, 3, 1.5)) ≈ 0.14, белый → ≈ 219.
   #expect(p[20, 51].r < 235 && p[20, 51].g < 235 && p[20, 51].b < 235)
 }
+
+// MARK: - Внутренняя кромка обводки без тёмной каймы (I2 ревью Task 2 плана 17).
+
+@Test @UIActor func strokeInnerEdgeBlendsToTheBackgroundWithoutADarkFringe() throws {
+  let snap = snapshot(Circle().stroke(RGBA(r: 1, g: 0, b: 0), lineWidth: 4).frame(width: 40, height: 40))
+  let p = try PixelHarness.render(size: (40, 40), clear: .white) { DisplayListBuilder.build(snap, into: &$0) }
+  // (33, 28): p = (13.5, 8.5), ρ ≈ 15.95 — внутренняя кромка, доля рамки 1 − 0.547. Красный поверх белого:
+  // (255, 139, 139). В straight alpha rgb тянулся к чёрному прозрачной заливки и затем ещё раз умножался — было 192.
+  #expect(near(p[33, 28], 255, 139, 139, tol: 3))
+}

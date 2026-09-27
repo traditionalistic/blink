@@ -22,14 +22,14 @@ import simd
   public var borderWidth: Float        // 80
   public var blur: Float               // 84  > 0: это тень, ширина размытия
   /// 0 нет, 1 горизонтально, 2 вертикально (color0 → color1 по заливке); 3 — угловой градиент рамки (решение 2
-  /// плана 17): borderColor на 12 часах → color1 по часовой, со сдвигом на trimFrom.
+  /// плана 17): borderColor на 3 часах (+x) → color1 по часовой, как у SwiftUI.
   public var gradientAxis: Float       // 88
   public var depth: Float              // 92  0 = ближе к зрителю, 1 = дальше
   public var transform: UInt32         // 96  индекс в FrameBatches.transforms (решение 4 плана 8), 0 — тождество
   /// Индекс формы clip'а в FrameBatches.shapes (решение 2 плана 11); 0 — формы нет. Ставит DisplayList.
   public var shape: UInt32 = 0         // 100
-  /// Дуга (решение 2 плана 17): доли окружности по часовой от 12 часов; `trimTo − trimFrom < 1` — рисуется только
-  /// клин [trimFrom, trimTo] (≤ 0 — ничего), иначе форма целиком.
+  /// Дуга (решение 2 плана 17): доли окружности по часовой от 3 часов (+x), как у SwiftUI; `trimTo − trimFrom < 1` —
+  /// рисуется только клин [trimFrom, trimTo] (≤ 0 — ничего), иначе форма целиком.
   public var trimFrom: Float = 0       // 104
   public var trimTo: Float = 1         // 108
   /// `shape` не параметр: DisplayList.addRect всегда его переопределяет (решение M4 финальной волны плана 11).

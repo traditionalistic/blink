@@ -70,18 +70,22 @@ static inline float sd_rounded_box(float2 p, float2 halfSize, float4 radii) {
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
 }
 
-// Доля окружности точки p (относительно центра, y вниз) по часовой от 12 часов, [0, 1).
-static inline float turn_of(float2 p) { return fract(atan2(p.x, -p.y) * M_1_PI_F * 0.5 + 1.0); }
+// Доля оборота точки p (относительно центра, y вниз) по часовой от 3 часов (+x), [0, 1) — как у SwiftUI.
+static inline float turn_of(float2 p) { return fract(atan2(p.y, p.x) * M_1_PI_F * 0.5 + 1.0); }
 
 // Клин дуги [from, to] (решение 2 плана 17): расстояние в points, < 0 внутри. Концы плоские — лучи из центра, каждый
-// режет полуплоскость (n0 — по часовой от луча начала, n1 — против часовой от луча конца). Клин до половины оборота —
-// их пересечение (max), шире — объединение (min). ponytail: скругление концов — апгрейд: полукруги радиуса lineWidth/2
-// в серединах концов кольца.
+// режет полуплоскость (s0 — по часовой от луча начала, s1 — против часовой от луча конца). Клин до половины оборота —
+// их пересечение (max), шире — объединение (min). Границы полуплоскостей — прямые через центр, не лучи: у клина или
+// зазора уже пикселя они почти совпадают, и напротив дуги AA-рампа дала бы «призрак» до 0.5 покрытия. Третья
+// полуплоскость (sm, по биссектрисе дуги) — надмножество узкого клина и подмножество широкого: форму и расстояния у
+// концов не меняет, отрезает только противоположную половину (I1 ревью Task 2 плана 17).
+// ponytail: скругление концов — апгрейд: полукруги радиуса lineWidth/2 в серединах концов кольца.
 static inline float sd_arc(float2 p, float from, float to) {
-  float a0 = 2.0 * M_PI_F * from, a1 = 2.0 * M_PI_F * to;
-  float s0 = -dot(p, float2(cos(a0), sin(a0)));
-  float s1 = dot(p, float2(cos(a1), sin(a1)));
-  return to - from <= 0.5 ? max(s0, s1) : min(s0, s1);
+  float a0 = 2.0 * M_PI_F * from, a1 = 2.0 * M_PI_F * to, am = M_PI_F * (from + to);
+  float s0 = dot(p, float2(sin(a0), -cos(a0)));
+  float s1 = dot(p, float2(-sin(a1), cos(a1)));
+  float sm = -dot(p, float2(cos(am), sin(am)));
+  return to - from <= 0.5 ? max(max(s0, s1), sm) : min(min(s0, s1), sm);
 }
 
 // Покрытие точки экрана p (points) формами clip'а (решение 1 плана 11): произведение AA-покрытий цепочки, 1 — формы нет.
@@ -114,8 +118,9 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
   float4 fill = r.color0;
   float4 border = r.borderColor;
   if (r.gradientAxis > 2.5) {
-    // Угловой градиент рамки (решение 2 плана 17): заливка остаётся color0 (у обводки — прозрачная).
-    border = mix(r.borderColor, r.color1, fract(turn_of(in.local - halfSize) - r.trimFrom));
+    // Угловой градиент рамки (решение 2 плана 17): от 3 часов по часовой, привязан к форме, а не к дуге (как у
+    // SwiftUI). Заливка остаётся color0 (у обводки — прозрачная).
+    border = mix(r.borderColor, r.color1, turn_of(in.local - halfSize));
   } else if (r.gradientAxis > 0.5) {
     float t = r.gradientAxis < 1.5 ? in.local.x / r.size.x : in.local.y / r.size.y;
     fill = mix(r.color0, r.color1, saturate(t));
@@ -123,6 +128,11 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
   if (kOpaque) {
     return float4(fill.rgb, 1.0);                 // без AA и без blending, см. ponytail в Renderer
   }
+  // Premultiplied до смешивания рамки с заливкой (I2 ревью Task 2 плана 17): в straight alpha кромка рамки к прозрачной
+  // заливке тянула rgb к чёрному и потом ещё раз умножалась на альфу — тёмная кайма по внутреннему краю обводки.
+  // ponytail: цвета градиентов (mix выше) смешиваются в straight alpha — градиент к цвету с другой альфой темнеет в
+  // середине. Апгрейд — premultiply color0/color1/borderColor до mix градиента.
+  fill.rgb *= fill.a; border.rgb *= border.a;
 
   float alpha;
   if (r.blur > 0.0) {
@@ -140,9 +150,8 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
   if (span < 1.0) {                               // дуга: у обводки — дуга кольца, у заливки — сектор (ponytail)
     alpha = span > 0.0 ? alpha * saturate(0.5 - sd_arc(in.local - halfSize, r.trimFrom, r.trimTo) / px) : 0.0;
   }
-  float a = fill.a * alpha;
-  if (r.shape != 0u) a *= clip_coverage(shapes, r.shape, in.position.xy / u.scale + u.origin, u.scale);
-  return float4(fill.rgb * a, a);                 // premultiplied
+  if (r.shape != 0u) alpha *= clip_coverage(shapes, r.shape, in.position.xy / u.scale + u.origin, u.scale);
+  return fill * alpha;                            // premultiplied
 }
 
 struct QuadVarying { float4 position [[position]]; float2 uv; uint iid [[flat]]; };
