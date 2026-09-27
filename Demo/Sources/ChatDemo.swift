@@ -736,6 +736,7 @@ struct ChatScreen: View {
         .offset(x: m.frame.origin.x - origin.x, y: m.frame.origin.y - origin.y)
         .scaleEffect(1.03)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)                        // VoiceOver начинает с «Ответить»: двойной тап по копии упал бы на затемнение и закрыл меню (N2)
       menuPanel(m)
     }
     .transition(.opacity)

@@ -48,8 +48,9 @@ extension View {
     return .init(props: p, content: self)
   }
   /// Как `.accessibilityIdentifier` у SwiftUI (решение 1 плана 18): id для UI-тестов (Maestro — `id`). Один — не
-  /// элемент (решение C2 ревью задачи 1): id получают элементы поддерева без своего. В цепочке с другим
-  /// `.accessibility*` — элемент с этим id.
+  /// элемент (решение C2 ревью задачи 1): id получают элементы поддерева без своего; скролл и остров берут id сами, и
+  /// дальше внутрь (строки скролла, UIKit-поддерево острова) он не идёт (F5 финального ревью; id острова из UIKit
+  /// главнее). В цепочке с другим `.accessibility*` — элемент с этим id.
   public func accessibilityIdentifier(_ identifier: String) -> _AccessibilityModifier<Self> {
     var p = AccessibilityProps(identifier: identifier)
     p.container = true
