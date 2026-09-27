@@ -558,4 +558,79 @@ private struct Stack: View {
   view.syncScrollViews()
   #expect(paintOrder() == [kept[1], kept[0]] && mirrorsInPaintOrder())   // те же зеркала, переставлены
 }
+
+/// Задача 4 плана 16: `.scrollTargetBehavior(.paging)`, `.scrollIndicators(_:)`, `.scrollDisabled(_:)` — зеркало
+/// UIScrollView ставит `isPagingEnabled`, `showsVertical/HorizontalScrollIndicator`, `isScrollEnabled` в заглушённом
+/// блоке геометрии (`syncScrollViews`).
+private struct HPaged: View {
+  var body: some View {
+    ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 1000) }.scrollTargetBehavior(.paging)
+  }
+}
+
+@MainActor
+@Test func mirrorEnablesPagingForScrollTargetBehaviorPaging() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(HPaged()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { sv.isPagingEnabled })
+}
+
+private struct HiddenIndicators: View {
+  var body: some View { ScrollView { Rectangle(fill: .white).frame(height: 1000) }.scrollIndicators(.hidden) }
+}
+
+@MainActor
+@Test func mirrorHidesBothIndicatorsWhenScrollIndicatorsIsHidden() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(HiddenIndicators()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { !sv.showsHorizontalScrollIndicator && !sv.showsVerticalScrollIndicator })
+}
+
+private struct VisibleIndicators: View {
+  var body: some View { ScrollView { Rectangle(fill: .white).frame(height: 1000) }.scrollIndicators(.visible) }
+}
+
+@MainActor
+@Test func mirrorShowsIndicatorsForAutomaticAndVisible() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(VisibleIndicators()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(sv.showsVerticalScrollIndicator)                                // .visible — как поведение UIKit по умолчанию
+}
+
+private struct DisabledScroll: View {
+  var body: some View { ScrollView { Rectangle(fill: .white).frame(height: 1000) }.scrollDisabled(true) }
+}
+
+@MainActor
+@Test func mirrorDisablesUserScrollingButStaysInteractiveForProgrammaticScrolling() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(DisabledScroll()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { !sv.isScrollEnabled })
+  // `.scrollDisabled(true)` гасит только палец: зеркало остаётся `isUserInteractionEnabled` — не как у
+  // `.allowsHitTesting(false)` — и программная прокрутка (ScrollController) продолжает работать через contentOffset.
+  #expect(sv.isUserInteractionEnabled)
+  sv.contentOffset = CGPoint(x: 0, y: 200)
+  #expect(sv.contentOffset.y == 200)
+}
+
+private struct PagedHiddenDisabledList: View {
+  var body: some View {
+    List(0..<20, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }
+      .scrollTargetBehavior(.paging).scrollIndicators(.hidden).scrollDisabled(true)
+  }
+}
+
+@MainActor
+@Test func listMirrorGetsPagingIndicatorsAndDisabledTooTheSameWayAsScrollView() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(PagedHiddenDisabledList()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain {
+    sv.isPagingEnabled && !sv.showsVerticalScrollIndicator && !sv.showsHorizontalScrollIndicator && !sv.isScrollEnabled
+  })
+}
 #endif

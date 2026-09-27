@@ -9,6 +9,9 @@ public struct ScrollView<Content: View>: PrimitiveView {
   var controller: ScrollController? = nil
   var watches: [_ScrollWatch] = []
   var refresh: (@UIActor () async -> Void)? = nil
+  var targetBehavior: ScrollTargetBehavior = .none
+  var indicatorVisibility: ScrollIndicatorVisibility = .automatic
+  var disabled = false
 
   public init(_ axis: Axis = .vertical, @ViewBuilder content: () -> Content) {
     self.axis = axis
@@ -37,6 +40,30 @@ public struct ScrollView<Content: View>: PrimitiveView {
     return s
   }
 
+  /// Как `.scrollTargetBehavior(.paging)` у SwiftUI (решение 5 плана 16): зеркало UIScrollView становится
+  /// постраничным. Звать прямо на ScrollView.
+  public func scrollTargetBehavior(_ behavior: ScrollTargetBehavior) -> ScrollView {
+    var s = self
+    s.targetBehavior = behavior
+    return s
+  }
+
+  /// Как `.scrollIndicators(_:)` у SwiftUI (решение 5 плана 16): `.automatic` — поведение UIKit по умолчанию (видимые).
+  /// Звать прямо на ScrollView.
+  public func scrollIndicators(_ visibility: ScrollIndicatorVisibility) -> ScrollView {
+    var s = self
+    s.indicatorVisibility = visibility
+    return s
+  }
+
+  /// Как `.scrollDisabled(_:)` у SwiftUI (решение 5 плана 16): выключает только прокрутку пальцем — программная
+  /// (`ScrollController`) работает и под ним. Звать прямо на ScrollView.
+  public func scrollDisabled(_ disabled: Bool) -> ScrollView {
+    var s = self
+    s.disabled = disabled
+    return s
+  }
+
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, _) = r.match(Self.self, node: .scroll) { ScrollViewBox() }
     let n = r.store.elements[Int(e)].node
@@ -47,7 +74,8 @@ public struct ScrollView<Content: View>: PrimitiveView {
     if let c = view.controller, !c.isBound(to: nil, scrollID: r.tree.scroll(n).id) {
       c.bind(scene: r.owner as? Scene, scrollID: r.tree.scroll(n).id, owner: nil, row: nil)
     }
-    box.configure(&r, scroll: n, watches: view.watches, refresh: view.refresh)
+    box.configure(&r, scroll: n, watches: view.watches, refresh: view.refresh,
+                  paging: view.targetBehavior == .paging, indicators: view.indicatorVisibility, disabled: view.disabled)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
     r.children(of: e) { $0.child(view.content) }

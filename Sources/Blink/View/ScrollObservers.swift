@@ -69,9 +69,11 @@ public struct _ScrollWatch {
     }
   }
 
-  /// Настройки скролла s из значения view: наблюдатели по позиции, refresh — в реестр по id скролла, флаг — в payload.
-  /// Число наблюдателей прежнее — обновляются на месте, без нового массива (пересборка окна List на каждом сдвиге).
-  func configure(_ r: inout Reconciler, scroll s: Int32, watches: [_ScrollWatch], refresh: (@UIActor () async -> Void)?) {
+  /// Настройки скролла s из значения view: наблюдатели по позиции, refresh — в реестр по id скролла, флаги — в payload
+  /// (решение 5 плана 16: пейджинг, индикаторы, выключение). Число наблюдателей прежнее — обновляются на месте, без
+  /// нового массива (пересборка окна List на каждом сдвиге).
+  func configure(_ r: inout Reconciler, scroll s: Int32, watches: [_ScrollWatch], refresh: (@UIActor () async -> Void)?,
+                 paging: Bool = false, indicators: ScrollIndicatorVisibility = .automatic, disabled: Bool = false) {
     scroll = s
     hooks = r.hooks
     if watches.count == observers.count {
@@ -96,6 +98,9 @@ public struct _ScrollWatch {
       refreshID = 0
     }
     r.tree.setScrollRefreshable(s, refresh != nil)
+    r.tree.setScrollPaging(s, paging)
+    r.tree.setScrollIndicators(s, indicators)
+    r.tree.setScrollDisabled(s, disabled)
   }
 
   override func willFree() {

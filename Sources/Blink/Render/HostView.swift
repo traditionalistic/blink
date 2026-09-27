@@ -444,6 +444,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       v.keyboardDismissMode = info.axis == .vertical ? .interactive : .none
       // `.allowsHitTesting(false)` (решение 8 плана 14): UIKit пропускает зеркало, касание — тому, что под ним.
       if v.isUserInteractionEnabled != info.interactive { v.isUserInteractionEnabled = info.interactive }
+      // Пейджинг, индикаторы, выключение прокрутки (решение 5 плана 16): `disabled` гасит только касания —
+      // `isScrollEnabled == false` у UIScrollView уже не мешает программной прокрутке (ScrollController).
+      if v.isPagingEnabled != info.paging { v.isPagingEnabled = info.paging }
+      let showsIndicators = info.indicators != .hidden
+      if v.showsHorizontalScrollIndicator != showsIndicators { v.showsHorizontalScrollIndicator = showsIndicators }
+      if v.showsVerticalScrollIndicator != showsIndicators { v.showsVerticalScrollIndicator = showsIndicators }
+      if v.isScrollEnabled != !info.disabled { v.isScrollEnabled = !info.disabled }
       var p = before
       var jumped = false
       if fresh {

@@ -1,6 +1,13 @@
 /// Ось прокрутки; rawValue — индекс main-оси в SIMD2 (как `main` в layoutStack).
 @frozen public enum Axis: UInt8, Sendable { case horizontal = 0, vertical = 1 }
 
+/// Поведение прокрутки к цели (решение 5 плана 16): у SwiftUI есть `.viewAligned` и `.paging` — Blink поддерживает
+/// только пейджинг (`UIScrollView.isPagingEnabled`); без модификатора — обычная инерционная прокрутка.
+public enum ScrollTargetBehavior: Sendable, Equatable { case none, paging }
+
+/// Видимость индикаторов прокрутки (решение 5 плана 16): `.automatic` — поведение UIKit по умолчанию (видимые).
+public enum ScrollIndicatorVisibility: Sendable, Equatable { case automatic, visible, hidden }
+
 /// Запасы вокруг видимой части скролла, в долях его размера по main-оси (решения 4, 5).
 public enum ScrollTuning {
   /// List держит построенными строки на столько экранов вперёд по направлению последнего сдвига — prefetch:
@@ -66,6 +73,12 @@ public struct ScrollPayload: Sendable {
   /// Отступы контента по вертикали (решение 4 плана 14): x — сверху, y — снизу; пишет settleSafeArea. Видимая часть под
   /// барами — [верх + x, низ − y].
   public internal(set) var margins: SIMD2<Float> = .zero
+  /// Пейджинг, видимость индикаторов и выключение прокрутки (решение 5 плана 16): `.scrollTargetBehavior(.paging)`,
+  /// `.scrollIndicators(_:)`, `.scrollDisabled(_:)`. `disabled` гасит только касания — программная прокрутка
+  /// (`ScrollController`) работает и так (`UIScrollView.isScrollEnabled == false` уже себя так ведёт).
+  public internal(set) var paging = false
+  public internal(set) var indicators: ScrollIndicatorVisibility = .automatic
+  public internal(set) var disabled = false
 }
 
 /// Side-массив .list-нод (решение 5). Дети ноды — строки first..<first+built по порядку; их frames отсчитаны от
@@ -480,6 +493,30 @@ extension RenderTree {
     let p = Int(nodes[Int(s)].payload)
     guard scrolls[p].refreshable != on else { return }
     scrolls[p].refreshable = on
+    paintGeneration &+= 1
+  }
+
+  /// `.scrollTargetBehavior(.paging)` (решение 5 плана 16): зеркало ставит `isPagingEnabled`.
+  public mutating func setScrollPaging(_ s: Int32, _ on: Bool) {
+    let p = Int(nodes[Int(s)].payload)
+    guard scrolls[p].paging != on else { return }
+    scrolls[p].paging = on
+    paintGeneration &+= 1
+  }
+
+  /// `.scrollIndicators(_:)` (решение 5 плана 16): `.automatic` — поведение UIKit по умолчанию (видимые).
+  public mutating func setScrollIndicators(_ s: Int32, _ v: ScrollIndicatorVisibility) {
+    let p = Int(nodes[Int(s)].payload)
+    guard scrolls[p].indicators != v else { return }
+    scrolls[p].indicators = v
+    paintGeneration &+= 1
+  }
+
+  /// `.scrollDisabled(_:)` (решение 5 плана 16): выключает только касания — `ScrollController` работает и под ним.
+  public mutating func setScrollDisabled(_ s: Int32, _ on: Bool) {
+    let p = Int(nodes[Int(s)].payload)
+    guard scrolls[p].disabled != on else { return }
+    scrolls[p].disabled = on
     paintGeneration &+= 1
   }
 

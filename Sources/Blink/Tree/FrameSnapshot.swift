@@ -72,6 +72,11 @@ public struct FrameSnapshot: Sendable {
     public var refreshEpoch: UInt32 = 0
     /// UIScrollView зеркала принимает касания (решение 8 плана 14): false — скролл под `.allowsHitTesting(false)`.
     public var interactive = true
+    /// Пейджинг, видимость индикаторов и выключение прокрутки (решение 5 плана 16): зеркало ставит `isPagingEnabled`,
+    /// `showsVertical/HorizontalScrollIndicator`, `isScrollEnabled`.
+    public var paging = false
+    public var indicators: ScrollIndicatorVisibility = .automatic
+    public var disabled = false
 
     /// Сдвиг op-пространства при смещении o: экран = op − delta. Разность в Double — и o, и anchor бывают ~10^6.
     public func delta(_ o: SIMD2<Double>) -> SIMD2<Float> { SIMD2<Float>(o - anchor) }
@@ -82,7 +87,8 @@ public struct FrameSnapshot: Sendable {
       id == o.id && axis == o.axis && parent == o.parent && origin == o.origin && frame.size == o.frame.size
         && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading && margins == o.margins
         && shift == o.shift && request == o.request && jump == o.jump && refreshable == o.refreshable
-        && refreshEpoch == o.refreshEpoch && interactive == o.interactive
+        && refreshEpoch == o.refreshEpoch && interactive == o.interactive && paging == o.paging
+        && indicators == o.indicators && disabled == o.disabled
     }
 
     public static func sameGeometry(_ a: ContiguousArray<ScrollInfo>, _ b: ContiguousArray<ScrollInfo>) -> Bool {
@@ -653,7 +659,8 @@ public enum SnapshotBuilder {
                                                 margins: sp.margins,
                                                 shift: sp.shift, request: sp.request, target: sp.target, jump: sp.jump,
                                                 refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch,
-                                                interactive: interactive))
+                                                interactive: interactive, paging: sp.paging, indicators: sp.indicators,
+                                                disabled: sp.disabled))
     if access == -1 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,
                                                                 origin: origin, size: frame.size, index: index,

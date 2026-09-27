@@ -11,6 +11,9 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   var controller: ScrollController? = nil
   var watches: [_ScrollWatch] = []
   var refresh: (@UIActor () async -> Void)? = nil
+  var targetBehavior: ScrollTargetBehavior = .none
+  var indicatorVisibility: ScrollIndicatorVisibility = .automatic
+  var disabled = false
 
   public init(_ data: Data, id: KeyPath<Data.Element, ID>, estimatedRowHeight: Float = 44,
               @ViewBuilder row: @escaping (Data.Element) -> Content) {
@@ -55,6 +58,30 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   public func refreshable(action: @escaping @UIActor () async -> Void) -> List {
     var l = self
     l.refresh = action
+    return l
+  }
+
+  /// Как `.scrollTargetBehavior(.paging)` у SwiftUI (решение 5 плана 16): зеркало UIScrollView становится
+  /// постраничным. Звать прямо на List.
+  public func scrollTargetBehavior(_ behavior: ScrollTargetBehavior) -> List {
+    var l = self
+    l.targetBehavior = behavior
+    return l
+  }
+
+  /// Как `.scrollIndicators(_:)` у SwiftUI (решение 5 плана 16): `.automatic` — поведение UIKit по умолчанию (видимые).
+  /// Звать прямо на List.
+  public func scrollIndicators(_ visibility: ScrollIndicatorVisibility) -> List {
+    var l = self
+    l.indicatorVisibility = visibility
+    return l
+  }
+
+  /// Как `.scrollDisabled(_:)` у SwiftUI (решение 5 плана 16): выключает только прокрутку пальцем — программная
+  /// (`ScrollController`) работает и под ним. Звать прямо на List.
+  public func scrollDisabled(_ disabled: Bool) -> List {
+    var l = self
+    l.disabled = disabled
     return l
   }
 
@@ -120,7 +147,8 @@ extension Reconciler {
         }
       }
     }
-    box.configure(&self, scroll: scroll, watches: v.watches, refresh: v.refresh)
+    box.configure(&self, scroll: scroll, watches: v.watches, refresh: v.refresh,
+                  paging: v.targetBehavior == .paging, indicators: v.indicatorVisibility, disabled: v.disabled)
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)
