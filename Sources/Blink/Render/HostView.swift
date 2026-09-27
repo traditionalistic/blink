@@ -3,6 +3,7 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 import QuartzCore
 import Synchronization
+import os   // Logger: интерполяция OSLogMessage требует импорта в файле вызова
 
 /// Host view (спек §3): CAMetalLayer, куда рисует FrameLoop; для сцены — ещё и ввод (решения 8, 9): скрытые
 /// UIScrollView по скроллам последнего snapshot'а и распознаватели tap / long press / pan с hit-test'ом по snapshot'у.
@@ -20,14 +21,16 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Остров зеркала (решение 7 плана 7): view и версия содержимого, с которой звали _updateView; restore — собственный
   /// isUserInteractionEnabled view, пока остров под `.allowsHitTesting(false)` (решение 8 плана 14), nil — не трогали:
   /// UILabel/UIImageView касаний не принимают сами, и включать их нельзя — остров съел бы тап строки под ним. width —
-  /// ширина рамки при последнем измерении (−1 — не мерили), size — последний размер sizeThatFits, отправленный сцене
-  /// (решение 3 плана 16; nil — не слали или слали nil: у сцены размера нет).
+  /// ширина предложения при последнем измерении (−1 — не мерили), size — последний размер sizeThatFits, отправленный
+  /// сцене, sent — отправляли ли его вообще (решение 3 плана 16): первый замер уходит и nil'ом — у сцены мог остаться
+  /// размер прошлого host'а.
   struct IslandSlot {
     let view: UIView
     var version: UInt64 = 0
     var restore: Bool?
     var width: Float = -1
     var size: SIMD2<Float>?
+    var sent = false
   }
   /// Острова по id; запись уходит вместе с view.
   private(set) var islandViews: [UInt32: IslandSlot] = [:]
@@ -541,9 +544,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   // MARK: - Острова (решение 7 плана 7)
 
   /// Острова snapshot'а s: view создаётся, когда остров впервые попал в кадр; _updateView — когда в реестре версия новее;
-  /// после него и при смене ширины рамки остров перемеряется sizeThatFits (решение 3 плана 16); view лежит в своём
-  /// контейнере (host или UIScrollView скролла — прокрутка двигает его сама) по frame и прозрачности кадра. Ушедший из кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего
-  /// уровня — над UIScrollView зеркала, под остальными subview host'а (оверлеи), в порядке отрисовки snapshot'а
+  /// после него и при смене предложенной ширины остров перемеряется sizeThatFits (решение 3 плана 16); view лежит в своём
+  /// контейнере (host или UIScrollView скролла — прокрутка двигает его сама) по frame и прозрачности кадра. Ушедший из
+  /// кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего уровня — над
+  /// UIScrollView зеркала, под остальными subview host'а (оверлеи), в порядке отрисовки snapshot'а
   /// (`s.islands` — pre-order): k-й остров верхнего уровня этого прохода переезжает на индекс `base + k`, где base —
   /// число ведущих UIScrollView; переезд — только если он ещё не там. ponytail: острова внутри одного скролла держат
   /// порядок первого появления (addSubview) — не порядок отрисовки; апгрейд — тот же insertSubview по индексу.
@@ -568,7 +572,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         slot = IslandSlot(view: v)
         islandIDs[ObjectIdentifier(v)] = item.id
       }
-      var remeasure = slot.width != item.size.x
+      let width = item.proposal.isFinite ? item.proposal : Float(bounds.width)
+      var remeasure = slot.width != width
       if slot.version != entry.version {
         entry.content._updateView(slot.view)
         slot.version = entry.version
@@ -595,7 +600,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         slot.view.isUserInteractionEnabled = r
         slot.restore = nil
       }
-      if remeasure { measure(item.id, entry.content, &slot, width: item.size.x, scene: scene) }
+      if remeasure { measure(item.id, entry.content, &slot, width: width, scene: scene) }
       islandViews[item.id] = slot
       seen.insert(item.id)
     }
@@ -610,21 +615,25 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
   }
 
-  /// Мера острова (решение 3 плана 16): предложение — (ширина рамки, ∞); рамка нулевой ширины (лист без размера в
-  /// HStack) — ширина host'а, настоящая придёт со следующим кадром и перемерит. Размер сменился — сцене прыжком на UIActor.
-  /// ponytail: предлагается ширина рамки, а не ширина constraints листа: остров, ответивший уже предложенного (метка по
-  /// ширине текста), сжимает свою рамку и дальше меряется по ней — удлинённый текст переносится в прежней узкой ширине,
-  /// хотя место есть. Острова во всю ширину (поле композера) этого не видят. Апгрейд — нести `layoutCache.max.x` листа в
-  /// IslandItem и предлагать её (∞ — ширина host'а).
+  /// Мера острова (решение 3 плана 16): предложение — (width, ∞), width — предложенная листу ширина (∞ — ширина host'а),
+  /// не его рамка: ответ острова на предложение не влияет. Размер сменился или ещё не уходил — сцене прыжком на UIActor.
+  /// Не конечный ответ — ошибка представления: не уходит (на UIActor он уронил бы сцену вдали от виновника), main пишет
+  /// диагностику с типом острова.
   private func measure(_ id: UInt32, _ content: any _Island, _ slot: inout IslandSlot, width: Float, scene: Scene) {
     slot.width = width
-    let s = content._sizeThatFits(SIMD2(width > 0 ? width : Float(bounds.width), .infinity), view: slot.view)
-    guard s != slot.size else { return }
+    let s = content._sizeThatFits(SIMD2(width, .infinity), view: slot.view)
+    if let v = s, !(v.x.isFinite && v.y.isFinite) {
+      let name = String(describing: type(of: content)), size = String(describing: v)
+      Signposts.diagnostics.error("\(name, privacy: .public).sizeThatFits: размер \(size, privacy: .public) не конечный — пропущен")
+      return
+    }
+    guard !slot.sent || s != slot.size else { return }
+    slot.sent = true
     slot.size = s
     Task { @UIActor in scene.setIslandSize(id, s) }
   }
 
-  /// BlinkIsland.invalidateSize: остров, чей view — view или его предок до host'а, перемеряется по нынешней ширине рамки.
+  /// BlinkIsland.invalidateSize: остров, чей view — view или его предок до host'а, перемеряется по той же ширине.
   func invalidateIslandSize(_ view: UIView) {
     guard let scene else { return }
     var v: UIView? = view

@@ -118,6 +118,9 @@ public struct FrameSnapshot: Sendable {
     public var order: Int32
     /// UIView острова принимает касания (решение 8 плана 14): false — остров под `.allowsHitTesting(false)`.
     public var interactive: Bool
+    /// Предложенная листу ширина (решение 3 плана 16, поправка I2 ревью задачи 2) — `c.max.x` его последнего layout;
+    /// host меряет sizeThatFits по ней (∞ — по ширине host'а). Меняется вместе с constraints листа, не с его размером.
+    public var proposal: Float = .infinity
 
     /// То, что нужно зеркалу островов на main: всё, кроме order — он сдвигается, когда соседний List при прокрутке
     /// меняет число op'ов перед островом, а host читает его из свежего snapshot'а (`SnapshotSource.isCovered`).
@@ -448,17 +451,25 @@ public enum SnapshotBuilder {
       return
     }
     var childClip = drawClip
+    var clipped = false
     if p.clipsChildren {
       // ponytail: clip под поворотом и со скруглением режет форма (решение 4 плана 11); scissor — по ограничивающему
       // прямоугольнику образа; hit-test — по нему же (ponytail решения 5).
       childClip = drawClip.intersection(box)
-      if childClip.isEmpty { return }
-      var shape: Int32 = -1
-      if p.radii != .zero || xform != 0 {
-        shape = Int32(out.clipShapes.count)
-        out.clipShapes.append(FrameSnapshot.ClipShapeInfo(frame: frame, radii: p.radii, transform: xform))
+      if childClip.isEmpty {
+        // Пустая обёртка (остров без размера под `.cornerRadius`/`.clipped()`, решение I1 ревью задачи 2): с углом в
+        // clip'е — спуск без pushClip. Пустой clip детей пересекает только пустые острова (visitIsland), всё прочее
+        // культится, как раньше.
+        guard box.isEmpty, drawClip.touches(box.origin) else { return }
+      } else {
+        clipped = true
+        var shape: Int32 = -1
+        if p.radii != .zero || xform != 0 {
+          shape = Int32(out.clipShapes.count)
+          out.clipShapes.append(FrameSnapshot.ClipShapeInfo(frame: frame, radii: p.radii, transform: xform))
+        }
+        out.ops.append(Op(kind: .pushClip, node: i, paint: shape, opacity: inner, frame: childClip, transform: clipXform))
       }
-      out.ops.append(Op(kind: .pushClip, node: i, paint: shape, opacity: inner, frame: childClip, transform: clipXform))
     }
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
@@ -466,7 +477,7 @@ public enum SnapshotBuilder {
             access: access, muted: muted, live: live, interactive: interactive, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
-    if p.clipsChildren {
+    if clipped {
       out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: inner, frame: childClip, transform: clipXform))
     }
   }
@@ -541,18 +552,22 @@ public enum SnapshotBuilder {
   /// ограничивающий прямоугольник образа: поворот делает его выше, масштаб перекладывает содержимое вместо
   /// масштабирования; через границу скролла (трансформ снаружи) — в нетрансформированную рамку. Апгрейд-путь:
   /// передавать аффинное преобразование на main и ставить UIView.transform.
-  /// Пустой остров (лист без размера в стеке: высота 0 по main-оси без границы) — в кадре, когда его угол в clip'е
-  /// (решение 3 плана 16): иначе main не создал бы его view и не измерил бы sizeThatFits никогда. В accessibility пустой
-  /// не идёт — элемент без площади. Отдельно и не inline: visit — горячая рекурсия по всем нодам, а острова редки.
+  /// Пустой остров (лист без размера в стеке: высота 0 по main-оси без границы) — в кадре, когда его угол в clip'е или на
+  /// его краю (решение 3 плана 16, I1 ревью задачи 2): иначе main не создал бы его view и не измерил бы sizeThatFits
+  /// никогда. В accessibility пустой не идёт — элемент без площади. Отдельно и не inline: visit — горячая рекурсия по
+  /// всем нодам, а острова редки.
+  /// ponytail: List, чьи строки — одни самоизмеряемые острова, при первом показе отдаёт в кадр сотни пустых островов
+  /// (окно строк нулевой высоты упирается в потолок «строка на point»), и main создаёт и меряет их все одним sync'ом.
+  /// Апгрейд — минимальная высота строки в окне List.
   @inline(never)
   private static func visitIsland(_ tree: RenderTree, _ i: Int32, box: Rect, clip: Rect, scroll: Int32, opacity: Float,
                                   access: Int32, interactive: Bool, into out: inout FrameSnapshot) {
     let payload = tree.nodes[Int(i)].payload
-    guard payload != RenderTree.none, box.intersects(clip) || box.isEmpty && clip.contains(box.origin) else { return }
+    guard payload != RenderTree.none, box.intersects(clip) || box.isEmpty && clip.touches(box.origin) else { return }
     let origin = containerOrigin(box, scroll < 0 ? nil : out.scrolls[Int(scroll)])
     out.islands.append(FrameSnapshot.IslandItem(id: UInt32(bitPattern: payload), container: scroll, origin: origin,
                                                 size: box.size, opacity: opacity, order: Int32(out.ops.count),
-                                                interactive: interactive))
+                                                interactive: interactive, proposal: tree.layoutCache[Int(i)].max.x))
     if access == -1, !box.isEmpty {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .island, node: i, owner: -1, container: scroll,
                                                                 origin: origin, size: box.size, index: payload,

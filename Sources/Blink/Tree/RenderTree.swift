@@ -274,12 +274,15 @@ public struct RenderTree: Sendable {
   }
 
   /// Размер острова id от его sizeThatFits (решение 3 плана 16): лист встаёт в него, зажатый constraints; nil — заполняет.
-  /// Острова уже нет (размер шёл с main, пока его удаляли) или размер тот же — ничего; сменился — лист перераскладывается.
-  public mutating func setIslandSize(id: UInt32, size: SIMD2<Float>?) {
+  /// Острова уже нет (размер шёл с main, пока его удаляли) или размер тот же — ничего (false); сменился — лист
+  /// перераскладывается (true).
+  @discardableResult
+  public mutating func setIslandSize(id: UInt32, size: SIMD2<Float>?) -> Bool {
     if let s = size { precondition(s.x.isFinite && s.y.isFinite, "размер острова \(id) не конечный: \(s)") }
-    guard let n = islandNodes[id], islandSizes[id] != size else { return }
+    guard let n = islandNodes[id], islandSizes[id] != size else { return false }
     islandSizes[id] = size
     markNeedsLayout(n)
+    return true
   }
 
   private mutating func dropIsland(_ payload: Int32) {

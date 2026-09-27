@@ -12,9 +12,10 @@ public protocol UIViewRepresentable: _Island {
   associatedtype UIViewType: UIView
   @MainActor func makeUIView() -> UIViewType
   @MainActor func updateUIView(_ view: UIViewType)
-  /// Свой размер (решение 3 плана 16): proposal — (ширина рамки острова, ∞), ответ — конечный; лист острова встаёт в
-  /// него, зажатый constraints. nil (по умолчанию) — остров заполняет constraints. Host зовёт на main после
-  /// updateUIView, при смене ширины рамки и по BlinkIsland.invalidateSize; новый размер — следующим commit'ом.
+  /// Свой размер (решение 3 плана 16): proposal — (предложенная листу ширина, ∞; без границы — ширина host'а), ответ —
+  /// конечный (иначе пропускается с диагностикой); лист острова встаёт в него, зажатый constraints. nil (по умолчанию) —
+  /// остров заполняет constraints. Host зовёт на main после updateUIView, при смене предложенной ширины и по
+  /// BlinkIsland.invalidateSize; новый размер — следующим commit'ом.
   @MainActor func sizeThatFits(_ proposal: SIMD2<Float>, uiView: UIViewType) -> SIMD2<Float>?
 }
 
@@ -30,7 +31,7 @@ extension UIViewRepresentable {
 /// Острова host'а (решение 3 плана 16).
 public enum BlinkIsland {
   /// Размер острова устарел без новой версии его значения (в поле набран текст): host, в котором лежит view, перемерит
-  /// остров sizeThatFits по нынешней ширине рамки; сменился размер — сцене, лист перераскладывается следующим
+  /// остров sizeThatFits по предложенной ширине; сменился размер — сцене, лист перераскладывается следующим
   /// commit'ом (ponytail: кадр задержки между сменой содержимого и раскладкой). view — view острова или его потомок;
   /// вне host'а — ничего.
   @MainActor public static func invalidateSize(_ view: UIView) {

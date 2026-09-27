@@ -7,7 +7,7 @@ import Synchronization
 public protocol _Island: PrimitiveView, Sendable {
   @MainActor func _makeView() -> AnyObject
   @MainActor func _updateView(_ view: AnyObject)
-  /// Свой размер на предложение (ширина рамки острова, ∞) (решение 3 плана 16); nil — лист заполняет constraints.
+  /// Свой размер на предложение (предложенная листу ширина, ∞) (решение 3 плана 16); nil — лист заполняет constraints.
   @MainActor func _sizeThatFits(_ proposal: SIMD2<Float>, view: AnyObject) -> SIMD2<Float>?
 }
 

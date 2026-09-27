@@ -42,6 +42,12 @@
     p.x >= origin.x && p.y >= origin.y && p.x < maxX && p.y < maxY
   }
 
+  /// Замкнутый: p внутри или на любой границе — пустой остров на нижнем/правом краю clip'а в кадре (решение I1 ревью
+  /// задачи 2 плана 16).
+  @inlinable public func touches(_ p: SIMD2<Float>) -> Bool {
+    p.x >= origin.x && p.y >= origin.y && p.x <= maxX && p.y <= maxY
+  }
+
   /// r целиком внутри (включая границы): пустая полоса (ширина/высота 0) не содержит непустой r.
   @inlinable public func contains(_ r: Rect) -> Bool {
     r.x >= x && r.y >= y && r.maxX <= maxX && r.maxY <= maxY
