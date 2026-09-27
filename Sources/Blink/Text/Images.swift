@@ -40,21 +40,24 @@ public final class ImageRegistry: Sendable {
 }
 
 /// Node.payload картинки: ImageID в битах 0–28, бит 31 — fit (вписать с сохранением пропорций), бит 30 — анимированная
-/// (решение 3 плана 17), бит 29 — резерв под видео (решение 4). Отсюда потолок id — `maxID`, его держит ImageRegistry.
+/// (решение 3 плана 17), бит 29 — видео (решение 4): id тогда — из VideoRegistry. Отсюда потолок id — `maxID`, его держат
+/// оба реестра.
 public enum ImagePayload {
   static let fitBit: UInt32 = 1 << 31
   static let animatedBit: UInt32 = 1 << 30
+  static let videoBit: UInt32 = 1 << 29
   public static let maxID: ImageID = (1 << 29) - 1
 
-  public static func encode(id: ImageID, fit: Bool, animated: Bool = false) -> Int32 {
+  public static func encode(id: ImageID, fit: Bool, animated: Bool = false, video: Bool = false) -> Int32 {
     precondition(id <= maxID, "ImageID \(id) выше потолка payload'а")
-    return Int32(bitPattern: id | (fit ? fitBit : 0) | (animated ? animatedBit : 0))
+    return Int32(bitPattern: id | (fit ? fitBit : 0) | (animated ? animatedBit : 0) | (video ? videoBit : 0))
   }
   public static func decode(_ payload: Int32) -> (id: ImageID, fit: Bool) {
     let raw = UInt32(bitPattern: payload)
     return (raw & maxID, raw & fitBit != 0)
   }
   public static func isAnimated(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & animatedBit != 0 }
+  public static func isVideo(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & videoBit != 0 }
 }
 
 /// BGRA premultiplied, готово в текстуру. Анимированная (решение 3 плана 17): `bytes` — атлас-сетка кадров, `delays` —

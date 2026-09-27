@@ -59,6 +59,8 @@ public final class ImageStore: @unchecked Sendable {
   public var budget = 64 << 20
 
   private var states: [ImageID: State] = [:]                     // только render thread
+  /// Видео (решение 4 плана 17): те же TextureTable и номер кадра.
+  let videos: VideoStore
   private let inbox: DecodeInbox
   private let queue: DecodeQueue
   private let device: MTLDevice
@@ -72,6 +74,7 @@ public final class ImageStore: @unchecked Sendable {
   init(device: MTLDevice, textures: TextureTable) {
     self.device = device
     self.textures = textures
+    videos = VideoStore(device: device, textures: textures)
     let inbox = DecodeInbox()
     self.inbox = inbox
     queue = DecodeQueue { id, outcome in inbox.post(id, outcome) }
@@ -113,11 +116,12 @@ public final class ImageStore: @unchecked Sendable {
   }
 
   /// Начало сборки кадра (SnapshotSource, перед DisplayListBuilder): номер кадра, возврат отставленных слотов,
-  /// вытеснение сверх бюджета и резерва слотов.
+  /// вытеснение сверх бюджета и резерва слотов, отставленные кадры видео.
   func beginFrame() {
     frame &+= 1
     queue.advance(to: frame)
     textures.recycle(frame: frame)
+    videos.beginFrame(frame)
     evict()
   }
 

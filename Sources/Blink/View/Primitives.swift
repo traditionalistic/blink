@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import os
 
 public enum HorizontalAlignment: Float, Sendable { case leading = 0, center = 0.5, trailing = 1 }
@@ -278,4 +279,36 @@ public struct AnimatedImage: PrimitiveView, Equatable {
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, animated: true)
   }
+}
+
+/// Видео (решение 4 плана 17): нода .image с битом видео и id записи VideoRegistry. Кадры `player.currentItem` тянет
+/// render thread (AVPlayerItemVideoOutput → CVMetalTextureCache), пока видео на экране; играет — кадр перестраивается
+/// по частоте видео, на паузе — нет. Плеером (play/pause, item, звук, AirPlay, PiP) управляет приложение на main.
+/// Размер задаёт .frame(); gravity — как кадр ложится в рамку. Удаление view снимает output с item'а и запись.
+/// ponytail: при уходе с переходом призрак без видео — запись снята вместе с элементом; апгрейд — снимать её с призраком.
+public struct VideoLayer: PrimitiveView, Equatable {
+  public var player: AVPlayer
+  public var gravity: VideoGravity
+  public nonisolated init(player: AVPlayer, gravity: VideoGravity = .fill) { self.player = player; self.gravity = gravity }
+  public nonisolated static func == (a: Self, b: Self) -> Bool { a.player === b.player && a.gravity == b.gravity }
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, created) = r.match(Self.self, node: .image) { VideoBox() }
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: VideoBox.self)
+    if created || box.player !== view.player {                  // другой плеер на том же месте — своя запись
+      if !created { VideoRegistry.shared.remove(box.id) }
+      box.id = VideoRegistry.shared.add(view.player)
+      box.player = view.player
+    }
+    let n = r.store.elements[Int(e)].node
+    r.tree.setImage(n, box.id, fit: view.gravity == .fit, video: true)
+    r.place(n)
+    r.finish(e)
+  }
+}
+
+/// Бокс видео: запись VideoRegistry живёт, пока жив элемент.
+final class VideoBox: ElementBox {
+  var id: UInt32 = 0
+  var player: AVPlayer?
+  override func willFree() { VideoRegistry.shared.remove(id) }
 }

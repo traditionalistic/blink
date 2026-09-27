@@ -204,20 +204,21 @@ public struct RenderTree: Sendable {
       && texts[t].props.trailingReserve == p.trailingReserve
   }
 
-  /// Нода .image: payload = ImageID | fit | animated (ImagePayload). Без intrinsic size — заполняет constraints (решение 8).
-  public mutating func makeImage(_ id: ImageID, fit: Bool = false, animated: Bool = false,
+  /// Нода .image: payload = ImageID | fit | animated | video (ImagePayload). Без intrinsic size — заполняет constraints
+  /// (решение 8). video — id из VideoRegistry (решение 4 плана 17).
+  public mutating func makeImage(_ id: ImageID, fit: Bool = false, animated: Bool = false, video: Bool = false,
                                  paint p: PaintProps = PaintProps()) -> Int32 {
-    RenderTree.checkImage(id)
+    if !video { RenderTree.checkImage(id) }
     let n = makeNode(.image, paint: p)
-    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, animated: animated)
+    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, animated: animated, video: video)
     return n
   }
 
   /// Смена картинки/режима не меняет layout — только paintGeneration.
-  public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false, animated: Bool = false) {
+  public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false, animated: Bool = false, video: Bool = false) {
     precondition(nodes[Int(i)].kind == .image, "setImage на ноде \(nodes[Int(i)].kind)")
-    RenderTree.checkImage(id)
-    let p = ImagePayload.encode(id: id, fit: fit, animated: animated)
+    if !video { RenderTree.checkImage(id) }
+    let p = ImagePayload.encode(id: id, fit: fit, animated: animated, video: video)
     guard nodes[Int(i)].payload != p else { return }
     nodes[Int(i)].payload = p
     paintGeneration &+= 1

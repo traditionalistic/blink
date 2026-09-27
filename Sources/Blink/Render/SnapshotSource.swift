@@ -16,7 +16,8 @@ import Synchronization
 /// вхолостую на статичной сцене. Держать на источник не больше одного активного FrameLoop.
 /// Ещё кадр пересобирается, когда время показа (`context.nextFrameTime`) дошло до смены кадра анимированной картинки,
 /// видимой в прошлом DisplayList (`nextImageFrame`, решение 3 плана 17): GIF тикает без UIActor; нет таких в кадре —
-/// тишина, как раньше.
+/// тишина, как раньше. И когда у видео, видимого в прошлом DisplayList (`videos`, решение 4), есть новый кадр к
+/// времени показа: играющее видео перестраивает кадр по своей частоте, на паузе — нет.
 /// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
 /// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
 /// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
@@ -119,7 +120,9 @@ public final class SnapshotSource: FrameSource, Sendable {
       let drained = context.images?.drain() ?? false
       let version = scrollOffsets.deltas(for: s.scrolls, into: &r.deltas)
       guard s.generation != r.last || drained || version != r.scrollVersion || context.loop != r.loop
-              || context.nextFrameTime >= r.list.nextImageFrame else { return false }
+              || context.nextFrameTime >= r.list.nextImageFrame
+              || !r.list.videos.isEmpty && context.images?.videos.hasNewFrame(r.list.videos, at: context.nextFrameTime) == true
+      else { return false }
       r.last = s.generation
       r.scrollVersion = version
       r.loop = context.loop

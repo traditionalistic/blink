@@ -3,6 +3,9 @@ import Foundation
 import Metal
 import ImageIO
 import CoreGraphics
+import AVFoundation
+import CoreVideo
+import QuartzCore
 @testable import Blink
 
 /// GIF side×side из `frames` кадров по 0.1 с: горизонтальный градиент, сдвинутый на кадр (как сообщение-GIF демо).
@@ -34,6 +37,42 @@ private struct Gifs: View {
       }
     }
   }
+}
+
+/// Видео side×side, `frames` кадров по 1/30 с (H.264): горизонтальный градиент, сдвинутый на кадр.
+private func movie(frames: Int, side: Int) async throws -> URL {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent("blink-bench-\(UUID().uuidString).mov")
+  let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+  let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: side, AVVideoHeightKey: side,
+  ])
+  let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    kCVPixelBufferWidthKey as String: side, kCVPixelBufferHeightKey as String: side,
+  ])
+  writer.add(input)
+  writer.startWriting()
+  writer.startSession(atSourceTime: .zero)
+  for k in 0..<frames {
+    while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+    var pb: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pb)
+    let b = pb!
+    CVPixelBufferLockBaseAddress(b, [])
+    let p = CVPixelBufferGetBaseAddress(b)!.assumingMemoryBound(to: UInt8.self)
+    let row = CVPixelBufferGetBytesPerRow(b)
+    for y in 0..<side {
+      for x in 0..<side {
+        let o = y * row + x * 4
+        p[o] = UInt8((x + k * 8) % 256); p[o + 1] = UInt8(y % 256); p[o + 2] = 200; p[o + 3] = 255
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(b, [])
+    adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(k), timescale: 30))
+  }
+  input.markAsFinished()
+  await writer.finishWriting()
+  return url
 }
 
 /// Свободная функция: XCTestCase не Sendable, в Task { @UIActor } его не захватить.
@@ -92,5 +131,89 @@ final class MediaBenchmark: XCTestCase {
       sem.signal()
     }
     sem.wait()
+  }
+
+  /// План 17, решение 4: видео 360×360 30 кадров/с в кадре 200×200 @3x играет. Render thread (здесь — UIActor-задача)
+  /// опрашивает output на каждом «vsync» (4 мс): новый кадр видео — пересборка, нет — пропуск. Аллокации кадра с новым
+  /// кадром видео сравниваются с тем же путём CoreVideo без Blink (второй output на том же item'е).
+  func testVideoFrames() async throws {
+    let url = try await movie(frames: 120, side: 360)
+    let (player, probe) = await MainActor.run { () -> (AVPlayer, AVPlayerItemVideoOutput) in
+      let p = AVPlayer(url: url)
+      let o = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                                              kCVPixelBufferMetalCompatibilityKey as String: true])
+      p.currentItem!.add(o)
+      return (p, o)
+    }
+    let ctx = try MetalContext.make()
+    let store = ImageStore(device: ctx.device, textures: TextureTable(device: ctx.device))
+    let scene = Scene(viewport: SIMD2(393, 852))
+    await Task { @UIActor in
+      scene.setContent(VideoLayer(player: player).frame(width: 200, height: 200))
+      _ = scene.commit()
+    }.value
+    for _ in 0..<300 {
+      if await MainActor.run(body: { player.currentItem?.status == .readyToPlay && player.currentItem?.outputs.count == 2 }) { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    await MainActor.run { player.play() }
+    let device = ctx.device
+    let line = await Task { @UIActor in
+      var cache: CVMetalTextureCache?
+      CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
+      var frame = FrameBatches()
+      func context() -> FrameContext { FrameContext(targetTime: 0, scale: 3, images: store, nextFrameTime: CACurrentMediaTime()) }
+      /// Тот же путь CoreVideo без Blink: новый pixel buffer второго output'а в Metal-текстуру.
+      func coreVideoOnly(_ t: Double) -> Int {
+        MallocCounter.mallocs {
+          let it = probe.itemTime(forHostTime: t)
+          guard probe.hasNewPixelBuffer(forItemTime: it),
+                let pb = probe.copyPixelBuffer(forItemTime: it, itemTimeForDisplay: nil) else { return }
+          var cv: CVMetalTexture?
+          CVMetalTextureCacheCreateTextureFromImage(nil, cache!, pb, nil, .bgra8Unorm, CVPixelBufferGetWidth(pb),
+                                                    CVPixelBufferGetHeight(pb), 0, &cv)
+          _ = cv.flatMap { CVMetalTextureGetTexture($0) }
+        }
+      }
+      var times: [Double] = [], allocs: [Int] = [], core: [Int] = [], quiet: [Int] = []
+      times.reserveCapacity(256); allocs.reserveCapacity(256); core.reserveCapacity(256); quiet.reserveCapacity(1024)
+      var rebuilt = 0, polls = 0
+      let end = CACurrentMediaTime() + 3.5
+      while CACurrentMediaTime() < end {
+        try? await Task.sleep(for: .milliseconds(4))
+        polls += 1
+        let c = context()
+        if polls % 2 == 0 {                                  // чётные опросы — время, нечётные — аллокации
+          var built = false
+          let dt = seconds { built = scene.source.nextFrame(into: &frame, context: c) }
+          if built { rebuilt += 1; if rebuilt > 10 { times.append(dt) } }
+          _ = coreVideoOnly(c.nextFrameTime)                 // второй output не отстаёт
+        } else {
+          var built = false
+          let n = MallocCounter.mallocs { built = scene.source.nextFrame(into: &frame, context: c) }
+          if built {
+            rebuilt += 1
+            let cv = coreVideoOnly(c.nextFrameTime)
+            if rebuilt > 10 { allocs.append(n); core.append(cv) }
+          } else if rebuilt > 10 {
+            quiet.append(n)
+          }
+        }
+      }
+      times.sort(); allocs.sort(); core.sort()
+      func median<T>(_ a: [T]) -> T? { a.isEmpty ? nil : a[a.count / 2] }
+      let line = "media video: nextFrame on new video frame median \((median(times) ?? .nan) * 1000) ms, "
+        + "allocs median \(median(allocs) ?? -1) per frame (same CoreVideo path without Blink \(median(core) ?? -1)), "
+        + "quiet poll allocs \(quiet.max() ?? -1), rebuilt \(rebuilt) of \(polls) polls, quads \(frame.quads.count)"
+      return (line, frame.quads.count, rebuilt, quiet.max() ?? 0)
+    }.value
+    print(line.0)
+    XCTAssertEqual(line.1, 1)
+    XCTAssertGreaterThan(line.2, 40, "видео 30 кадров/с за 3.5 с перестроило кадр слишком мало раз")
+    #if !DEBUG
+    // Кадр с новым кадром видео аллоцирует только внутри AVFoundation/CoreVideo (copyPixelBuffer, CVMetalTextureCache —
+    // стеки сняты при разработке, Blink — 0); опрос без нового кадра — 0 целиком.
+    XCTAssertEqual(line.3, 0, "опрос видео без нового кадра аллоцирует")
+    #endif
   }
 }
