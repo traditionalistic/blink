@@ -3,6 +3,7 @@ import Foundation
 import AVFoundation
 import CoreVideo
 import QuartzCore
+import ImageIO
 @testable import Blink
 
 private let red: [UInt8] = [0, 0, 255, 255], green: [UInt8] = [0, 255, 0, 255], blue: [UInt8] = [255, 0, 0, 255]   // BGRA
@@ -115,6 +116,40 @@ private func looks(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8), _ c: [UInt8]) 
   return on(p.b, c[0]) && on(p.g, c[1]) && on(p.r, c[2])
 }
 
+
+/// GIF 8×8 из двух кадров по 0.1 с: красный, синий.
+private func twoFrameGIF() -> Data {
+  let space = CGColorSpaceCreateDeviceRGB()
+  let data = NSMutableData()
+  let dest = CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, 2, nil)!
+  for c: [CGFloat] in [[1, 0, 0, 1], [0, 0, 1, 1]] {
+    let ctx = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: space,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+    ctx.setFillColor(CGColor(colorSpace: space, components: c)!)
+    ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary)
+  }
+  CGImageDestinationFinalize(dest)
+  return data as Data
+}
+
+/// Строка ленты: 0 — видео и GIF рядом, прочие — плашка той же высоты.
+private struct MediaRow: View, Equatable {
+  let i: Int
+  let player: AVPlayer
+  let gif: ImageSource
+  nonisolated static func == (a: Self, b: Self) -> Bool { a.i == b.i && a.player === b.player && a.gif == b.gif }
+  var body: some View {
+    if i == 0 {
+      HStack {
+        VideoLayer(player: player).frame(width: 50, height: 50)
+        AnimatedImage(gif).frame(width: 50, height: 50)
+      }
+    } else {
+      Rectangle(fill: .white).frame(height: 50)
+    }
+  }
+}
 
 /// Видео-тесты делят процесс-глобальный VideoRegistry (версия реестра общая): последовательно, иначе чужие
 /// add/remove ломают ожидания тишины на паузе (ревью Task 4, M2).
@@ -336,5 +371,43 @@ private func looks(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8), _ c: [UInt8]) 
     VideoRegistry.shared.sync(id)                    // то, что сделал бы KVO-прыжок на main; между ними нет await
     #expect(next.outputs.count == 1 && VideoRegistry.shared.output(id) === next.outputs.first)
     withExtendedLifetime(looper) {}
+  }
+
+  /// F7.4 финального ревью: VideoLayer и AnimatedImage в строке виртуализованного List (раскладка демо). Строка уехала
+  /// из окна — элемент удалён, запись VideoRegistry снята, квадов нет; вернулась — новая запись (новый output на том же
+  /// item'е на паузе), и оба кадра снова на экране.
+  @Test func videoAndAnimatedImageComeBackToAListRow() async throws {
+    let player = AVPlayer(url: try await video.value)
+    let gif = ImageSource.data(twoFrameGIF())
+    let ctx = try MetalContext.make()
+    let store = ImageStore(device: ctx.device, textures: TextureTable(device: ctx.device))
+    let scene = Scene(viewport: SIMD2(100, 100))
+    let scroll = await Task { @UIActor () -> UInt32 in
+      scene.setContent(List(0..<100, estimatedRowHeight: 50) { MediaRow(i: $0, player: player, gif: gif) })
+      scene.commit()
+      return scene.tree.scroll(scene.tree.children(of: scene.root)[0]).id
+    }.value
+    var frame = FrameBatches()
+    func next() -> Bool {
+      scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, images: store, nextFrameTime: CACurrentMediaTime()))
+    }
+    func videoID() -> UInt32? {
+      scene.source.snapshot.ops.first { $0.kind == .image && ImagePayload.isVideo($0.paint) }.map { ImagePayload.decode($0.paint).id }
+    }
+    func scrollTo(_ y: Double) async {
+      await Task { @UIActor in _ = scene.scrollOffsets.set(scroll, SIMD2(0, y)); scene.commit() }.value
+    }
+    let first = try #require(videoID())
+    #expect(await until { VideoRegistry.shared.output(first) != nil && player.currentItem?.status == .readyToPlay })
+    player.pause()
+    await player.seek(to: CMTime(seconds: 0.1, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    #expect(await until { _ = next(); return frame.quads.count == 2 })          // кадр видео и GIF
+    await scrollTo(5000)
+    #expect(videoID() == nil && !VideoRegistry.shared.contains(first))         // строка ушла — запись снята
+    #expect(next() && frame.quads.isEmpty)
+    await scrollTo(0)
+    let again = try #require(videoID())
+    #expect(again != first && VideoRegistry.shared.contains(again))            // вернулась — новая запись
+    #expect(await until { _ = next(); return frame.quads.count == 2 })
   }
 }

@@ -259,6 +259,37 @@ func animatedFramePixelsComeFromItsCellOnly() async throws {
   }
 }
 
+/// F7.5 финального ревью: GIF внутри группы-слоя (`compositingGroup()` при opacity < 1 — свой офскрин). На границе
+/// кадра GIF кадр перестраивается без UIActor, и слой рисуется заново с новым кадром атласа: пиксели слоя меняют цвет.
+@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+func animatedImageInsideAGroupLayerTicks() async throws {
+  let renderer = try Renderer(context: MetalContext.make())
+  let gif = ImageSource.data(makeGIF(rgb, delays: [0.1, 0.2, 0.3]))
+  let scene = await Task { @UIActor () -> Scene in
+    let s = Scene(viewport: SIMD2(32, 32))
+    s.setContent(AnimatedImage(gif, fit: false).frame(width: 32, height: 32).compositingGroup().opacity(0.5))
+    s.commit()
+    return s
+  }.value
+  #expect(scene.source.snapshot.ops.contains { $0.kind == .pushGroup })
+  var frame = FrameBatches()
+  func next(_ t: Double) -> Bool {
+    scene.source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, images: renderer.images, nextFrameTime: t))
+  }
+  func center() -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) { PixelHarness.render(frame, size: (32, 32), renderer: renderer)[16, 16] }
+  _ = next(60.05)
+  var attempts = 0
+  while center().r < 100, attempts < 200 {                     // декод в фоне: кадр 0 (красный) в слое 0.5
+    try await Task.sleep(for: .milliseconds(10))
+    _ = next(60.05)
+    attempts += 1
+  }
+  #expect(near(center(), 128, 0, 0, tol: 3))
+  #expect(!next(60.09))                                          // внутри кадра 0 — тишина
+  #expect(next(60.101))                                          // граница кадра — перестройка
+  #expect(near(center(), 0, 128, 0, tol: 3))                     // слой нарисован заново: кадр 1 (зелёный)
+}
+
 @Test func payloadKeepsAnimatedBitApartFromIdAndFit() {
   let id = ImagePayload.maxID
   let p = ImagePayload.encode(id: id, fit: true, animated: true)

@@ -51,7 +51,8 @@
 
 1. **Модификаторы и фигуры.**
    - `.shadow(color:radius:x:y:)` — тень формы обёртки: рамка с радиусами обёртки, а не альфа содержимого, как у SwiftUI (ponytail). Скруглённая тень — `.background(color, cornerRadius:).shadow(…)`: тень ставится на ту же ноду, если сверху обёртка заливки, иначе на свою обёртку.
-   - `.border(_ color:, width:, cornerRadius: = 0)` — рамка обёртки.
+   - `.border(_ color:, width:, cornerRadius: = 0)` — рамка обёртки, поверх содержимого (overlay, как у SwiftUI; решение F1 финального ревью): snapshot рисует рамку контейнера op'ом после детей.
+   - `.shadow` после `.frame`/`.padding` над фигурой или обёрткой заливки уходит внутрь (`_ShapedShadow`, решение F3 финального ревью).
    - `LinearGradient(colors: [a, b], axis: .horizontal | .vertical)` — только 2 цвета и 2 оси, как умеет рендер; `.background(_ gradient:, cornerRadius:)`.
    - Фигуры — листья `.rect` с радиусами:
      - `Circle()` — радиус половины меньшей стороны, как `.capsule` у `ClipShape`, в квадрате;
@@ -60,6 +61,7 @@
    - Модификаторы фигур `.fill(_ color | gradient)`, `.stroke(_ color, lineWidth:)` и `.strokeBorder(_ color, lineWidth:)` возвращают фигуру (Equatable-лист). Обводка — `borderWidth/borderColor` при прозрачной заливке:
      - `stroke` — по центру контура, как у SwiftUI (решение контроллера после ревью Task 2, M6): половина линии снаружи рамки ноды. Snapshot раздувает paint-frame (после квадрата круга) и ненулевые радиусы на `lineWidth/2` (`PaintProps.centeredStroke`), рамка рисуется внутрь от раздутого края на полную ширину; culling — по раздутой рамке, hit-test — по рамке ноды. Нулевые радиусы остаются острыми (miter).
      - `strokeBorder` — внутрь от контура, линия целиком в рамке ноды.
+     - `.fill(a).stroke(b)` — заливка остаётся под обводкой (SwiftUI iOS 17); угловая обводка поверх линейной заливки — побеждает обводка (общие `fill2`/`gradientAxis`), заливка — первым цветом. `.stroke(b).fill(a)` — заливка заменяет краску целиком (решение F6 финального ревью).
 2. **Дуга и конический градиент.**
    - `RectInstance._pad1/_pad2` становятся `trimFrom`/`trimTo`, доли от 0 до 1 по часовой от 3 часов (ось +x), как у SwiftUI (решение контроллера после ревью Task 2; было — от 12 часов). `trimTo − trimFrom < 1` включает дугу. Только для фигуры-обводки: у заливки дуга — сектор, ponytail.
    - `gradientAxis == 3` — угловой градиент рамки: `borderColor` на 3 часах, к `fill2` (`color1`) по часовой. Как у SwiftUI, привязан к форме, а не к `trim`: смещения на `trimFrom` нет (решение контроллера после ревью Task 2).
@@ -69,14 +71,16 @@
    - SDF дуги в `rect_fragment`: клин [from, to] полуплоскостями лучей-концов и биссектрисы дуги (без неё у клина или зазора уже пикселя — «призрак» напротив), альфа 0 вне него. Концы плоские, скругление концов — ponytail.
 3. **Анимированные картинки.**
    - `AnimatedImage(_ source: ImageSource)` — лист `.image` с флагом «анимированная» в payload: бит 30.
-   - `ImageStore` декодирует все кадры и их задержки (`kCGImagePropertyGIFDictionary`/`APNG`/`WebP`, `DelayTime`). Даунсэмплинг — по `maxPixel`. Лимит: ≤ 120 кадров или ≤ 16 МБ на картинку, дальше каждый n-й кадр (ponytail).
-   - Кадры лежат в своих слотах `TextureTable`. `resolve(id, time:)` отдаёт слот кадра по `time mod total`.
-   - `SnapshotSource.nextFrame`: если прошлый DisplayList рисовал анимированную картинку, кадр перестраивается, когда сменился её индекс кадра по `context.nextFrameTime`. Иначе — как раньше.
+   - `ImageStore` декодирует все кадры и их задержки (`kCGImagePropertyGIFDictionary`/`APNG`/`WebP`, `DelayTime`). Даунсэмплинг — по `maxPixel`. Лимит: ≤ 120 кадров, вся сетка атласа ≤ 16 МБ, дальше каждый n-й кадр (ponytail). Один оставшийся кадр или файл без словаря анимации — статично.
+   - Как построено: все кадры — в один атлас-грид на картинку, одна текстура в одном слоте `TextureTable` (слот на кадр съел бы 256 слотов десятком GIF'ов). `resolve(id, time:)` отдаёт ячейку кадра по `time mod total`.
+   - `SnapshotSource.nextFrame`: если прошлый DisplayList рисовал анимированную картинку, кадр перестраивается, когда сменился её индекс кадра по времени показа строящегося кадра (`context.presentationTime`, решение M1 ревью Task 4). Иначе — как раньше.
    - Вне кадра (culling) картинка не тикает. Батарея: картинки нет в кадре — нет перестроек.
 4. **Видео.**
    - `VideoLayer(player: AVPlayer, gravity: .fill | .fit)` — лист `.image` с флагом «видео» (бит 29) и id в `VideoRegistry`: процесс-глобальный, как `ImageRegistry`, держит `AVPlayerItemVideoOutput` к `player.currentItem`.
-   - На render thread для видео в кадре: `output.itemTime(forHostTime:)` на время кадра, затем `hasNewPixelBuffer` → `copyPixelBuffer` → `CVMetalTextureCacheCreateTextureFromImage` (BGRA) → текстура в слоте, переиспользуемом для этого видео.
-   - Пока видео в кадре и играет (`player.rate > 0`), кадры перестраиваются на каждом vsync: ассертов времени нет, но аллокаций на тёплом пути быть не должно — кэш CoreVideo переиспользует.
+   - На render thread для видео в кадре: `output.itemTime(forHostTime:)` на время показа, затем `hasNewPixelBuffer` → `copyPixelBuffer` → `CVMetalTextureCacheCreateTextureFromImage` (BGRA) → текстура в свежем слоте на каждый новый кадр; прежний отставляется на `TextureTable.reuseDelay` построенных кадров (как построено: argument buffer без версий — перезапись слота на месте подменила бы текстуру кадрам в полёте).
+   - Как построено: кадр перестраивается, когда у видео в кадре есть новый pixel buffer (`hasNewPixelBuffer`, один опрос на видео за кадр), а не по `player.rate`: играет — по частоте видео, на паузе — нет. Ассертов времени нет; аллокаций Blink на тёплом пути нет (внутри CoreVideo/AVFoundation — есть, BENCH `media video`).
+   - Поворот дорожки (`preferredTransform`) — бит 31 `QuadInstance.slot` (`transposeUV`) и повёрнутый размер кадра; `ImageID ≤ 2^29 − 1` — биты 29–31 payload'а заняты.
+   - Последний выданный кадр — в записи реестра (решение F4 финального ревью): новый store (re-attach) и видео, вернувшееся на экран, показывают его и на паузе. Не резолвилось 120 построенных кадров (вне экрана) — слот и буферы отпущены (MA1). Поворот уже известного asset'а (`AVPlayerLooper`) публикуется сразу (F2).
    - Удаление view — output снимается с item'а, запись реестра — тоже.
    - ponytail: звук, AirPlay и PiP — забота приложения (`AVPlayer`).
 5. **Демо.**

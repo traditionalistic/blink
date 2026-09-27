@@ -170,7 +170,9 @@ safe.top)`. `.ignoresSafeArea(regions:edges:)` — `.padding`-нода с зап
 
 - **Rect**: bounds, 4 радиуса, fill (цвет или линейный градиент), border,
   shadow. Fragment shader считает SDF rounded rect, антиалиасинг без MSAA.
-- **Textured quad**: bounds, texture slot, uv, tint. Картинки и глифы.
+- **Textured quad**: bounds, texture slot, uv, tint. Картинки и глифы. Бит 31 `slot` — `transposeUV` (поворот
+  дорожки видео на 90°/270°, план 17), шейдер его маскирует. Payload картинки (`ImagePayload`): бит 31 — fit, 30 —
+  анимированная, 29 — видео; `ImageID ≤ 2^29 − 1` (потолок держат `ImageRegistry` и `VideoRegistry`).
 - **Clip push/pop**: scissor для axis-aligned прямоугольников; скруглённый/повёрнутый clip —
   аналитическая форма (SDF) в инстансе, план 11.
 
@@ -197,6 +199,12 @@ Opacity — умножение альфы на примитив (как у Swift
 размылась бы или скомпозитилась вместе с содержимым. `Circle`/`Capsule`/`RoundedRectangle` — те же `.rect`-листья, что
 `Rectangle`, с модификаторами `.fill`/`.stroke`/`.strokeBorder`: `stroke` — по центру контура, как у SwiftUI (paint-рамка
 и радиусы для culling раздуты на `lineWidth/2`, hit-test — по рамке ноды); `strokeBorder` — линия целиком внутри рамки.
+`.fill(a).stroke(b)` — заливка под обводкой, один инстанс (как у SwiftUI iOS 17); угловая обводка и линейная заливка
+делят `fill2`/`gradientAxis` — побеждает обводка, заливка остаётся первым цветом. `.stroke(b).fill(a)` — заливка
+заменяет краску целиком (рамка и `centeredStroke` сбрасываются). `.border` — overlay, как у SwiftUI: snapshot рисует
+рамку контейнера отдельным op'ом ПОСЛЕ детей, заливку и тень обёртки — до них; радиусы остаются на обёртке, и `.shadow`
+после `.border` сливается в неё. `.shadow` после `.frame`/`.padding` над фигурой или обёрткой заливки уходит внутрь
+(`_ShapedShadow`) — тень по форме, а не квадрат рамки.
 
 Дуга и угловой градиент (план 17). `RectInstance.trimFrom/trimTo` — доли окружности по часовой от 3 часов (+x), как у
 SwiftUI; `trimTo − trimFrom < 1` режет ОБВОДКУ клином — SDF в `rect_fragment` полуплоскостями лучей-концов и
@@ -384,20 +392,28 @@ View-слой: `Text + Text` склеивает строки и сдвигает
 
 Анимированные картинки (план 17). `AnimatedImage` — лист `.image` с битом анимации в payload (бит 30). `ImageStore`
 декодирует все кадры и задержки показа (GIF/APNG/WebP, `ImageIO`: `kCGImagePropertyGIFDictionary`/`APNG`/`WebP`,
-`DelayTime`) в общий атлас-грид `TextureTable` (лимит ≤ 120 кадров или ≤ 16 МБ на картинку — дальше прореживание,
-ponytail). `resolve(id, time:)` отдаёт слот кадра по `time mod` суммарной длительности цикла. `SnapshotSource.nextFrame`
-хранит ближайшее время смены кадра среди анимированных картинок прошлого DisplayList (min по видимым) и перестраивает
-кадр, когда `context.nextFrameTime` переходит эту границу, — чисто на render thread, без обращения к UIActor; картинка
-вне экрана (culling) не тикает.
+`DelayTime`) в свой атлас-грид — одна текстура в одном слоте `TextureTable` на картинку (≤ 120 кадров, вся сетка с
+пустыми ячейками ≤ 16 МБ, сторона ≤ 8192 — дальше каждый n-й кадр, ponytail). Один оставшийся кадр или многокадровый
+файл без словаря GIF/APNG/WebP (ICO/TIFF/HEIF) — статичная картинка. `resolve(id, time:)` отдаёт ячейку кадра (uv) по
+`time mod` суммарной длительности цикла. `SnapshotSource.nextFrame` хранит ближайшее время смены кадра среди
+анимированных картинок прошлого DisplayList (min по видимым) и перестраивает кадр, когда время показа строящегося кадра
+(`context.presentationTime`) доходит до этой границы, — чисто на render thread, без обращения к UIActor; картинка вне
+экрана (culling) не тикает. Внутри группы-слоя — так же: слой перерисовывается с каждым построенным кадром.
 
 Видео (план 17). `VideoLayer(player: AVPlayer, gravity:)` — лист `.image` с битом видео (бит 29) и id в
 `VideoRegistry` (процесс-глобальный реестр, как `ImageRegistry`, держит `AVPlayerItemVideoOutput` на `player.currentItem`);
 плеером (play/pause, звук, AirPlay, PiP) управляет приложение. Render thread на кадр с видео в кадре: `output.itemTime(forHostTime:)`
-→ `hasNewPixelBuffer` → `copyPixelBuffer` → `CVMetalTextureCacheCreateTextureFromImage` (BGRA) в слот, переиспользуемый
-под это видео. Поворот дорожки (`preferredTransform`, кратный 90°) — транспонирование uv и размера кадра квада, тоже
-на render thread. `SnapshotSource.nextFrame` перестраивает кадр видео на каждый новый pixel buffer, пока оно в кадре и
-играет (`player.rate > 0`) — без UIActor; на паузе — не тикает. Удаление ноды (и уход сцены) снимает output с item'а и
-запись реестра.
+на время показа → `hasNewPixelBuffer` → `copyPixelBuffer` → `CVMetalTextureCacheCreateTextureFromImage` (BGRA) в
+свежий слот на каждый новый кадр; прежний отставляется на `TextureTable.reuseDelay` построенных кадров вместе с pixel
+buffer'ом (argument buffer без версий: перезапись слота подменила бы текстуру кадрам в полёте) — у играющего видео
+≤ reuseDelay + 1 слотов. Поворот дорожки (`preferredTransform`, кратный 90°) — транспонирование uv (бит 31 `slot`) и
+размера кадра квада, тоже на render thread. `SnapshotSource.nextFrame` перестраивает кадр, когда у видео прошлого
+DisplayList есть новый pixel buffer к времени показа (`hasNewPixelBuffer`; вытянутый кадр ждёт сборки — один опрос на
+видео за кадр), `player.rate` не читается: играет — по частоте видео, на паузе — нет. Последний выданный кадр хранится
+в записи реестра: новый store (re-attach сцены — новый Renderer) и видео, вернувшееся на экран, показывают его и на
+паузе. Видео, не резолвившееся 120 построенных кадров (смонтировано, но вне экрана), отпускает слот и буферы. Смена
+item'а (`AVPlayerLooper` — на каждом цикле) переносит output; поворот уже известного asset'а публикуется сразу, без
+загрузки. Удаление ноды (и уход сцены) снимает output с item'а и запись реестра.
 
 ## 11. Accessibility и острова
 

@@ -28,7 +28,13 @@ enum PixelHarness {
     build(&list)
     var frame = FrameBatches()
     BatchBuilder.build(list, into: &frame)
+    return render(frame, size: size, scale: scale, clear: clear, renderer: renderer)
+  }
 
+  /// Готовые батчи — например, кадр, собранный `SnapshotSource.nextFrame`.
+  static func render(_ frame: FrameBatches, size: (Int, Int), scale: Float = 1, clear: RGBA = .black,
+                     renderer: Renderer) -> Pixels {
+    let ctx = renderer.context
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Renderer.colorFormat, width: size.0, height: size.1, mipmapped: false)
     desc.usage = [.renderTarget, .shaderRead]
     desc.storageMode = .shared
