@@ -31,18 +31,19 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var textAlignment = TextAlignment.leading
   /// Межстрочный интервал (решение 6 плана 15): `Text._reconcile` кладёт в `TextProps.lineSpacing`.
   public var lineSpacing: Float = 0
-  /// Открытие ссылки (решение 5 плана 15): ближайший `.onOpenURL` над текстом — тап по ссылке зовёт его обработчик с
-  /// целью ссылки; по умолчанию — ничего.
-  public var openURL = OpenURLAction()
+  /// Открытие ссылки (решение 5 плана 15): ближайший `.onLinkTap` над текстом — тап по ссылке зовёт его обработчик с
+  /// целью ссылки. По умолчанию обработчика нет — ссылка для касаний обычный текст (тап уходит предку). Внутреннее:
+  /// снаружи — только `.onLinkTap`; публичное `openURL(x)` (с `callAsFunction`) — когда понадобится вызов из кода.
+  var openURL = OpenURLAction()
   public nonisolated init() {}
 }
 
-/// Действие открытия ссылки (решение 5 плана 15) — ссылка на ближайший `.onOpenURL`: его элемент и id бокса (слот
-/// элемента переиспользуется — id сверяется). Обработчик — в боксе (`OpenURLBox`), не здесь: замыкание сделало бы
+/// Действие открытия ссылки (решение 5 плана 15) — ссылка на ближайший `.onLinkTap`: его элемент и id бокса (слот
+/// элемента переиспользуется — id сверяется). Обработчик — в боксе (`LinkTapBox`), не здесь: замыкание сделало бы
 /// `EnvironmentValues` нетривиально копируемым — каждая его копия (`match`, `Text._reconcile`) стала бы retain/release,
 /// +12% к `text 2k` build. Равенство — по полям: id постоянен на весь век элемента, так что пересборка родителя с новым
 /// замыканием окружение не меняет и поддерево целиком не пересобирает. id 0 — по умолчанию, ничего.
-public struct OpenURLAction: Equatable, Sendable {
+struct OpenURLAction: Equatable, Sendable {
   var element: Int32 = ElementStore.none
   var id: UInt32 = 0
 }
@@ -88,20 +89,20 @@ extension Reconciler {
   }
 }
 
-/// Бокс `.onOpenURL` (решение 5 плана 15): слот окружения, id на весь век элемента и обработчик из последнего rebuild.
-final class OpenURLBox: EnvironmentBox {
+/// Бокс `.onLinkTap` (решение 5 плана 15): слот окружения, id на весь век элемента и обработчик из последнего rebuild.
+final class LinkTapBox: EnvironmentBox {
   var id: UInt32 = 0
   var handler: @UIActor (String) -> Void = { _ in }
 }
 
-/// `.onOpenURL(perform:)`: `.environment(\.openURL, …)` с ссылкой на свой бокс — значение окружения постоянно между
-/// пересборками, новое замыкание пишется в бокс.
-public struct _OpenURLModifier<Content: View>: PrimitiveView {
+/// `.onLinkTap(perform:)`: `openURL` окружения — ссылка на свой бокс; значение окружения постоянно между пересборками,
+/// новое замыкание пишется в бокс.
+public struct _LinkTapModifier<Content: View>: PrimitiveView {
   let perform: @UIActor (String) -> Void
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    let (e, created) = r.match(Self.self, node: nil) { OpenURLBox() }
-    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: OpenURLBox.self)
+    let (e, created) = r.match(Self.self, node: nil) { LinkTapBox() }
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: LinkTapBox.self)
     if created { box.id = r.store.issueID() }
     box.handler = view.perform
     var values = r.store.environments[Int(r.env)]
@@ -115,7 +116,9 @@ extension View {
     .init(key: key, value: value, content: self)
   }
   /// Тап по ссылке `Text` в поддереве зовёт action с целью ссылки (решение 5 плана 15); ближайший к ссылке побеждает.
-  public func onOpenURL(perform action: @escaping @UIActor (String) -> Void) -> _OpenURLModifier<Self> {
+  /// Без него ссылки для касаний — обычный текст. Не `.onOpenURL` SwiftUI (там — ссылки, открытые В приложение);
+  /// аналог SwiftUI — `.environment(\.openURL, OpenURLAction { … })`, у которого обработчик получает `URL`, а не строку.
+  public func onLinkTap(perform action: @escaping @UIActor (String) -> Void) -> _LinkTapModifier<Self> {
     .init(perform: action, content: self)
   }
 }

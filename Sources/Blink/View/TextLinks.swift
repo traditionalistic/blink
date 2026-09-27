@@ -1,20 +1,21 @@
 /// Бокс `Text` со ссылками (решение 5 плана 15): цель жеста (`GestureBox`, маска `.tap`) на каждую ссылку, в порядке
 /// `ShapedText.linkTargets`. Только у текста со ссылками: простой `Text` бокса не держит (элемент без аллокации, как
-/// до плана 15); ссылки пропали — бокс снимается.
+/// до плана 15); ссылки пропали — бокс снимается. Цели зарегистрированы всегда, а в дерево (`linkIDs`) выходят, только
+/// пока над текстом есть `.onLinkTap`: без обработчика hit-op'ов ссылок нет, и тап по ссылке уходит предку.
 final class TextLinksBox: ElementBox {
   var links: ContiguousArray<GestureBox> = []
   /// Цель ссылки k; `links[k].tap` читает её и `opener` отсюда в момент тапа — замыкание заводится раз на GestureBox.
   var targets: ContiguousArray<String> = []
-  /// Ближайший `.onOpenURL` (`EnvironmentValues.openURL`) с последнего reconcile; nil — тап ничего не делает.
-  var opener: OpenURLBox?
+  /// Ближайший `.onLinkTap` (`EnvironmentValues.openURL`) с последнего reconcile; nil — ids ссылок не опубликованы.
+  var opener: LinkTapBox?
 }
 
 extension Reconciler {
   /// Ссылки текста e с нодой n (решение 5 плана 15): уникальные цели спанов в порядке первого появления — тот же
   /// порядок, что у шейпера (`ShapedText.linkTargets`, спаны обрезаются по строке так же), так что `linkIDs[k]` — цель
   /// `linkTargets[k]`. Недостающие GestureBox заводятся и регистрируются, лишние снимаются с реестра; id — в payload
-  /// текста (`setTextLinks`), только когда набор целей изменился (id бокса постоянны). Тап зовёт обработчик `.onOpenURL`
-  /// из окружения текста на последнем reconcile.
+  /// текста (`setTextLinks`), только когда набор целей или наличие обработчика изменились (id бокса постоянны); без
+  /// обработчика — пусто. Тап зовёт обработчик `.onLinkTap` из окружения текста на последнем reconcile.
   mutating func textLinks(_ e: Int32, _ n: Int32, _ props: TextProps) {
     var box = store.boxes[Int(e)].map { unsafeDowncast($0, to: TextLinksBox.self) }
     var k = 0, length = -1, changed = false
@@ -42,11 +43,13 @@ extension Reconciler {
     }
     guard let b = box else { return }
     let open = store.environments[Int(env)].openURL
-    let opener = open.id == 0 ? nil : store.boxes[Int(open.element)] as? OpenURLBox
+    let opener = open.id == 0 ? nil : store.boxes[Int(open.element)] as? LinkTapBox
+    let had = b.opener != nil
     b.opener = opener?.id == open.id ? opener : nil
+    if (b.opener != nil) != had { changed = true }
     while b.links.count > k { store.gestures[b.links.removeLast().id] = nil; b.targets.removeLast(); changed = true }
     guard changed else { return }
-    tree.setTextLinks(n, ContiguousArray(b.links.lazy.map(\.id)))
+    tree.setTextLinks(n, b.opener == nil ? [] : ContiguousArray(b.links.lazy.map(\.id)))
     if k == 0 { store.boxes[Int(e)] = nil }
   }
 }

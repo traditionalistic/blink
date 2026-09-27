@@ -385,9 +385,10 @@ public enum SnapshotBuilder {
     switch tree.nodes[n].kind {
     case .text:
       // Лист без собственного rect'а: fill — цвет текста (решение 6 плана 4). Culling по образу (box) в op-пространстве
-      // текущего скролла.
+      // текущего скролла. Прозрачный цвет окружения не прячет спаны со своим видимым цветом (палитра, решение 2 плана
+      // 15; [0] — заглушка): глифы индекса 0 берут прозрачный fill и не видны, остальные — свой цвет.
       if tree.nodes[n].payload != RenderTree.none, let s = tree.texts[Int(tree.nodes[n].payload)].shaped,
-         p.fill.a > 0, box.intersects(drawClip) {
+         p.fill.a > 0 || s.colors.dropFirst().contains(where: { $0.a > 0 }), box.intersects(drawClip) {
         // Блок глифов сдвигается в рамке по выравниванию (решение 3 плана 15), когда она шире текста (flexGrow,
         // .frame(width:)): k — доля свободного места слева. Прежний RTL-сдвиг (решение 3 плана 10) — случай k = 1
         // (rightToLeft, alignment по умолчанию .leading).

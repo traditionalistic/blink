@@ -159,9 +159,12 @@ extension Text {
   }
   /// Фон-подсветка всего текста (решение 6 плана 15), например под совпадение поиска.
   public nonisolated func highlight(_ color: RGBA) -> Text { applyingWholeText(TextAttributes(background: color)) }
-  /// Ссылка на весь текст (решение 5 плана 15): тап по ней зовёт `openURL` окружения (`.onOpenURL`) с `target`;
-  /// долгое нажатие и тап мимо ссылок уходят предку. ponytail: VoiceOver ссылок не видит — подпись текста — строка
-  /// целиком; ссылки (rotor, custom actions) — в проходе VoiceOver в конце.
+  /// Ссылка на весь текст (решение 5 плана 15): тап по ней зовёт обработчик ближайшего `.onLinkTap` с `target`;
+  /// долгое нажатие и тап мимо ссылок уходят предку. Без `.onLinkTap` ссылка для касаний — обычный текст: тап уходит
+  /// предку (пузырь с `.onTapGesture` нажимается и по ссылке).
+  /// ponytail: VoiceOver ссылок не видит — подпись текста — строка целиком; ссылки (rotor, custom actions) — в проходе
+  /// VoiceOver в конце. ponytail: с `.onLinkTap` активация VoiceOver элемента (тап в центре его рамки), центр которого
+  /// попал на ссылку, открывает ссылку, а не действие элемента; апгрейд — адресная активация в том же проходе.
   public nonisolated func link(_ target: String) -> Text { applyingWholeText(TextAttributes(link: target)) }
   public nonisolated func trailingReserve(width: Float, height: Float) -> Text {
     var t = self; t.reserve = SIMD2(width, height); return t

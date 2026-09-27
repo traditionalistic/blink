@@ -2,17 +2,19 @@ import Testing
 import Foundation
 @testable import Blink
 
-@UIActor private final class Log { var opened: [String] = []; var held = 0 }
+@UIActor private final class Log { var opened: [String] = []; var held = 0; var tapped = 0 }
 
 @UIActor private func fire(_ s: Scene, _ kind: GestureEvent.Kind, at p: SIMD2<Float>) {
   if let id = s.source.hitTest(p, mask: kind.mask) { s.handle(GestureEvent(kind: kind, target: id, location: p)) }
 }
+@UIActor private func hits(_ s: Scene) -> [FrameSnapshot.Op] { s.source.snapshot.ops.filter { $0.kind == .hit } }
+private func mid(_ r: Rect) -> SIMD2<Float> { r.origin + r.size / 2 }
 
 @Test @UIActor func tappingALinkOpensItsTargetAndTappingBesideItDoesNot() {
   let log = Log()
   let s = Scene(viewport: SIMD2(300, 100))
   s.setContent(VStack(alignment: .leading, spacing: 0) {
-    (Text("см. ") + Text("сайт").link("https://example.com")).onOpenURL { log.opened.append($0) }
+    (Text("см. ") + Text("сайт").link("https://example.com")).onLinkTap { log.opened.append($0) }
     Spacer()
   })
   s.commit()
@@ -27,19 +29,24 @@ import Foundation
   let s = Scene(viewport: SIMD2(300, 100))
   s.setContent(VStack(alignment: .leading, spacing: 0) {
     (Text("см. ") + Text("сайт").link("https://example.com")).padding(8).onLongPressGesture { log.held += 1 }
+      .onLinkTap { _ in }
     Spacer()
   })
   s.commit()
+  #expect(hits(s).count == 2)                                       // пузырь и ссылка
   let link = s.source.snapshot.ops.last { $0.kind == .hit }!
   fire(s, .longPress, at: link.frame.origin + link.frame.size / 2)
   #expect(log.held == 1)
 }
 
 @Test @UIActor func changingTheLinksReregistersAndRemovingFreesThem() {
-  struct V: View { let on: Bool; var body: some View { on ? Text("x").link("a") + Text("y").link("b") : Text("xy") } }
+  struct V: View {
+    let on: Bool
+    var body: some View { (on ? Text("x").link("a") + Text("y").link("b") : Text("xy")).onLinkTap { _ in } }
+  }
   let s = Scene(viewport: SIMD2(300, 100))
   s.setContent(V(on: true)); s.commit()
-  #expect(s.elements.gestures.count == 2)
+  #expect(s.elements.gestures.count == 2 && hits(s).count == 2)
   s.setContent(V(on: false)); s.commit()
   #expect(s.elements.gestures.isEmpty && !s.source.snapshot.ops.contains { $0.kind == .hit })
 }
@@ -50,13 +57,13 @@ import Foundation
   let log = Log()
   let s = Scene(viewport: SIMD2(300, 100))
   s.setContent(VStack(alignment: .leading, spacing: 0) {
-    (Text("x").link("a") + Text(" ") + Text("y").link("b") + Text(" ") + Text("z").link("a")).onOpenURL { log.opened.append($0) }
+    (Text("x").link("a") + Text(" ") + Text("y").link("b") + Text(" ") + Text("z").link("a")).onLinkTap { log.opened.append($0) }
     Spacer()
   })
   s.commit()
-  let hits = s.source.snapshot.ops.filter { $0.kind == .hit }
+  let hits = hits(s)
   #expect(s.elements.gestures.count == 2 && hits.count == 3)
-  for h in hits.sorted(by: { $0.frame.origin.x < $1.frame.origin.x }) { fire(s, .tap, at: h.frame.origin + h.frame.size / 2) }
+  for h in hits.sorted(by: { $0.frame.origin.x < $1.frame.origin.x }) { fire(s, .tap, at: mid(h.frame)) }
   #expect(log.opened == ["a", "b", "a"])
 }
 
@@ -64,7 +71,7 @@ import Foundation
 @Test @UIActor func linkHitFollowsTheAlignmentShift() throws {
   let s = Scene(viewport: SIMD2(300, 100))
   s.setContent(VStack(alignment: .leading, spacing: 0) {
-    Text("сайт").link("a").frame(width: 300).multilineTextAlignment(.center)
+    Text("сайт").link("a").frame(width: 300).multilineTextAlignment(.center).onLinkTap { _ in }
     Spacer()
   })
   s.commit()
@@ -75,15 +82,34 @@ import Foundation
   #expect(hit.frame == Rect(origin: text.frame.origin + rect.origin, size: rect.size))
 }
 
-/// Новый обработчик `.onOpenURL` при пересборке родителя доходит до ссылки, но окружение не меняется (id — из бокса
+/// RTL: блок глифов прижат вправо в широкой рамке; hit-op — там же, тап мимо (слева) ничего не открывает.
+@Test @UIActor func linkHitFollowsTheRightToLeftShift() throws {
+  let log = Log()
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(VStack(alignment: .leading, spacing: 0) {
+    Text("сайт").link("a").frame(width: 300).onLinkTap { log.opened.append($0) }
+    Spacer()
+  }.environment(\.layoutDirection, .rightToLeft))
+  s.commit()
+  let snap = s.source.snapshot
+  let text = try #require(snap.ops.first { $0.kind == .text }), hit = try #require(hits(s).first)
+  let rect = try #require(snap.texts[Int(text.paint)].shaped.links.first).rect
+  #expect(text.frame.origin.x > 200)
+  #expect(hit.frame == Rect(origin: text.frame.origin + rect.origin, size: rect.size))
+  fire(s, .tap, at: mid(hit.frame))
+  fire(s, .tap, at: SIMD2(5, mid(hit.frame).y))
+  #expect(log.opened == ["a"])
+}
+
+/// Новый обработчик `.onLinkTap` при пересборке родителя доходит до ссылки, но окружение не меняется (id — из бокса
 /// модификатора): поддерево не пересобирается целиком.
-@Test @UIActor func onOpenURLKeepsItsIdAcrossRebuildsAndCallsTheLatestHandler() {
+@Test @UIActor func onLinkTapKeepsItsIdAcrossRebuildsAndCallsTheLatestHandler() {
   let log = Log()
   struct V: View {
     let tag: String; let log: Log
     var body: some View {
       VStack(alignment: .leading, spacing: 0) {
-        Text("сайт").link("u").onOpenURL { [log, tag] in log.opened.append(tag + $0) }
+        Text("сайт").link("u").onLinkTap { [log, tag] in log.opened.append(tag + $0) }
         Spacer()
       }
     }
@@ -98,18 +124,149 @@ import Foundation
   #expect(log.opened == ["2u"])
 }
 
-/// Без `.onOpenURL` тап по ссылке — ничего (openURL по умолчанию), но цель есть: тап не уходит предку.
-@Test @UIActor func defaultOpenURLDoesNothing() {
+/// Без `.onLinkTap` ссылка для касаний — обычный текст: hit-op'ов ссылок нет, тап по ней (и активация VoiceOver —
+/// тап в центре пузыря, который попал на ссылку) достаётся пузырю.
+@Test @UIActor func withoutAHandlerTheBubbleGetsTheTapOnTheLink() throws {
   let log = Log()
   let s = Scene(viewport: SIMD2(300, 100))
   s.setContent(VStack(alignment: .leading, spacing: 0) {
-    Text("сайт").link("u").onTapGesture { log.held += 1 }
+    Text("https://example.com").link("https://example.com").padding(8).onTapGesture { log.tapped += 1 }
     Spacer()
   })
   s.commit()
-  let hit = s.source.snapshot.ops.last { $0.kind == .hit }!
-  fire(s, .tap, at: hit.frame.origin + hit.frame.size / 2)
-  #expect(log.held == 0)
+  let snap = s.source.snapshot
+  #expect(hits(s).count == 1)                                       // только пузырь
+  let text = try #require(snap.ops.first { $0.kind == .text })
+  let rect = try #require(snap.texts[Int(text.paint)].shaped.links.first).rect
+  fire(s, .tap, at: text.frame.origin + mid(rect))                  // по ссылке
+  fire(s, .tap, at: mid(hits(s)[0].frame))                          // как accessibilityActivate
+  #expect(log.tapped == 2)
+}
+
+/// Обработчик пропал и вернулся над тем же элементом текста: ids ссылок снимаются с дерева и публикуются снова, цели
+/// (в боксе) — те же.
+@Test @UIActor func linkIdsFollowTheHandlerOnTheSameText() throws {
+  struct V: View {
+    @Environment(\.openURL) private var open
+    let off: Bool
+    var body: some View { Text("сайт").link("u").environment(\.openURL, off ? OpenURLAction() : open) }
+  }
+  let log = Log()
+  func content(off: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 0) { V(off: off); Spacer() }.onLinkTap { log.opened.append($0) }
+  }
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(content(off: false)); s.commit()
+  let ids = Set(s.elements.gestures.keys)
+  #expect(ids.count == 1 && hits(s).count == 1)
+  s.setContent(content(off: true)); s.commit()
+  #expect(hits(s).isEmpty && Set(s.elements.gestures.keys) == ids)
+  s.setContent(content(off: false)); s.commit()
+  #expect(Set(s.elements.gestures.keys) == ids)
+  fire(s, .tap, at: mid(try #require(hits(s).first).frame))
+  #expect(log.opened == ["u"])
+}
+
+/// Ближайший `.onLinkTap` побеждает; текст вне внутреннего — к внешнему.
+@Test @UIActor func theNearestHandlerWins() {
+  let log = Log()
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(VStack(alignment: .leading, spacing: 0) {
+    Text("aaaa").link("x").onLinkTap { log.opened.append("inner:" + $0) }
+    Text("bbbb").link("y")
+    Spacer()
+  }.onLinkTap { log.opened.append("outer:" + $0) })
+  s.commit()
+  let hs = hits(s)
+  #expect(hs.count == 2)
+  for h in hs { fire(s, .tap, at: mid(h.frame)) }
+  #expect(log.opened == ["inner:x", "outer:y"])
+}
+
+/// `.allowsHitTesting(false)` снимает и ссылки: тап уходит цели снаружи.
+@Test @UIActor func allowsHitTestingFalseRemovesTheLinks() {
+  let log = Log()
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(VStack(alignment: .leading, spacing: 0) {
+    Text("сайт").link("a").allowsHitTesting(false).onTapGesture { log.tapped += 1 }.onLinkTap { log.opened.append($0) }
+    Spacer()
+  })
+  s.commit()
+  let all = hits(s)
+  #expect(all.count == 1)                                            // только onTapGesture
+  fire(s, .tap, at: mid(all[0].frame))
+  #expect(log.tapped == 1 && log.opened.isEmpty)
+}
+
+/// Ссылка в прокрученном ScrollView: hit-op в op-пространстве скролла, тап по экранной точке открывает ссылку, по
+/// прежней — нет.
+@Test @UIActor func aLinkInsideAScrolledScrollViewIsTappedWhereItIsOnScreen() throws {
+  let log = Log()
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(ScrollView {
+    Rectangle(fill: .white).frame(height: 200)
+    (Text("см. ") + Text("сайт").link("u")).onLinkTap { log.opened.append($0) }
+    Rectangle(fill: .white).frame(height: 500)
+  })
+  s.commit()
+  let h = try #require(hits(s).first)
+  let id = try #require(s.tree.scrolls.first { $0.node != RenderTree.none }).id
+  s.scrollOffsets.set(id, SIMD2(0, 180)); s.commit()
+  fire(s, .tap, at: SIMD2(mid(h.frame).x, mid(h.frame).y - 180))
+  fire(s, .tap, at: mid(h.frame))                                    // старое место — теперь прямоугольник
+  #expect(log.opened == ["u"])
+}
+
+/// Одинаковое содержимое — те же ids и без публикации; смена цели той же длины — те же ids; вкл/выкл 50 раз — реестр
+/// не течёт.
+@Test @UIActor func linkIdsAreStableAndTogglingDoesNotLeakTargets() {
+  struct V: View {
+    let on: Bool; let t: String
+    var body: some View {
+      VStack(alignment: .leading, spacing: 0) {
+        on ? Text("x").link(t) + Text(" ") + Text("y").link("b") : Text("x y")
+        Spacer()
+      }.onLinkTap { _ in }
+    }
+  }
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(V(on: true, t: "a")); s.commit()
+  let ids = Set(s.elements.gestures.keys)
+  let generation = s.tree.paintGeneration
+  s.setContent(V(on: true, t: "a")); s.commit()
+  #expect(Set(s.elements.gestures.keys) == ids && s.tree.paintGeneration == generation)
+  s.setContent(V(on: true, t: "c")); s.commit()
+  #expect(Set(s.elements.gestures.keys) == ids)
+  s.setContent(V(on: false, t: "c")); s.commit()
+  #expect(s.elements.gestures.isEmpty && hits(s).isEmpty)
+  for _ in 0..<50 {
+    s.setContent(V(on: true, t: "a")); s.commit()
+    s.setContent(V(on: false, t: "a")); s.commit()
+  }
+  #expect(s.elements.gestures.isEmpty)
+  s.setContent(V(on: true, t: "a")); s.commit()
+  #expect(s.elements.gestures.count == 2 && hits(s).count == 2)
+}
+
+/// Прозрачный цвет окружения не прячет спаны со своим цветом (M1 ревью Task 4): op текста есть, цвет run'а —
+/// прозрачный (глифы индекса 0 не видны); без видимых цветов вовсе — op'а нет.
+@Test @UIActor func clearEnvironmentColorKeepsSpansWithTheirOwnColor() throws {
+  let red = RGBA(r: 1, g: 0, b: 0, a: 1)
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(VStack(alignment: .leading, spacing: 0) {
+    VStack { Text("не ") + Text("видно").foregroundColor(red) }.foregroundColor(.clear)    // окружение, не спан
+    Spacer()
+  })
+  s.commit()
+  let snap = s.source.snapshot
+  let text = try #require(snap.ops.first { $0.kind == .text })
+  #expect(snap.texts[Int(text.paint)].color == .clear && snap.texts[Int(text.paint)].shaped.colors.contains(red))
+  s.setContent(VStack(alignment: .leading, spacing: 0) {
+    VStack { Text("нет") + Text(" и тут").foregroundColor(.clear) }.foregroundColor(.clear)
+    Spacer()
+  })
+  s.commit()
+  #expect(!s.source.snapshot.ops.contains { $0.kind == .text })
 }
 
 @Test func highlightSetsTheBackgroundOfTheWholeTextAndKeepsTheInnerOne() {

@@ -157,7 +157,7 @@ struct PropertyLayout { var offsets: [Int] }
     gestures[g.id] = g
   }
 
-  /// Следующий id счётчика целей (0 пропускается): цели жестов и боксы `.onOpenURL`.
+  /// Следующий id счётчика целей (0 пропускается): цели жестов и боксы `.onLinkTap`.
   mutating func issueID() -> UInt32 {
     nextGestureID &+= 1
     if nextGestureID == 0 { nextGestureID = 1 }
