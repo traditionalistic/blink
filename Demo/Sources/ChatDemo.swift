@@ -15,17 +15,20 @@ struct ChatPalette: Equatable, Sendable {
   let outgoing: RGBA
   let text: RGBA
   let secondaryText: RGBA
-  /// Ссылки и упоминания (план 15): один цвет на обе темы — читаем и на пузыре-заливке, и на входящем сером.
-  let accent = RGBA(r: 1, g: 0.78, b: 0.2, a: 1)
+  /// Ссылки и упоминания на входящем пузыре (план 15; финальная волна — по теме): янтарный на тёмном сером, тёмно-синий
+  /// на светлом сером (контраст ≥ 4.5:1; янтарный там читался плохо).
+  let accent: RGBA
+  /// На исходящем синем пузыре — янтарный в обеих темах: пузырь один и тот же, тёмный акцент на нём не виден.
+  static let outgoingAccent = RGBA(r: 1, g: 0.78, b: 0.2, a: 1)
 
   static func of(_ scheme: ColorScheme) -> ChatPalette {
     scheme == .dark
       ? ChatPalette(background: RGBA(r: 0.08, g: 0.08, b: 0.1), incoming: RGBA(r: 0.22, g: 0.22, b: 0.26),
                     outgoing: RGBA(r: 0.23, g: 0.48, b: 0.96), text: RGBA(r: 0.95, g: 0.95, b: 0.97),
-                    secondaryText: RGBA(r: 0.6, g: 0.6, b: 0.64))
+                    secondaryText: RGBA(r: 0.6, g: 0.6, b: 0.64), accent: RGBA(r: 1, g: 0.78, b: 0.2))
       : ChatPalette(background: RGBA(r: 0.96, g: 0.96, b: 0.97), incoming: RGBA(r: 0.9, g: 0.9, b: 0.92),
                     outgoing: RGBA(r: 0.15, g: 0.45, b: 0.98), text: RGBA(r: 0.07, g: 0.07, b: 0.09),
-                    secondaryText: RGBA(r: 0.45, g: 0.45, b: 0.48))
+                    secondaryText: RGBA(r: 0.45, g: 0.45, b: 0.48), accent: RGBA(r: 0, g: 0.36, b: 0.85))
   }
 }
 
@@ -33,14 +36,15 @@ struct ChatPalette: Equatable, Sendable {
 /// 10 плана 14): копия в контекстном меню рисуется вне ленты, своего окружения `foregroundColor` нет.
 /// Время в хвосте (план 15, решение 3): `ZStack.bottomTrailing` — текст сообщения с резервом под последней строкой,
 /// время рядом. Влезает на последнюю строку — время встаёт там; не влезает — шейпер сам добавляет строку под хвост.
+/// Резерв — под время `.caption2` при `.large` (32×13 и зазор) и растёт с ним по Dynamic Type (`relativeTo:`).
 struct Pill: View, Equatable {
   let message: ChatMessage
   let palette: ChatPalette
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
-      ChatScreen.markdownText(message.text, accent: palette.accent)
+      ChatScreen.markdownText(message.text, accent: message.outgoing ? ChatPalette.outgoingAccent : palette.accent)
         .foregroundColor(message.outgoing ? .white : palette.text)
-        .trailingReserve(width: 44, height: 14)
+        .trailingReserve(width: 44, height: 14, relativeTo: .caption2)
       Text(ChatScreen.time(for: message.id))
         .font(.caption2)
         .foregroundColor(message.outgoing ? RGBA(r: 1, g: 1, b: 1, a: 0.75) : palette.secondaryText)
@@ -262,10 +266,12 @@ struct ChatScreen: View {
       Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0.35))
         .onTapGesture { closeMenu() }
         .ignoresSafeArea()
+      // Копия — картинка, не цель: ссылки в ней не нажимаются, тап по ней закрывает меню затемнением.
       Pill(message: m.message, palette: palette)
         .frame(width: m.frame.size.x, height: m.frame.size.y)
         .offset(x: m.frame.origin.x - origin.x, y: m.frame.origin.y - origin.y)
         .scaleEffect(1.03)
+        .allowsHitTesting(false)
       menuPanel(m)
     }
     .transition(.opacity)
@@ -313,10 +319,11 @@ struct ChatScreen: View {
   }
 
   /// Тап по ссылке/упоминанию (план 15, решение 5 — `.onLinkTap`): шапка на 2 с показывает «открыто: <url>», новый тап
-  /// перезапускает таймер; `feed.stopOpened` (ChatDemo.stop) отменяет его вместе со сценой.
+  /// перезапускает таймер; `feed.stopOpened` (ChatDemo.stop) отменяет его вместе со сценой. Цель — декодированная:
+  /// Markdown отдаёт `blink://user/Иван` percent-encoded.
   private func openLink(_ url: String) {
     openedTask?.cancel()
-    opened = url
+    opened = url.removingPercentEncoding ?? url
     openedTask = Task { @UIActor in
       try? await Task.sleep(for: .seconds(2))
       guard !Task.isCancelled else { return }
@@ -369,9 +376,12 @@ struct ChatScreen: View {
   /// (Markdown их не оформляет сама) ставится цвет акцента: обычной — с подчёркиванием, упоминанию — без.
   /// `Regex` — локальный (не `static let`): сам тип не `Sendable`, а на масштабе демо (сообщение строится не каждый
   /// кадр — Equatable гасит повтор) пересборка литерала на вызов дешевле, чем заводить обходной изолированный кэш.
+  /// `@` — только не после буквы/цифры, `/` и `` ` `` (решение M8 финальной волны плана 15): e-mail, URL и `` `@код` ``
+  /// не переписываются. Символ перед `@` — группой и обратно в замену, а не lookbehind: lookbehind регэкспов Swift —
+  /// не во всех рантаймах iOS 18.
   nonisolated static func markdownText(_ raw: String, accent: RGBA) -> Text {
-    let mention = /@([\p{L}\p{N}_]+)/
-    let expanded = raw.replacing(mention) { m in "[@\(m.output.1)](blink://user/\(m.output.1))" }
+    let mention = /(^|[^\w\/`])@([\p{L}\p{N}_]+)/
+    let expanded = raw.replacing(mention) { m in "\(m.output.1)[@\(m.output.2)](blink://user/\(m.output.2))" }
     var t = Text(markdown: expanded)
     for i in t.spans.indices {
       guard let link = t.spans[i].attributes.link else { continue }

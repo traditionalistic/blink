@@ -71,7 +71,8 @@ final class DemoViewController: UIViewController {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + 8, width: 270, height: 106)
+    // В чате — под шапкой (две строки ~58 pt), иначе HUD закрывал её (финальная волна плана 15).
+    label.frame = CGRect(x: 8, y: view.safeAreaInsets.top + (mode == .chat ? 64 : 8), width: 270, height: 106)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
     let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, chat = chat
@@ -93,6 +94,7 @@ final class DemoViewController: UIViewController {
   /// только рендер.
   private func attachScene() {
     loop?.stop()
+    view.setNeedsLayout()   // позиция HUD зависит от сцены (viewDidLayoutSubviews)
     let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, chat = chat, mode = mode
     Task { @UIActor in
       if mode == .tree { tree.start() } else { tree.stop() }
