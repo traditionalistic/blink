@@ -58,6 +58,10 @@ public struct DisplayList: Sendable {
   /// Цель кадра на экране (решение C1 финальной волны плана 12): рамки слоёв не выходят за неё дальше, чем на 3σ.
   public var screen: Rect = .infinite
 
+  /// Ближайшая смена кадра анимированных картинок этого кадра (время показа, решение 3 плана 17); ∞ — их нет.
+  /// SnapshotSource перестраивает кадр, когда время показа до неё дошло.
+  public var nextImageFrame = Double.infinity
+
   /// Слои кадра (решение 1 плана 12): 0 — сам кадр.
   public private(set) var layers: ContiguousArray<Layer> = [.frame]
   private var layerStack: ContiguousArray<Int32> = [0]
@@ -82,6 +86,7 @@ public struct DisplayList: Sendable {
 
   public mutating func reset() {
     screen = .infinite
+    nextImageFrame = .infinity
     rects.removeAll(keepingCapacity: true)
     quads.removeAll(keepingCapacity: true)
     items.removeAll(keepingCapacity: true)

@@ -24,7 +24,8 @@ public final class ImageRegistry: Sendable {
   public func id(for s: ImageSource) -> ImageID {
     state.withLock { st in
       if let i = st.ids[s] { return i }
-      precondition(st.sources.count < Int(Int32.max), "ImageRegistry переполнен")
+      // Потолок id — ImagePayload.maxID (2^29 − 1): биты 29–31 payload'а — флаги.
+      precondition(st.sources.count <= Int(ImagePayload.maxID), "ImageRegistry переполнен")
       st.sources.append(s)
       let i = ImageID(st.sources.count - 1)
       st.ids[s] = i
@@ -38,48 +39,136 @@ public final class ImageRegistry: Sendable {
   func isRegistered(_ id: ImageID) -> Bool { state.withLock { Int(id) < $0.sources.count } }
 }
 
-/// Node.payload картинки: ImageID в младших 31 бите, старший бит — fit (вписать с сохранением пропорций).
+/// Node.payload картинки: ImageID в битах 0–28, бит 31 — fit (вписать с сохранением пропорций), бит 30 — анимированная
+/// (решение 3 плана 17), бит 29 — резерв под видео (решение 4). Отсюда потолок id — `maxID`, его держит ImageRegistry.
 public enum ImagePayload {
-  public static func encode(id: ImageID, fit: Bool) -> Int32 { Int32(bitPattern: id | (fit ? 0x8000_0000 : 0)) }
+  static let fitBit: UInt32 = 1 << 31
+  static let animatedBit: UInt32 = 1 << 30
+  public static let maxID: ImageID = (1 << 29) - 1
+
+  public static func encode(id: ImageID, fit: Bool, animated: Bool = false) -> Int32 {
+    precondition(id <= maxID, "ImageID \(id) выше потолка payload'а")
+    return Int32(bitPattern: id | (fit ? fitBit : 0) | (animated ? animatedBit : 0))
+  }
   public static func decode(_ payload: Int32) -> (id: ImageID, fit: Bool) {
     let raw = UInt32(bitPattern: payload)
-    return (raw & 0x7FFF_FFFF, raw & 0x8000_0000 != 0)
+    return (raw & maxID, raw & fitBit != 0)
   }
+  public static func isAnimated(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & animatedBit != 0 }
 }
 
-/// BGRA premultiplied, готово в текстуру.
+/// BGRA premultiplied, готово в текстуру. Анимированная (решение 3 плана 17): `bytes` — атлас-сетка кадров, `delays` —
+/// длительности кадров (с), `cell` — размер кадра в px, `cols` — кадров в ряду. Кадр k — ячейка (k % cols, k / cols)
+/// с шагом cell + 2: вокруг кадра рамка в 1 px — копия его края, чтобы билинейная выборка у края не брала соседа.
+/// Статичная — `delays` пуст.
 struct DecodedImage: Sendable {
   var width: Int
   var height: Int
   var bytes: [UInt8]
+  var delays: [Double] = []
+  var cell = SIMD2<Int>.zero
+  var cols = 1
 }
 
 enum ImageDecoder {
-  /// Фоновый поток. ImageIO downsampling до maxPixel по большей стороне (спек §10), затем один draw в
-  /// BGRA-контекст — он же делает premultiply. nil — источник не читается. ponytail: vImage — когда decode
-  /// покажется в профиле.
-  static func decode(_ s: ImageSource, maxPixel: Int) -> DecodedImage? {
+  /// ponytail: на анимированную картинку ≤ 120 кадров и ≤ 16 МБ атласа, сторона атласа ≤ 8192 (есть у всех GPU
+  /// iOS 18). Больше — каждый n-й кадр, задержки пропущенных прибавляются к оставленному. Апгрейд — стриминг кадров.
+  static let maxFrames = 120
+  static let maxAtlasBytes = 16 << 20
+  static let maxAtlasSide = 8192
+
+  /// Фоновый поток. ImageIO downsampling до maxPixel по большей стороне (спек §10), затем draw в BGRA-контекст — он
+  /// же делает premultiply. `animated` и больше одного кадра — все кадры в атлас (`frames`), иначе первый кадр.
+  /// nil — источник не читается. ponytail: vImage — когда decode покажется в профиле.
+  static func decode(_ s: ImageSource, maxPixel: Int, animated: Bool = false) -> DecodedImage? {
     let src: CGImageSource?
     switch s {
     case .file(let u): src = CGImageSourceCreateWithURL(u as CFURL, nil)
     case .data(let d): src = CGImageSourceCreateWithData(d as CFData, nil)
     }
-    guard let src else { return nil }
+    guard let src, let first = thumbnail(src, 0, maxPixel) else { return nil }
+    let w = first.width, h = first.height
+    let count = CGImageSourceGetCount(src)
+    if animated, count > 1, w + 2 <= maxAtlasSide, h + 2 <= maxAtlasSide {
+      return frames(src, count: count, first: first, maxPixel: maxPixel)
+    }
+    guard let bytes = bitmap(w, h, { $0.draw(first, in: CGRect(x: 0, y: 0, width: w, height: h)) }) else { return nil }
+    return DecodedImage(width: w, height: h, bytes: bytes)
+  }
+
+  /// Кадры в атлас-сетку ближе к квадрату; каждый n-й, если все не влезают в лимиты (см. `maxFrames`).
+  private static func frames(_ src: CGImageSource, count: Int, first: CGImage, maxPixel: Int) -> DecodedImage? {
+    let fw = first.width, fh = first.height, sw = fw + 2, sh = fh + 2   // ячейка с рамкой
+    let perSide = (x: maxAtlasSide / sw, y: maxAtlasSide / sh)
+    let cap = max(1, min(maxFrames, maxAtlasBytes / (sw * sh * 4), perSide.x * perSide.y))
+    let step = (count + cap - 1) / cap
+    let kept = (count + step - 1) / step
+    var cols = Int((Double(kept * sh) / Double(sw)).squareRoot().rounded(.up))
+    cols = min(max(cols, (kept + perSide.y - 1) / perSide.y), kept, perSide.x)
+    let w = cols * sw, h = (kept + cols - 1) / cols * sh
+    var delays = [Double](repeating: 0, count: kept)
+    var i = 0
+    while i < count {
+      delays[i / step] += delay(src, i)
+      i += 1
+    }
+    guard var bytes = bitmap(w, h, { ctx in
+      var k = 0
+      while k < kept {
+        if let img = k == 0 ? first : thumbnail(src, k * step, maxPixel) {
+          // Строка 0 памяти — верх, а у CG y растёт вверх.
+          ctx.draw(img, in: CGRect(x: k % cols * sw + 1, y: h - k / cols * sh - 1 - fh, width: fw, height: fh))
+        }
+        k += 1
+      }
+    }) else { return nil }
+    bytes.withUnsafeMutableBytes { raw in   // рамка ячейки — копия края кадра (clamp_to_edge внутри атласа)
+      let p = raw.bindMemory(to: UInt32.self)
+      var k = 0
+      while k < kept {
+        let x0 = k % cols * sw, y0 = k / cols * sh
+        for y in (y0 + 1)...(y0 + fh) { p[y * w + x0] = p[y * w + x0 + 1]; p[y * w + x0 + fw + 1] = p[y * w + x0 + fw] }
+        for x in x0..<(x0 + sw) { p[y0 * w + x] = p[(y0 + 1) * w + x]; p[(y0 + fh + 1) * w + x] = p[(y0 + fh) * w + x] }
+        k += 1
+      }
+    }
+    return DecodedImage(width: w, height: h, bytes: bytes, delays: delays, cell: SIMD2(fw, fh), cols: cols)
+  }
+
+  /// Длительность кадра i (с) из GIF/APNG/WebP, без клампа ImageIO; меньше 0.02 с — 0.1 с, как у браузеров.
+  /// Счётчик повторов не читается: цикл бесконечный (ponytail).
+  static func delay(_ src: CGImageSource, _ i: Int) -> Double {
+    let p = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
+    let keys = [(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFDelayTime),
+                (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGDelayTime),
+                (kCGImagePropertyWebPDictionary, kCGImagePropertyWebPUnclampedDelayTime, kCGImagePropertyWebPDelayTime)]
+    for (dict, unclamped, clamped) in keys {
+      guard let d = p?[dict] as? [CFString: Any] else { continue }
+      let t = (d[unclamped] as? Double) ?? (d[clamped] as? Double) ?? 0
+      return t < 0.02 ? 0.1 : t
+    }
+    return 0.1
+  }
+
+  private static func thumbnail(_ src: CGImageSource, _ i: Int, _ maxPixel: Int) -> CGImage? {
     let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                  kCGImageSourceCreateThumbnailWithTransform: true,
                                  kCGImageSourceShouldCacheImmediately: true,
                                  kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixel)]
-    guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-    let w = img.width, h = img.height
+    return CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary)
+  }
+
+  /// Нулевой BGRA premultiplied буфер w×h и контекст на нём для `draw`; nil — контекст не создался.
+  private static func bitmap(_ w: Int, _ h: Int, _ draw: (CGContext) -> Void) -> [UInt8]? {
     var bytes = [UInt8](repeating: 0, count: w * h * 4)
     let ok = bytes.withUnsafeMutableBytes { buf -> Bool in
       guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                 space: CGColorSpaceCreateDeviceRGB(),
                                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
       else { return false }
-      ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+      draw(ctx)
       return true
     }
-    return ok ? DecodedImage(width: w, height: h, bytes: bytes) : nil
+    return ok ? bytes : nil
   }
 }

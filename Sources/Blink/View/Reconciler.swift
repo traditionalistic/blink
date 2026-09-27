@@ -260,10 +260,10 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   }
 
   /// Лист .image: payload = id | fit.
-  mutating func image<V: View>(_: V.Type, id: ImageID, fit: Bool) {
+  mutating func image<V: View>(_: V.Type, id: ImageID, fit: Bool, animated: Bool = false) {
     let (e, _) = match(V.self, node: .image) { nil }
     let n = store.elements[Int(e)].node
-    tree.setImage(n, id, fit: fit)
+    tree.setImage(n, id, fit: fit, animated: animated)
     place(n)
     finish(e)
   }

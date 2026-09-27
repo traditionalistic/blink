@@ -267,3 +267,15 @@ public struct Image: PrimitiveView, Equatable {
     r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit)
   }
 }
+
+/// Анимированная картинка GIF/APNG/WebP (решение 3 плана 17): нода .image с битом анимации. Все кадры декодируются в
+/// фоне в атлас одной текстуры, кадр по времени показа выбирает render thread — UIActor не участвует. Цикл
+/// бесконечный. Вне экрана не тикает. Файл с одним кадром — как `Image`. fit — как у `Image.scaledToFit()`.
+public struct AnimatedImage: PrimitiveView, Equatable {
+  public var source: ImageSource
+  public var fit: Bool
+  public nonisolated init(_ source: ImageSource, fit: Bool = true) { self.source = source; self.fit = fit }
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, animated: true)
+  }
+}

@@ -9,8 +9,10 @@ public enum DisplayListBuilder {
   /// (план 12).
   /// Преобразования (решение 4 плана 8): в начале кадра `list.transforms` — экранные преобразования snapshot'а под
   /// сдвиги скроллов, индекс у инстанса — индекс op'а; текст и картинки культятся по образу.
+  /// `time` — время показа кадра (решение 3 плана 17): по нему анимированная картинка выбирает кадр, а
+  /// `list.nextImageFrame` получает ближайшую смену кадра среди видимых.
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
-                           scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
+                           time: Double = 0, scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
     // Экран кадра (решение C1 финальной волны плана 12): слои не выходят за него дальше, чем на 3σ. Снимки, собранные
     // руками в тестах, оставляют viewport нулевым — там список остаётся неограниченным (list.screen == .infinite).
@@ -144,16 +146,19 @@ public enum DisplayListBuilder {
         // ponytail: размер декода (maxPixel) не учитывает масштаб трансформа — увеличенная картинка мылится.
         // Апгрейд-путь: декодировать в масштабе преобразования (px · sqrt|det| у list.transforms[op.transform]).
         let px = frame.size * scale
-        guard let img = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up))) else { break }
+        guard let img = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up)),
+                                       time: ImagePayload.isAnimated(op.paint) ? time : nil) else { break }
         let xf = UInt32(op.transform)
         guard (xf == 0 ? frame : list.transforms[Int(xf)].bounds(frame)).intersects(list.currentClip) else { break }   // декод запрошен или готов, квад — только на экране
+        list.nextImageFrame = min(list.nextImageFrame, img.next)   // вне экрана не тикает
         var f = frame
         if fit {   // вписать по центру с сохранением пропорций
           let k = min(frame.size.x / img.size.x, frame.size.y / img.size.y)
           let sz = img.size * k
           f = Rect(origin: frame.origin + (frame.size - sz) / 2, size: sz)
         }
-        list.addQuad(QuadInstance(origin: f.origin, size: f.size, tint: SIMD4(1, 1, 1, op.opacity), slot: img.slot, transform: xf))
+        list.addQuad(QuadInstance(origin: f.origin, size: f.size, uv0: img.uv0, uv1: img.uv1, tint: SIMD4(1, 1, 1, op.opacity),
+                                  slot: img.slot, transform: xf))
       }
     }
   }

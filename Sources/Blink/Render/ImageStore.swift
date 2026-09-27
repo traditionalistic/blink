@@ -7,14 +7,48 @@ import os   // Logger: интерполяция OSLogMessage требует им
 /// Память: декодированное живёт в текстурах, пока его не вытеснит LRU по кадру последнего использования — когда байт
 /// больше `budget` или слотов (свободных и возвращающихся) меньше `slotReserve`. Картинку, нужную на прошлом кадре, не
 /// вытесняем: она на экране. Вытесненная при следующем появлении декодируется заново. Владеет Renderer.
+/// Анимированная картинка (решение 3 плана 17) — одна текстура-атлас всех кадров в одном слоте: бюджет байт общий,
+/// вытесняется целиком. Слот на кадр съел бы 256 слотов TextureTable десятком GIF'ов.
 /// ponytail: повторный `resolve` с бо́льшим `maxPixel`, пока картинка `.ready`, не передекодирует — ветка `.ready`
 /// новый `maxPixel` игнорирует (разрешение декода фиксируется первым запросом на всё время жизни текстуры).
 public final class ImageStore: @unchecked Sendable {
   enum Status: Equatable { case absent, loading, ready, failed }
   private enum State {
     case loading(wanted: UInt64)                                   // кадр, на котором картинку последний раз просили
-    case ready(slot: UInt32, size: SIMD2<Float>, bytes: Int, used: UInt64)
+    case ready(slot: UInt32, size: SIMD2<Float>, bytes: Int, used: UInt64, frames: Frames?)
     case failed
+  }
+
+  /// Кадры в атласе (см. DecodedImage): кадр k — ячейка (k % cols, k / cols) с шагом cell + 2 px.
+  private struct Frames {
+    var delays: [Double]
+    var total: Double
+    var cols: Int
+    var cell: SIMD2<Float>
+    var atlas: SIMD2<Float>
+
+    /// Кадр на время `t` по кругу (`t mod total`): uv — ячейка без рамки, next — абсолютное время смены кадра.
+    func at(_ t: Double, slot: UInt32) -> Resolved {
+      let phase = t.truncatingRemainder(dividingBy: total)
+      var k = 0, end = delays[0]
+      while end <= phase && k + 1 < delays.count {
+        k += 1
+        end += delays[k]
+      }
+      let o = SIMD2(Float(k % cols), Float(k / cols)) * (cell + 2) + 1
+      return Resolved(slot: slot, size: cell, uv0: o / atlas, uv1: (o + cell) / atlas, frame: k, next: t - phase + end)
+    }
+  }
+
+  /// Что рисовать: слот, размер кадра в px, его uv в текстуре. `next` — когда анимированная сменит кадр (время
+  /// показа), у статичной — ∞; `frame` — индекс кадра.
+  struct Resolved {
+    var slot: UInt32
+    var size: SIMD2<Float>
+    var uv0 = SIMD2<Float>(0, 0)
+    var uv1 = SIMD2<Float>(1, 1)
+    var frame = 0
+    var next = Double.infinity
   }
 
   static let slotReserve = 4
@@ -45,6 +79,7 @@ public final class ImageStore: @unchecked Sendable {
 
   deinit { queue.cancelAll() }
 
+  /// Состояние записи; у анимированной ключ — `id | ImagePayload.animatedBit` (см. `resolve`).
   func status(_ id: ImageID) -> Status {
     switch states[id] {
     case nil: .absent
@@ -54,22 +89,25 @@ public final class ImageStore: @unchecked Sendable {
     }
   }
 
-  /// Слот и размер в px, либо nil (грузится / не декодировалась). Первое обращение ставит декод в очередь; каждое
-  /// следующее — подтверждает, что картинка ещё нужна.
-  func resolve(_ id: ImageID, maxPixel: Int) -> (slot: UInt32, size: SIMD2<Float>)? {
-    switch states[id] {
-    case .ready(let slot, let size, let bytes, _):
-      states[id] = .ready(slot: slot, size: size, bytes: bytes, used: frame)
-      return (slot, size)
+  /// Что рисовать, либо nil (грузится / не декодировалась). Первое обращение ставит декод в очередь; каждое
+  /// следующее — подтверждает, что картинка ещё нужна. `time` задан — картинка анимированная (решение 3 плана 17):
+  /// кадр по времени показа `time`. Её запись отдельна от статичной из того же источника: ключ — id с битом анимации.
+  func resolve(_ id: ImageID, maxPixel: Int, time: Double? = nil) -> Resolved? {
+    let key = time == nil ? id : id | ImagePayload.animatedBit
+    switch states[key] {
+    case .ready(let slot, let size, let bytes, _, let frames):
+      states[key] = .ready(slot: slot, size: size, bytes: bytes, used: frame, frames: frames)
+      guard let frames, let time else { return Resolved(slot: slot, size: size) }
+      return frames.at(time, slot: slot)
     case .loading:
-      states[id] = .loading(wanted: frame)
-      queue.touch(id, frame: frame)
+      states[key] = .loading(wanted: frame)
+      queue.touch(key, frame: frame)
       return nil
     case .failed:
       return nil
     case nil:
-      states[id] = .loading(wanted: frame)
-      queue.request(id, source: ImageRegistry.shared.source(id), maxPixel: maxPixel, frame: frame)
+      states[key] = .loading(wanted: frame)
+      queue.request(key, source: ImageRegistry.shared.source(id), maxPixel: maxPixel, frame: frame)
       return nil
     }
   }
@@ -138,7 +176,11 @@ public final class ImageStore: @unchecked Sendable {
         }
         let b = img.width * img.height * 4
         bytes += b
-        states[id] = .ready(slot: slot, size: SIMD2(Float(img.width), Float(img.height)), bytes: b, used: frame)
+        let atlas = SIMD2(Float(img.width), Float(img.height))
+        let frames = img.delays.isEmpty ? nil
+          : Frames(delays: img.delays, total: img.delays.reduce(0, +), cols: img.cols,
+                   cell: SIMD2(Float(img.cell.x), Float(img.cell.y)), atlas: atlas)
+        states[id] = .ready(slot: slot, size: frames?.cell ?? atlas, bytes: b, used: frame, frames: frames)
         changed = true
       }
     }
@@ -163,9 +205,9 @@ public final class ImageStore: @unchecked Sendable {
       var victim: ImageID?
       var oldest = UInt64.max
       for (id, s) in states {
-        if case .ready(_, _, _, let used) = s, used &+ 1 < frame, used < oldest { victim = id; oldest = used }
+        if case .ready(_, _, _, let used, _) = s, used &+ 1 < frame, used < oldest { victim = id; oldest = used }
       }
-      guard let v = victim, case .ready(let slot, _, let b, _)? = states[v] else { return }
+      guard let v = victim, case .ready(let slot, _, let b, _, _)? = states[v] else { return }
       textures.retire(slot, frame: frame)
       bytes -= b
       states[v] = nil
@@ -254,7 +296,8 @@ final class DecodeQueue: Sendable {
       }
       guard let next else { return }
       let (r, fresh) = next
-      deliver(r.id, fresh ? .decoded(ImageDecoder.decode(r.source, maxPixel: r.maxPixel)) : .dropped)
+      let animated = r.id & ImagePayload.animatedBit != 0         // ключ ImageStore: id с битом анимации
+      deliver(r.id, fresh ? .decoded(ImageDecoder.decode(r.source, maxPixel: r.maxPixel, animated: animated)) : .dropped)
     }
   }
 }
