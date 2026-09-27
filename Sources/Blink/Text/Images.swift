@@ -4,7 +4,8 @@ import CoreGraphics
 import Synchronization
 
 /// Источник картинки. ponytail: .data хешируется/сравнивается по содержимому при каждом сопоставлении — для больших
-/// данных предпочитать .file.
+/// данных предпочитать .file. Байты `.data` держит ImageRegistry до конца процесса (аудит памяти MA3): анимированные
+/// GIF/APNG/WebP велики — для них тем более `.file`.
 public enum ImageSource: Hashable, Sendable {
   case file(URL)
   case data(Data)
@@ -81,7 +82,8 @@ enum ImageDecoder {
   static let maxAtlasSide = 8192
 
   /// Фоновый поток. ImageIO downsampling до maxPixel по большей стороне (спек §10), затем draw в BGRA-контекст — он
-  /// же делает premultiply. `animated` и больше одного кадра — все кадры в атлас (`frames`), иначе первый кадр.
+  /// же делает premultiply. `animated`, больше одного кадра и у кадра 0 словарь анимации (GIF/APNG/WebP — `delay`) —
+  /// все кадры в атлас (`frames`), иначе первый кадр: многокадровые ICO/TIFF/HEIF — не анимация (M4 ревью Task 3).
   /// nil — источник не читается. ponytail: vImage — когда decode покажется в профиле.
   static func decode(_ s: ImageSource, maxPixel: Int, animated: Bool = false) -> DecodedImage? {
     let src: CGImageSource?
@@ -92,27 +94,37 @@ enum ImageDecoder {
     guard let src, let first = thumbnail(src, 0, maxPixel) else { return nil }
     let w = first.width, h = first.height
     let count = CGImageSourceGetCount(src)
-    if animated, count > 1, w + 2 <= maxAtlasSide, h + 2 <= maxAtlasSide {
-      return frames(src, count: count, first: first, maxPixel: maxPixel)
+    if animated, count > 1, w + 2 <= maxAtlasSide, h + 2 <= maxAtlasSide, delay(src, 0) != nil,
+       let d = frames(src, count: count, first: first, maxPixel: maxPixel) {
+      return d
     }
     guard let bytes = bitmap(w, h, { $0.draw(first, in: CGRect(x: 0, y: 0, width: w, height: h)) }) else { return nil }
     return DecodedImage(width: w, height: h, bytes: bytes)
   }
 
-  /// Кадры в атлас-сетку ближе к квадрату; каждый n-й, если все не влезают в лимиты (см. `maxFrames`).
+  /// Кадры в атлас-сетку ближе к квадрату; каждый n-й, если все не влезают в лимиты (см. `maxFrames`). Лимит байт — на
+  /// всю сетку с пустыми ячейками (M1 ревью Task 3): не влезла — шаг больше. Остался один кадр — nil: картинка
+  /// статичная, без атласа и перестроек раз в цикл (M3).
   private static func frames(_ src: CGImageSource, count: Int, first: CGImage, maxPixel: Int) -> DecodedImage? {
     let fw = first.width, fh = first.height, sw = fw + 2, sh = fh + 2   // ячейка с рамкой
     let perSide = (x: maxAtlasSide / sw, y: maxAtlasSide / sh)
     let cap = max(1, min(maxFrames, maxAtlasBytes / (sw * sh * 4), perSide.x * perSide.y))
-    let step = (count + cap - 1) / cap
-    let kept = (count + step - 1) / step
-    var cols = Int((Double(kept * sh) / Double(sw)).squareRoot().rounded(.up))
-    cols = min(max(cols, (kept + perSide.y - 1) / perSide.y), kept, perSide.x)
-    let w = cols * sw, h = (kept + cols - 1) / cols * sh
+    var step = (count + cap - 1) / cap
+    var kept = 0, cols = 0, rows = 0
+    while true {
+      kept = (count + step - 1) / step
+      cols = Int((Double(kept * sh) / Double(sw)).squareRoot().rounded(.up))
+      cols = min(max(cols, (kept + perSide.y - 1) / perSide.y), kept, perSide.x)
+      rows = (kept + cols - 1) / cols
+      if kept == 1 || cols * rows * sw * sh * 4 <= maxAtlasBytes { break }
+      step += 1
+    }
+    guard kept > 1 else { return nil }
+    let w = cols * sw, h = rows * sh
     var delays = [Double](repeating: 0, count: kept)
     var i = 0
     while i < count {
-      delays[i / step] += delay(src, i)
+      delays[i / step] += delay(src, i) ?? 0.1
       i += 1
     }
     guard var bytes = bitmap(w, h, { ctx in
@@ -138,9 +150,9 @@ enum ImageDecoder {
     return DecodedImage(width: w, height: h, bytes: bytes, delays: delays, cell: SIMD2(fw, fh), cols: cols)
   }
 
-  /// Длительность кадра i (с) из GIF/APNG/WebP, без клампа ImageIO; меньше 0.02 с — 0.1 с, как у браузеров.
-  /// Счётчик повторов не читается: цикл бесконечный (ponytail).
-  static func delay(_ src: CGImageSource, _ i: Int) -> Double {
+  /// Длительность кадра i (с) из GIF/APNG/WebP, без клампа ImageIO; меньше 0.02 с — 0.1 с, как у браузеров. nil — у
+  /// кадра нет словаря GIF/PNG/WebP (не анимация). Счётчик повторов не читается: цикл бесконечный (ponytail).
+  static func delay(_ src: CGImageSource, _ i: Int) -> Double? {
     let p = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
     let keys = [(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFDelayTime),
                 (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGDelayTime),
@@ -150,7 +162,7 @@ enum ImageDecoder {
       let t = (d[unclamped] as? Double) ?? (d[clamped] as? Double) ?? 0
       return t < 0.02 ? 0.1 : t
     }
-    return 0.1
+    return nil
   }
 
   private static func thumbnail(_ src: CGImageSource, _ i: Int, _ maxPixel: Int) -> CGImage? {

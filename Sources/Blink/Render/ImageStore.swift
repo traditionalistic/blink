@@ -28,6 +28,8 @@ public final class ImageStore: @unchecked Sendable {
     var atlas: SIMD2<Float>
 
     /// Кадр на время `t` по кругу (`t mod total`): uv — ячейка без рамки, next — абсолютное время смены кадра.
+    /// ponytail: линейный поиск от кадра 0 на каждый resolve (≤ 120 кадров, аудит PA3); апгрейд — помнить последний
+    /// индекс в записи и идти вперёд от него.
     func at(_ t: Double, slot: UInt32) -> Resolved {
       let phase = t.truncatingRemainder(dividingBy: total)
       var k = 0, end = delays[0]

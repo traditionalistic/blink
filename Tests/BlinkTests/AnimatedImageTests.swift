@@ -62,6 +62,42 @@ private func near(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 1e-
   #expect(d.delays.count == 65 && near(d.delays[0], 0.1) && near(d.delays.reduce(0, +), 6.5))
 }
 
+/// Лимит байт — на всю сетку атласа с пустыми ячейками (M1 ревью Task 3): 7 кадров 740×740 (ячейка 742² · 4 ≈ 2.2 МБ,
+/// cap 7) сеткой 3×3 дали бы 19.8 МБ — шаг растёт, пока сетка не влезет в 16 МБ.
+@Test func atlasGridFitsTheByteCap() throws {
+  let gif = makeGIF((0..<7).map { rgb[$0 % 3] }, delays: Array(repeating: 0.1, count: 7), side: 740)
+  let d = try #require(ImageDecoder.decode(.data(gif), maxPixel: 740, animated: true))
+  #expect(d.width * d.height * 4 <= ImageDecoder.maxAtlasBytes)
+  #expect(d.delays.count > 1 && near(d.delays.reduce(0, +), 0.7))      // длительность цикла та же
+}
+
+/// Один оставленный кадр (кадр 1500² больше половины лимита) — статичная картинка: без атласа и без перестроек раз в
+/// цикл (M3 ревью Task 3).
+@Test func oneKeptFrameDecodesAsAStaticImage() throws {
+  let gif = makeGIF(Array(rgb.prefix(2)), delays: [0.1, 0.1], side: 1500)
+  let d = try #require(ImageDecoder.decode(.data(gif), maxPixel: 1500, animated: true))
+  #expect(d.delays.isEmpty && d.width == 1500 && d.height == 1500)
+}
+
+/// Многокадровый TIFF (как ICO/HEIF-коллекция) — не анимация: у кадра 0 нет словаря GIF/PNG/WebP, первый кадр
+/// статично (M4 ревью Task 3).
+@Test func multiFrameTIFFIsNotAnAnimation() throws {
+  let space = CGColorSpaceCreateDeviceRGB()
+  let data = NSMutableData()
+  let dest = CGImageDestinationCreateWithData(data, "public.tiff" as CFString, 2, nil)!
+  for c in rgb.prefix(2) {
+    let ctx = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: space,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+    ctx.setFillColor(CGColor(colorSpace: space, components: [c.0, c.1, c.2, 1])!)
+    ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+  }
+  CGImageDestinationFinalize(dest)
+  #expect(CGImageSourceGetCount(try #require(CGImageSourceCreateWithData(data, nil))) == 2)
+  let d = try #require(ImageDecoder.decode(.data(data as Data), maxPixel: 64, animated: true))
+  #expect(d.delays.isEmpty && d.width == 8 && d.height == 8)
+}
+
 /// APNG — задержки из `{PNG}` (ключи APNG). WebP ImageIO не пишет: его ветка `delay` тестом не покрыта.
 @Test func decoderReadsAPNGDelays() throws {
   let space = CGColorSpaceCreateDeviceRGB()

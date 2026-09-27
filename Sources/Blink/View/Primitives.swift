@@ -272,6 +272,8 @@ public struct Image: PrimitiveView, Equatable {
 /// Анимированная картинка GIF/APNG/WebP (решение 3 плана 17): нода .image с битом анимации. Все кадры декодируются в
 /// фоне в атлас одной текстуры, кадр по времени показа выбирает render thread — UIActor не участвует. Цикл
 /// бесконечный. Вне экрана не тикает. Файл с одним кадром — как `Image`. fit — как у `Image.scaledToFit()`.
+/// Источник — лучше `.file`: байты `.data` ImageRegistry держит до конца процесса, а анимированные файлы велики (аудит
+/// памяти MA3).
 public struct AnimatedImage: PrimitiveView, Equatable {
   public var source: ImageSource
   public var fit: Bool
