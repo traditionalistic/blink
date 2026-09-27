@@ -52,4 +52,137 @@ final class StaticSource: FrameSource {
   view.layoutSubviews()
   #expect(loop.contentsScale == 3)
 }
+// MARK: - Решение 4 плана 16: политики распознавателей (delegate-методы напрямую — касания XCTest не синтезирует; у
+// распознавателя без касаний location(in:) и translation(in:) — (0, 0))
+
+/// Строки 50×20 со свайпом по оси в вертикальном List: правее x 50 — строка без цели.
+private struct Rows: View {
+  var axis: Axis? = .horizontal
+  var body: some View {
+    List(0..<50, estimatedRowHeight: 20) { _ in
+      HStack { Rectangle(fill: .white).frame(width: 50, height: 20).onDrag(axis: axis, changed: { _ in }); Spacer() }
+    }
+  }
+}
+
+/// Двойной тап — квадрат 50×50 в углу, одиночный — на всей панели.
+private struct Likes: View {
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      Rectangle(fill: .black).onTapGesture {}
+      Rectangle(fill: .white).frame(width: 50, height: 50).onTapGesture(count: 2) {}
+    }
+  }
+}
+
+private struct Pinchable: View {
+  var body: some View { Rectangle(fill: .white).frame(width: 50, height: 50).onPinch(changed: { _ in }) }
+}
+
+private struct Hold: View {
+  var body: some View {
+    Rectangle(fill: .white).frame(width: 50, height: 50).onLongPressGesture(minimumDuration: 0.3, perform: {})
+  }
+}
+
+@Test func panAxisGateComparesTheFirstMovement() {
+  #expect(BlinkHostView.panShouldBegin(axis: 1, translation: CGPoint(x: 10, y: 3)))
+  #expect(!BlinkHostView.panShouldBegin(axis: 1, translation: CGPoint(x: 3, y: 10)))
+  #expect(BlinkHostView.panShouldBegin(axis: 2, translation: CGPoint(x: -3, y: -10)))
+  #expect(!BlinkHostView.panShouldBegin(axis: 2, translation: CGPoint(x: -10, y: 3)))
+  #expect(BlinkHostView.panShouldBegin(axis: 0, translation: CGPoint(x: 0, y: 10)))
+}
+
+/// Ось доходит до pan'а host'а из snapshot'а: цель с осью без сдвига не начинается (сдвиг не больше по оси), без оси —
+/// начинается, как раньше.
+@MainActor
+@Test func panGateReadsTheTargetAxis() async throws {
+  let (view1, scene1, loop1) = try await host { $0.setContent(Rows()) }
+  defer { loop1.stop() }
+  let (view2, scene2, loop2) = try await host { $0.setContent(Rows(axis: nil)) }
+  defer { loop2.stop() }
+  withExtendedLifetime((scene1, scene2)) {
+    #expect(view1.gestureRecognizerShouldBegin(view1.pan) == false)
+    #expect(view2.gestureRecognizerShouldBegin(view2.pan) == true)
+  }
+}
+
+/// Цель и ось — от точки касания из touchesBegan (`pan.start`): translation(in:) UIKit в этот момент уже за вычетом
+/// порога (на симуляторе — (0, 0)). Палец сейчас в (0, 0): из (10, 2) он ушёл по x, из (2, 10) — по y; обе точки — на
+/// цели строки 0.
+@MainActor
+@Test func panGateMeasuresFromTheTouchDownPoint() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Rows()) }
+  defer { loop.stop() }
+  withExtendedLifetime(scene) {
+    view.pan.start = CGPoint(x: 10, y: 2)
+    #expect(view.gestureRecognizerShouldBegin(view.pan) == true)
+    view.pan.start = CGPoint(x: 2, y: 10)
+    #expect(view.gestureRecognizerShouldBegin(view.pan) == false)
+    view.pan.start = CGPoint(x: 80, y: 2)                                      // мимо цели
+    #expect(view.gestureRecognizerShouldBegin(view.pan) == false)
+  }
+}
+
+@MainActor
+@Test func scrollWaitsForHostPanOnlyOverADragTarget() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Rows()) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  withExtendedLifetime(scene) {
+    #expect(view.gestureRecognizer(view.pan, shouldBeRequiredToFailBy: sv.panGestureRecognizer) == false)  // касаний нет
+    view.pan.start = CGPoint(x: 10, y: 30)                                     // строка 1, цель свайпа
+    #expect(view.gestureRecognizer(view.pan, shouldBeRequiredToFailBy: sv.panGestureRecognizer) == true)
+    #expect(view.gestureRecognizer(view.pan, shouldBeRequiredToFailBy: view.tap) == false)
+    view.pan.start = CGPoint(x: 80, y: 30)                                     // та же строка, мимо цели
+    #expect(view.gestureRecognizer(view.pan, shouldBeRequiredToFailBy: sv.panGestureRecognizer) == false)
+  }
+}
+
+@MainActor
+@Test func singleTapWaitsForDoubleTapOnlyOverItsTarget() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Likes()) }
+  defer { loop.stop() }
+  withExtendedLifetime(scene) {
+    #expect(view.receives(view.doubleTap, on: view, at: CGPoint(x: 10, y: 10)))
+    #expect(!view.receives(view.doubleTap, on: view, at: CGPoint(x: 80, y: 80)))   // одиночный тап — без двойного
+    #expect(view.receives(view.tap, on: view, at: CGPoint(x: 80, y: 80)))
+    #expect(!view.receives(view.doubleTap, on: UIView(), at: CGPoint(x: 10, y: 10)))  // касание острова — не host'а
+    // tap.location без касаний — (0, 0): в углу цель двойного тапа.
+    #expect(view.gestureRecognizer(view.tap, shouldRequireFailureOf: view.doubleTap))
+    #expect(!view.gestureRecognizer(view.doubleTap, shouldRequireFailureOf: view.tap))
+  }
+  let (view2, scene2, loop2) = try await host { $0.setContent(Rows()) }          // двойного тапа нет
+  defer { loop2.stop() }
+  withExtendedLifetime(scene2) {
+    #expect(!view2.gestureRecognizer(view2.tap, shouldRequireFailureOf: view2.doubleTap))
+  }
+}
+
+@MainActor
+@Test func pinchGateAndSimultaneityWithPan() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Pinchable()) }
+  defer { loop.stop() }
+  let (view2, scene2, loop2) = try await host { $0.setContent(Rows()) }
+  defer { loop2.stop() }
+  withExtendedLifetime((scene, scene2)) {
+    #expect(view.gestureRecognizerShouldBegin(view.pinch) == true)                // цель pinch под (0, 0)
+    #expect(view2.gestureRecognizerShouldBegin(view2.pinch) == false)
+    #expect(view.gestureRecognizer(view.pinch, shouldRecognizeSimultaneouslyWith: view.pan))
+    #expect(view.gestureRecognizer(view.pan, shouldRecognizeSimultaneouslyWith: view.pinch))
+    #expect(!view.gestureRecognizer(view.tap, shouldRecognizeSimultaneouslyWith: view.pan))
+  }
+}
+
+/// Выдержка long press — у цели под касанием: UIKit заводит таймер после shouldReceive.
+@MainActor
+@Test func longPressTakesTheTargetDuration() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Hold()) }
+  defer { loop.stop() }
+  withExtendedLifetime(scene) {
+    #expect(view.longPress.minimumPressDuration == 0.5)
+    #expect(view.receives(view.longPress, on: view, at: CGPoint(x: 10, y: 10)))
+    #expect(abs(view.longPress.minimumPressDuration - 0.3) < 1e-6)
+  }
+}
 #endif

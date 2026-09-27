@@ -88,11 +88,14 @@ public final class SnapshotSource: FrameSource, Sendable {
   }
 
   /// Main thread (host view): id цели жеста в точке p по последнему snapshot'у и текущим смещениям скроллов.
-  public func hitTest(_ p: SIMD2<Float>, mask: GestureMask) -> UInt32? {
+  public func hitTest(_ p: SIMD2<Float>, mask: GestureMask) -> UInt32? { hitTarget(p, mask: mask)?.id }
+
+  /// Main: запись цели жеста в p — с осью drag и выдержкой long press (решение 4 плана 16).
+  public func hitTarget(_ p: SIMD2<Float>, mask: GestureMask) -> FrameSnapshot.HitTarget? {
     let s = latest.withLock { $0 }
     return hitDeltas.withLock { d in
       _ = scrollOffsets.deltas(for: s.scrolls, into: &d)
-      return HitTester.hit(s, deltas: d, at: p, mask: mask)
+      return HitTester.target(s, deltas: d, at: p, mask: mask)
     }
   }
 

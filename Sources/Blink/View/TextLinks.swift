@@ -4,7 +4,7 @@
 /// пока над текстом есть `.onLinkTap`: без обработчика hit-op'ов ссылок нет, и тап по ссылке уходит предку.
 final class TextLinksBox: ElementBox {
   var links: ContiguousArray<GestureBox> = []
-  /// Цель ссылки k; `links[k].tap` читает её и `opener` отсюда в момент тапа — замыкание заводится раз на GestureBox.
+  /// Цель ссылки k; `links[k].on.tap` читает её и `opener` отсюда в момент тапа — замыкание заводится раз на GestureBox.
   var targets: ContiguousArray<String> = []
   /// Ближайший `.onLinkTap` (`EnvironmentValues.openURL`) с последнего reconcile; nil — ids ссылок не опубликованы.
   var opener: LinkTapBox?
@@ -38,7 +38,7 @@ extension Reconciler {
         let g = GestureBox()
         store.register(g)
         let index = k
-        g.tap = { [weak b] in if let b { b.opener?.handler(b.targets[index]) } }
+        g.on.tap = { [weak b] in if let b { b.opener?.handler(b.targets[index]) } }
         b.links.append(g); b.targets.append(target)
         changed = true
       }

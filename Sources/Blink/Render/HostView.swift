@@ -6,7 +6,8 @@ import Synchronization
 import os   // Logger: интерполяция OSLogMessage требует импорта в файле вызова
 
 /// Host view (спек §3): CAMetalLayer, куда рисует FrameLoop; для сцены — ещё и ввод (решения 8, 9): скрытые
-/// UIScrollView по скроллам последнего snapshot'а и распознаватели tap / long press / pan с hit-test'ом по snapshot'у.
+/// UIScrollView по скроллам последнего snapshot'а и распознаватели tap / двойной tap / long press / pan / pinch с
+/// hit-test'ом по snapshot'у.
 /// Только main thread.
 open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   open override class var layerClass: AnyClass { CAMetalLayer.self }
@@ -43,16 +44,38 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   private var syncRank: [Int] = []
   /// Цель текущего drag (0 — нет): берётся в точке касания, держится до конца жеста.
   private var dragTarget: UInt32 = 0
+  /// Цель и точка признания текущего long press (решение 4 плана 16): продолжение перетаскиванием идёт ей же,
+  /// translation — от этой точки.
+  private var pressTarget: UInt32 = 0
+  private var pressStart = SIMD2<Float>.zero
+  /// Цель текущего pinch: берётся в центре касаний при начале.
+  private var pinchTarget: UInt32 = 0
   private var gesturesInstalled = false
-  private lazy var pan: BlinkPanGestureRecognizer = {
+  /// Распознаватели host'а; private(set): тесты зовут delegate-методы напрямую с ними (реальные касания в XCTest не
+  /// синтезируются).
+  private(set) lazy var tap: UITapGestureRecognizer = {
+    let t = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+    t.delegate = self
+    return t
+  }()
+  private(set) lazy var doubleTap: UITapGestureRecognizer = {
+    let t = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+    t.numberOfTapsRequired = 2
+    t.delegate = self
+    return t
+  }()
+  private(set) lazy var pan: BlinkPanGestureRecognizer = {
     let p = BlinkPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
     p.delegate = self
     return p
   }()
-  /// private(set): тест зовёт delegate-метод напрямую с этим распознавателем (решение 8 — без цели long press
-  /// не должен мешать скроллу, а реальные касания в XCTest не синтезируются).
   private(set) lazy var longPress: UILongPressGestureRecognizer = {
     let p = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+    p.delegate = self
+    return p
+  }()
+  private(set) lazy var pinch: UIPinchGestureRecognizer = {
+    let p = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
     p.delegate = self
     return p
   }()
@@ -176,6 +199,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scene = nil
     revealPending = false
     dragTarget = 0
+    pressTarget = 0
+    pinchTarget = 0
     // delegate = nil первым (пункт 5 фикс-волны): без этого декелерирующий убранный UIScrollView ещё дописывает
     // офсет через scrollViewDidScroll в (возможно уже чужую) ScrollOffsets — id скроллов не переиспользуются
     // в дереве, но стартуют заново с каждой сцены, так что id из старой сцены могут столкнуться с id новой.
@@ -673,56 +698,135 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   private func installGestures() {
     guard !gesturesInstalled else { return }
     gesturesInstalled = true
-    let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-    tap.delegate = self
     addGestureRecognizer(tap)
+    addGestureRecognizer(doubleTap)
     addGestureRecognizer(longPress)
     addGestureRecognizer(pan)
+    addGestureRecognizer(pinch)
   }
 
   @objc private func handleTap(_ g: UITapGestureRecognizer) { deliver(.tap, at: g.location(in: self)) }
 
+  @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) { deliver(.doubleTap, at: g.location(in: self)) }
+
+  /// Long press и его продолжение перетаскиванием (решение 4 плана 16): цель и точка — при признании, дальше события
+  /// идут ей же с translation от этой точки, до подъёма пальца. allowableMovement (10 pt) UIKit проверяет только до
+  /// признания: после .began движение шлёт .changed и не отменяет жест.
   @objc private func handleLongPress(_ g: UILongPressGestureRecognizer) {
-    if g.state == .began { deliver(.longPress, at: g.location(in: self)) }
+    guard let scene else { return }
+    let p = g.location(in: self)
+    let q = SIMD2(Float(p.x), Float(p.y))
+    switch g.state {
+    case .began:
+      pressTarget = scene.source.hitTest(q, mask: .longPress) ?? 0
+      pressStart = q
+      if pressTarget != 0 { scene.dispatch(GestureEvent(kind: .longPress, target: pressTarget, location: q)) }
+    case .changed:
+      guard pressTarget != 0 else { return }
+      scene.dispatch(GestureEvent(kind: .longPressChanged, target: pressTarget, location: q,
+                                  translation: q - pressStart))
+    case .ended, .cancelled, .failed:
+      guard pressTarget != 0 else { return }
+      scene.dispatch(GestureEvent(kind: .longPressEnded, target: pressTarget, location: q, translation: q - pressStart))
+      pressTarget = 0
+    default:
+      return
+    }
   }
 
   /// Hit-test по последнему snapshot'у и текущим смещениям → событие на UIActor; false — цели нет. internal: тесты и
   /// активация элемента accessibility зовут напрямую.
   @discardableResult
   func deliver(_ kind: GestureEvent.Kind, at p: CGPoint) -> Bool {
-    guard let scene else { return false }
-    let q = SIMD2(Float(p.x), Float(p.y))
-    guard let id = scene.source.hitTest(q, mask: kind.mask) else { return false }
-    scene.dispatch(GestureEvent(kind: kind, target: id, location: q))
+    guard let scene, let id = target(kind.mask, at: p) else { return false }
+    scene.dispatch(GestureEvent(kind: kind, target: id, location: SIMD2(Float(p.x), Float(p.y))))
     return true
   }
 
-  /// Гасит и pan, и long press, когда под пальцем нет цели (решение 8) — иначе распознаватель без цели всё равно
+  /// id цели маски mask в точке p (координаты host'а) по последнему snapshot'у; nil — нет цели или сцены.
+  private func target(_ mask: GestureMask, at p: CGPoint) -> UInt32? {
+    scene?.source.hitTest(SIMD2(Float(p.x), Float(p.y)), mask: mask)
+  }
+
+  /// Гасит pan, long press и pinch, когда под пальцем нет цели (решение 8) — иначе распознаватель без цели всё равно
   /// начинается и не даёт UIScrollView получить тот же палец (long press признаётся через 0.5 с неподвижности,
-  /// после чего UIKit проваливает scroll pan для этого касания). Pan: цель — в точке касания (текущая точка минус
-  /// перемещение), до начала движения. Long press: цель — под пальцем сейчас. Нет сцены — pan идёт в super (может
-  /// быть чужой распознаватель), long press — false (без сцены целей нет). UIView зовёт этот же метод и для чужих
-  /// распознавателей: их отдаём super.
+  /// после чего UIKit проваливает scroll pan для этого касания). Pan: цель — в точке касания (`pan.start`), до начала
+  /// движения; у цели с осью — только если сдвиг от точки касания больше по её оси (решение 4 плана 16):
+  /// иначе pan проваливается, и прокрутка, ждавшая его провала, начинается. Long press: цель — под пальцем сейчас.
+  /// Pinch: цель — в центре касаний. Нет сцены — pan идёт в super (может быть чужой распознаватель), long press и
+  /// pinch — false (без сцены целей нет). UIView зовёт этот же метод и для чужих распознавателей: их отдаём super.
   open override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-    guard let scene else { return g === longPress ? false : super.gestureRecognizerShouldBegin(g) }
+    guard let scene else { return g === longPress || g === pinch ? false : super.gestureRecognizerShouldBegin(g) }
     if g === pan {
+      // Точка касания — из touchesBegan: translation(in:) в этот момент UIKit отдаёт уже за вычетом порога сдвига
+      // (на симуляторе — (0, 0) после 10 pt пути), и по нему ни точки касания, ни оси не восстановить.
       let p = pan.location(in: self), t = pan.translation(in: self)
-      dragTarget = scene.source.hitTest(SIMD2(Float(p.x - t.x), Float(p.y - t.y)), mask: .drag) ?? 0
+      let s = pan.start ?? CGPoint(x: p.x - t.x, y: p.y - t.y)
+      let hit = scene.source.hitTarget(SIMD2(Float(s.x), Float(s.y)), mask: .drag)
+      let moved = CGPoint(x: p.x - s.x, y: p.y - s.y)
+      dragTarget = hit.map { BlinkHostView.panShouldBegin(axis: $0.axis, translation: moved) ? $0.id : 0 } ?? 0
       return dragTarget != 0
     }
-    if g === longPress {
-      let p = longPress.location(in: self)
-      return scene.source.hitTest(SIMD2(Float(p.x), Float(p.y)), mask: .longPress) != nil
+    if g === longPress { return target(.longPress, at: longPress.location(in: self)) != nil }
+    if g === pinch {
+      pinchTarget = target(.pinch, at: pinch.location(in: self)) ?? 0
+      return pinchTarget != 0
     }
     return super.gestureRecognizerShouldBegin(g)
   }
 
+  /// Ось drag-цели (HitTarget.axis: 0 — любая, 1 — x, 2 — y) пускает первый сдвиг t: он больше по её оси.
+  static func panShouldBegin(axis: UInt8, translation t: CGPoint) -> Bool {
+    switch axis {
+    case 1: abs(t.x) > abs(t.y)
+    case 2: abs(t.y) > abs(t.x)
+    default: true
+    }
+  }
+
   /// Касание внутри острова — его, а не сцены (решение 7 плана 7): иначе тап по UISwitch в строке с onTapGesture
   /// переключил бы и строку. Распознаватели host'а берут касания только самого host'а и UIScrollView зеркала.
-  public func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool { ownsTouch(on: touch.view) }
+  public func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    receives(g, on: touch.view, at: touch.location(in: self))
+  }
+
+  /// shouldReceive без UITouch (internal: тесты). Решение 4 плана 16: двойной тап берёт касание, только если под ним
+  /// его цель, — без неё он не участвует, и одиночный тап его не ждёт. Long press берёт выдержку цели под касанием:
+  /// UIKit заводит таймер в touchesBegan, после shouldReceive.
+  func receives(_ g: UIGestureRecognizer, on v: UIView?, at p: CGPoint) -> Bool {
+    guard ownsTouch(on: v) else { return false }
+    if g === doubleTap { return target(.doubleTap, at: p) != nil }
+    if g === longPress, let t = scene?.source.hitTarget(SIMD2(Float(p.x), Float(p.y)), mask: .longPress),
+       t.duration > 0 {
+      longPress.minimumPressDuration = TimeInterval(t.duration)
+    }
+    return true
+  }
 
   /// internal: тесты зовут без UITouch.
   func ownsTouch(on v: UIView?) -> Bool { v == nil || v === self || v is BlinkScrollView }
+
+  /// Одиночный тап ждёт провала двойного, только если под пальцем цель двойного тапа (решение 4 плана 16): иначе тап
+  /// без задержки. UIKit спрашивает зависимости после shouldReceive и touchesBegan нового касания (проверено на
+  /// симуляторе): tap.location здесь — уже точка касания, как и `pan.start` ниже.
+  public func gestureRecognizer(_ g: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+    g === tap && other === doubleTap && target(.doubleTap, at: tap.location(in: self)) != nil
+  }
+
+  /// Прокрутка UIScrollView зеркала ждёт провала pan'а host'а, когда касание началось на drag-цели (решение 4 плана
+  /// 16): свайп строки с осью — её, прокрутка с той же строки — скролла (pan цели проваливается по оси). Без цели
+  /// зависимости нет — прокрутка без задержки.
+  public func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+    guard g === pan, let sv = other.view as? BlinkScrollView, other === sv.panGestureRecognizer, let start = pan.start
+    else { return false }
+    return target(.drag, at: start) != nil
+  }
+
+  /// Pinch идёт вместе с pan'ом host'а: зум с перемещением (решение 4 плана 16).
+  public func gestureRecognizer(_ g: UIGestureRecognizer,
+                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+    (g === pinch && other === pan) || (g === pan && other === pinch)
+  }
 
   @objc private func handlePan(_ g: UIPanGestureRecognizer) {
     guard let scene, dragTarget != 0 else { return }
@@ -737,6 +841,20 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scene.dispatch(GestureEvent(kind: kind, target: dragTarget, location: SIMD2(Float(p.x), Float(p.y)),
                                 translation: SIMD2(Float(t.x), Float(t.y)), predicted: SIMD2(Float(q.x), Float(q.y))))
     if kind == .dragEnded { dragTarget = 0 }
+  }
+
+  @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
+    guard let scene, pinchTarget != 0 else { return }
+    let kind: GestureEvent.Kind
+    switch g.state {
+    case .began, .changed: kind = .pinchChanged
+    case .ended, .cancelled, .failed: kind = .pinchEnded
+    default: return
+    }
+    let p = g.location(in: self)
+    scene.dispatch(GestureEvent(kind: kind, target: pinchTarget, location: SIMD2(Float(p.x), Float(p.y)),
+                                scale: Float(g.scale)))
+    if kind == .pinchEnded { pinchTarget = 0 }
   }
 }
 
@@ -782,10 +900,19 @@ public final class BlinkScrollView: UIScrollView {
 final class BlinkPanGestureRecognizer: UIPanGestureRecognizer {
   /// Последний прогноз в координатах view; nil — прогноза нет (начало жеста, UIKit не дал).
   private(set) var predicted: CGPoint?
+  /// Точка первого касания в координатах view (решение 4 плана 16): по ней host решает, ждать ли прокрутке провала
+  /// этого pan'а; nil — касаний нет. internal var: тесты ставят её без касаний.
+  var start: CGPoint?
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
     predicted = nil
+    if start == nil { start = touches.first?.location(in: view) }
     super.touchesBegan(touches, with: event)
+  }
+
+  override func reset() {
+    super.reset()
+    start = nil
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {

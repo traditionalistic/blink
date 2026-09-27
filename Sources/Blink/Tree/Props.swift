@@ -60,6 +60,9 @@
   public static let drag      = GestureMask(rawValue: 4)
   /// Заслон без жестов (`.contentShape()`, решение 8 плана 14): hit-op есть, ни одной маске жеста не отвечает.
   public static let occluder  = GestureMask(rawValue: 8)
+  /// Двойной тап (`.onTapGesture(count: 2)`, решение 4 плана 16).
+  public static let doubleTap = GestureMask(rawValue: 16)
+  public static let pinch     = GestureMask(rawValue: 32)
 }
 
 /// Paint-свойства ноды. Любая нода (и контейнер) рисует свой rect, если isVisible.
@@ -83,23 +86,29 @@
   public var hitMask: GestureMask
   /// Поддерево — в свою текстуру, opacity ноды — к результату (решение 5 плана 12, `.compositingGroup()`).
   public var compositingGroup: Bool
+  /// Ось drag-цели (решение 4 плана 16): 0 — любая, 1 — x, 2 — y. Pan host'а начинается, только если сдвиг больше
+  /// по ней. В padding-байтах после compositingGroup (stride 128).
+  public var hitAxis: UInt8
   /// Размытие поддерева, σ в points ноды (решение 5 плана 12, `.blur(radius:)`); > 0 — группа. Анимируется.
   public var blur: Float
   /// Подложка (решение 6 плана 12, `.background(_: Material)`): размыть нарисованное под нодой, σ в points; 0 — нет.
   public var backdropBlur: Float
   /// Насыщенность подложки; 1 — как есть.
   public var backdropSaturation: Float
+  /// Сколько держать палец до long press цели, с (решение 4 плана 16; 0 — 0.5 по умолчанию UIKit). В хвостовых
+  /// padding-байтах (stride 128).
+  public var hitDuration: Float
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,
               borderColor: RGBA = .clear, borderWidth: Float = 0,
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
               opacity: Float = 1, clipsChildren: Bool = false, safeAreaEdges: Edge.Set = [], hitID: UInt32 = 0,
-              hitMask: GestureMask = [],
+              hitMask: GestureMask = [], hitAxis: UInt8 = 0, hitDuration: Float = 0,
               compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
     self.safeAreaEdges = safeAreaEdges
-    self.hitID = hitID; self.hitMask = hitMask
+    self.hitID = hitID; self.hitMask = hitMask; self.hitAxis = hitAxis; self.hitDuration = hitDuration
     self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
     self.backdropSaturation = backdropSaturation
   }

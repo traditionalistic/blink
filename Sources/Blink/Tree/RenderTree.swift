@@ -538,7 +538,7 @@ public struct RenderTree: Sendable {
 
   /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение, анимация и `time`
   /// (часы tickAnimations, у сцены — `Scene.animationStartTime()`) — как у setLayout; неанимируемые поля
-  /// (gradientAxis, clipsChildren, safeAreaEdges, hitID, hitMask, compositingGroup, backdropBlur, backdropSaturation)
+  /// (gradientAxis, clipsChildren, safeAreaEdges, hit*, compositingGroup, backdropBlur, backdropSaturation)
   /// пишутся сразу (решение 2).
   public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation?, time: Double) {
     let n = Int(i)
@@ -569,6 +569,8 @@ public struct RenderTree: Sendable {
     present.safeAreaEdges = p.safeAreaEdges
     present.hitID = p.hitID
     present.hitMask = p.hitMask
+    present.hitAxis = p.hitAxis
+    present.hitDuration = p.hitDuration
     present.compositingGroup = p.compositingGroup
     present.backdropBlur = p.backdropBlur
     present.backdropSaturation = p.backdropSaturation

@@ -48,16 +48,22 @@ public enum HitTester {
   /// объемлющий (hit-op с индексом раньше и `end` дальше) с подходящей маской; иначе nil — цели ниже заслонены.
   public static func hit(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>> = [], at p: SIMD2<Float>,
                          mask: GestureMask) -> UInt32? {
+    target(s, deltas: deltas, at: p, mask: mask)?.id
+  }
+
+  /// Как hit, но вся запись цели: host'у нужны её ось и выдержка (решение 4 плана 16).
+  public static func target(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>> = [], at p: SIMD2<Float>,
+                            mask: GestureMask) -> FrameSnapshot.HitTarget? {
     guard let top = topmost(s, deltas: deltas, at: p) else { return nil }
     let t = s.hits[Int(s.ops[top].paint)]
-    if !t.mask.isDisjoint(with: mask) { return t.id }
-    var found: UInt32?
+    if !t.mask.isDisjoint(with: mask) { return t }
+    var found: FrameSnapshot.HitTarget?
     var i = 0
     while i < top {
       let op = s.ops[i]
       if op.kind == .hit {
         let a = s.hits[Int(op.paint)]
-        if a.end > Int32(top), !a.mask.isDisjoint(with: mask) { found = a.id }   // pre-order: позже — глубже
+        if a.end > Int32(top), !a.mask.isDisjoint(with: mask) { found = a }   // pre-order: позже — глубже
       }
       i += 1
     }

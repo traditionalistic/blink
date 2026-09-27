@@ -1,0 +1,105 @@
+import Testing
+@testable import Blink
+
+/// Решение 4 плана 16: двойной тап, long press → drag, drag с осью, pinch — маски и записи целей в snapshot'е,
+/// обработчики через scene.handle.
+@UIActor private final class Log { var events: [String] = [] }
+
+private struct Tile: View {
+  let log: Log
+  var body: some View {
+    Rectangle(fill: .white).frame(width: 50, height: 50)
+      .onTapGesture { log.events.append("tap") }
+      .onTapGesture(count: 2) { log.events.append("double") }
+  }
+}
+
+@UIActor private func scene(_ content: some View) -> Scene {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(content)
+  s.commit()
+  return s
+}
+
+@Test @UIActor func doubleTapIsItsOwnTargetBesideTheSingleTap() {
+  let log = Log()
+  let s = scene(Tile(log: log))
+  let double = s.source.hitTarget(SIMD2(10, 10), mask: .doubleTap)
+  let single = s.source.hitTarget(SIMD2(10, 10), mask: .tap)
+  #expect(double?.mask == .doubleTap && single?.mask == .tap && double?.id != single?.id)
+  #expect(s.source.hitTest(SIMD2(80, 80), mask: .doubleTap) == nil)
+  s.handle(GestureEvent(kind: .doubleTap, target: double!.id, location: SIMD2(10, 10)))
+  s.handle(GestureEvent(kind: .tap, target: single!.id, location: SIMD2(10, 10)))
+  #expect(log.events == ["double", "tap"])
+}
+
+private struct Mic: View {
+  let log: Log
+  var duration: Double = 0.5
+  var body: some View {
+    Rectangle(fill: .white).frame(width: 50, height: 50)
+      .onLongPressGesture(minimumDuration: duration, perform: { log.events.append("hold") },
+                          onChanged: { log.events.append("changed \($0.translation.x) \($0.translation.y)") },
+                          onEnded: { log.events.append("ended \($0.translation.x)") })
+  }
+}
+
+@Test @UIActor func longPressContinuesIntoADrag() {
+  let log = Log()
+  let s = scene(Mic(log: log))
+  let t = s.source.hitTarget(SIMD2(10, 10), mask: .longPress)!
+  #expect(t.duration == 0.5)
+  s.handle(GestureEvent(kind: .longPress, target: t.id, location: SIMD2(10, 10)))
+  s.handle(GestureEvent(kind: .longPressChanged, target: t.id, location: SIMD2(50, 10), translation: SIMD2(40, 0)))
+  s.handle(GestureEvent(kind: .longPressEnded, target: t.id, location: SIMD2(50, 10), translation: SIMD2(40, 0)))
+  #expect(log.events == ["hold", "changed 40.0 0.0", "ended 40.0"])
+  #expect(scene(Mic(log: log, duration: 0.3)).source.hitTarget(SIMD2(10, 10), mask: .longPress)?.duration == 0.3)
+}
+
+/// Продолжение long press коалесцируется, как dragChanged: пальцу важна последняя точка.
+@Test @UIActor func longPressChangesCoalesce() async {
+  let log = Log()
+  let s = scene(Mic(log: log))
+  let id = s.source.hitTest(SIMD2(10, 10), mask: .longPress)!
+  for k in 1...10 {
+    s.dispatch(GestureEvent(kind: .longPressChanged, target: id, location: SIMD2(10, 10),
+                            translation: SIMD2(Float(k), 0)))
+  }
+  s.dispatch(GestureEvent(kind: .longPressEnded, target: id, location: SIMD2(10, 10), translation: SIMD2(12, 0)))
+  for _ in 0..<200 where log.events.count < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+  try? await Task.sleep(for: .milliseconds(20))
+  #expect(log.events == ["changed 10.0 0.0", "ended 12.0"])
+}
+
+@UIActor private final class PinchLog { var changed: [PinchValue] = []; var ended: [PinchValue] = [] }
+
+private struct Photo: View {
+  let log: PinchLog
+  var body: some View {
+    Rectangle(fill: .white).frame(width: 50, height: 50)
+      .onPinch(changed: { log.changed.append($0) }, ended: { log.ended.append($0) })
+  }
+}
+
+@Test @UIActor func pinchReachesItsHandlersWithScale() {
+  let log = PinchLog()
+  let s = scene(Photo(log: log))
+  let id = s.source.hitTest(SIMD2(25, 25), mask: .pinch)!
+  #expect(s.source.hitTest(SIMD2(25, 25), mask: .drag) == nil)
+  s.handle(GestureEvent(kind: .pinchChanged, target: id, location: SIMD2(25, 25), scale: 1.5))
+  s.handle(GestureEvent(kind: .pinchEnded, target: id, location: SIMD2(25, 25), scale: 1.5))
+  #expect(log.changed == [PinchValue(scale: 1.5, center: SIMD2(25, 25))])
+  #expect(log.ended.map(\.scale) == [1.5])
+}
+
+private struct Swipe: View {
+  var axis: Axis?
+  var body: some View { Rectangle(fill: .white).frame(width: 50, height: 50).onDrag(axis: axis, changed: { _ in }) }
+}
+
+/// Ось drag-цели едет на main в записи цели snapshot'а: 0 — любая, 1 — x, 2 — y.
+@Test @UIActor func dragAxisTravelsInTheSnapshot() {
+  #expect(scene(Swipe(axis: .horizontal)).source.hitTarget(SIMD2(10, 10), mask: .drag)?.axis == 1)
+  #expect(scene(Swipe(axis: .vertical)).source.hitTarget(SIMD2(10, 10), mask: .drag)?.axis == 2)
+  #expect(scene(Swipe(axis: nil)).source.hitTarget(SIMD2(10, 10), mask: .drag)?.axis == 0)
+}

@@ -2,26 +2,42 @@
 public struct GestureEvent: Equatable, Sendable {
   public enum Kind: UInt8, Sendable {
     case tap, longPress, dragChanged, dragEnded
+    /// Решение 4 плана 16: двойной тап, продолжение long press перетаскиванием, pinch.
+    case doubleTap, longPressChanged, longPressEnded, pinchChanged, pinchEnded
     /// Какой маской искать цель в hit-test'е.
     public var mask: GestureMask {
       switch self {
       case .tap: .tap
-      case .longPress: .longPress
+      case .doubleTap: .doubleTap
+      case .longPress, .longPressChanged, .longPressEnded: .longPress
       case .dragChanged, .dragEnded: .drag
+      case .pinchChanged, .pinchEnded: .pinch
       }
     }
+    /// Промежуточное событие непрерывного жеста: пальцу важно последнее — Scene.dispatch коалесцирует соседние.
+    var coalesces: Bool { self == .dragChanged || self == .longPressChanged || self == .pinchChanged }
   }
   public var kind: Kind
   public var target: UInt32
-  public var location: SIMD2<Float>
-  public var translation: SIMD2<Float>     // drag: от начала жеста; иначе 0
+  public var location: SIMD2<Float>        // pinch: центр касаний
+  public var translation: SIMD2<Float>     // drag, long press → drag: от начала жеста; иначе 0
   /// drag: прогноз точки пальца к показу кадра (predictedTouches, решение 7 плана 10); без прогноза — location.
   public var predicted: SIMD2<Float>
+  /// pinch: масштаб от начала жеста; иначе 1.
+  public var scale: Float
   public init(kind: Kind, target: UInt32, location: SIMD2<Float>, translation: SIMD2<Float> = .zero,
-              predicted: SIMD2<Float>? = nil) {
+              predicted: SIMD2<Float>? = nil, scale: Float = 1) {
     self.kind = kind; self.target = target; self.location = location; self.translation = translation
     self.predicted = predicted ?? location
+    self.scale = scale
   }
+}
+
+/// Значение pinch для onPinch: масштаб от начала жеста и центр касаний (координаты сцены).
+public struct PinchValue: Equatable, Sendable {
+  public var scale: Float
+  public var center: SIMD2<Float>
+  public init(scale: Float, center: SIMD2<Float>) { self.scale = scale; self.center = center }
 }
 
 /// Значение перетаскивания для onDrag: точка пальца (координаты сцены), сдвиг от начала жеста и прогноз точки к показу
@@ -38,45 +54,52 @@ public struct DragValue: Equatable, Sendable {
   }
 }
 
+/// Обработчики цели жеста; модификатор задаёт свои, остальные nil.
+struct GestureHandlers {
+  var tap, doubleTap, longPress: (@UIActor () -> Void)?
+  var longPressChanged, longPressEnded, dragChanged, dragEnded: (@UIActor (DragValue) -> Void)?
+  var pinchChanged, pinchEnded: (@UIActor (PinchValue) -> Void)?
+}
+
 /// Бокс элемента-модификатора жеста: обработчики из последнего rebuild и id цели (ElementStore.register).
 final class GestureBox: ElementBox {
   var id: UInt32 = 0
-  var tap: (@UIActor () -> Void)?
-  var longPress: (@UIActor () -> Void)?
-  var dragChanged: (@UIActor (DragValue) -> Void)?
-  var dragEnded: (@UIActor (DragValue) -> Void)?
+  var on = GestureHandlers()
 
   func handle(_ e: GestureEvent) {
     let v = DragValue(location: e.location, translation: e.translation, predictedLocation: e.predicted)
     switch e.kind {
-    case .tap: tap?()
-    case .longPress: longPress?()
-    case .dragChanged: dragChanged?(v)
-    case .dragEnded: dragEnded?(v)
+    case .tap: on.tap?()
+    case .doubleTap: on.doubleTap?()
+    case .longPress: on.longPress?()
+    case .longPressChanged: on.longPressChanged?(v)
+    case .longPressEnded: on.longPressEnded?(v)
+    case .dragChanged: on.dragChanged?(v)
+    case .dragEnded: on.dragEnded?(v)
+    case .pinchChanged: on.pinchChanged?(PinchValue(scale: e.scale, center: e.location))
+    case .pinchEnded: on.pinchEnded?(PinchValue(scale: e.scale, center: e.location))
     }
   }
 }
 
 /// Цель жестов (решение 7): нода .zstack вокруг content с hitID/hitMask в paint. Каждый модификатор — своя нода и
-/// свой id; вложенные цели делят жесты по маске, из вложенных побеждает внутренняя.
+/// свой id; вложенные цели делят жесты по маске, из вложенных побеждает внутренняя. Ось drag и выдержка long press —
+/// в paint же (hitAxis, hitDuration): их читает host на main (решение 4 плана 16).
 public struct _GestureModifier<Content: View>: PrimitiveView {
   let mask: GestureMask
-  let tap: (@UIActor () -> Void)?
-  let longPress: (@UIActor () -> Void)?
-  let dragChanged: (@UIActor (DragValue) -> Void)?
-  let dragEnded: (@UIActor (DragValue) -> Void)?
+  var axis: UInt8 = 0
+  var duration: Float = 0
+  let on: GestureHandlers
   let content: Content
 
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, created) = r.match(Self.self, node: .zstack) { GestureBox() }
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: GestureBox.self)
     if created { r.store.register(box) }
-    box.tap = view.tap
-    box.longPress = view.longPress
-    box.dragChanged = view.dragChanged
-    box.dragEnded = view.dragEnded
+    box.on = view.on
     let n = r.store.elements[Int(e)].node
-    r.setPaint(n, PaintProps(hitID: box.id, hitMask: view.mask), created: created)
+    r.setPaint(n, PaintProps(hitID: box.id, hitMask: view.mask, hitAxis: view.axis, hitDuration: view.duration),
+               created: created)
     r.place(n)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
@@ -87,18 +110,38 @@ public struct _GestureModifier<Content: View>: PrimitiveView {
 }
 
 extension View {
-  public func onTapGesture(perform action: @escaping @UIActor () -> Void) -> _GestureModifier<Self> {
-    .init(mask: .tap, tap: action, longPress: nil, dragChanged: nil, dragEnded: nil, content: self)
+  /// Тап; `count: 2` — двойной (решение 4 плана 16): одиночный тап в той же точке ждёт провала двойного, как в SwiftUI,
+  /// а без цели двойного тапа под пальцем не задерживается.
+  public func onTapGesture(count: Int = 1, perform action: @escaping @UIActor () -> Void) -> _GestureModifier<Self> {
+    precondition(count == 1 || count == 2, "onTapGesture: count \(count) — поддержаны 1 и 2")
+    return count == 1 ? .init(mask: .tap, on: .init(tap: action), content: self)
+      : .init(mask: .doubleTap, on: .init(doubleTap: action), content: self)
   }
 
-  public func onLongPressGesture(perform action: @escaping @UIActor () -> Void) -> _GestureModifier<Self> {
-    .init(mask: .longPress, tap: nil, longPress: action, dragChanged: nil, dragEnded: nil, content: self)
+  /// Долгое нажатие: `perform` — когда палец продержался `minimumDuration`; `onChanged`/`onEnded` — продолжение того же
+  /// касания перетаскиванием (решение 4 плана 16), translation — от точки признания. Цель держит жест до конца.
+  public func onLongPressGesture(minimumDuration: Double = 0.5, perform action: @escaping @UIActor () -> Void,
+                                 onChanged: (@UIActor (DragValue) -> Void)? = nil,
+                                 onEnded: (@UIActor (DragValue) -> Void)? = nil) -> _GestureModifier<Self> {
+    // 0 в paint — «по умолчанию UIKit»; нулевая выдержка — почти мгновенная.
+    .init(mask: .longPress, duration: max(Float(minimumDuration), 0.001),
+          on: .init(longPress: action, longPressChanged: onChanged, longPressEnded: onEnded), content: self)
   }
 
-  /// Перетаскивание: цель берётся в точке касания и держит жест до конца. ponytail: внутри скролла UIKit может отдать
-  /// жест UIScrollView (решение 8).
-  public func onDrag(changed: @escaping @UIActor (DragValue) -> Void,
+  /// Перетаскивание: цель берётся в точке касания и держит жест до конца. `axis` (решение 4 плана 16): жест начинается,
+  /// только если первый сдвиг больше по этой оси, — иначе палец достаётся скроллу под целью (свайп строки в List).
+  /// Внутри скролла прокрутка ждёт провала жеста цели. ponytail: цель без оси внутри скролла забирает жест целиком —
+  /// скролл с неё не начать.
+  public func onDrag(axis: Axis? = nil, changed: @escaping @UIActor (DragValue) -> Void,
                      ended: @escaping @UIActor (DragValue) -> Void = { _ in }) -> _GestureModifier<Self> {
-    .init(mask: .drag, tap: nil, longPress: nil, dragChanged: changed, dragEnded: ended, content: self)
+    .init(mask: .drag, axis: axis.map { $0.rawValue + 1 } ?? 0, on: .init(dragChanged: changed, dragEnded: ended),
+          content: self)
+  }
+
+  /// Pinch (решение 4 плана 16): цель — в центре касаний при начале; идёт вместе с onDrag той же цели (зум с
+  /// перемещением).
+  public func onPinch(changed: @escaping @UIActor (PinchValue) -> Void,
+                      ended: @escaping @UIActor (PinchValue) -> Void = { _ in }) -> _GestureModifier<Self> {
+    .init(mask: .pinch, on: .init(pinchChanged: changed, pinchEnded: ended), content: self)
   }
 }

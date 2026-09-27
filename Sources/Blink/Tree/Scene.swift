@@ -475,12 +475,12 @@ import Synchronization
   private func measure(_ stage: FrameStats.Stage, _ body: () -> Void) { record(stage, timed(stage, body)) }
 
   /// С любого потока (host view на main): доставить событие жеста на UIActor. Цель могла исчезнуть, пока событие
-  /// шло, — тогда оно теряется. dragChanged коалесцируются (решение 8 плана 6): если последнее в очереди — тоже
-  /// dragChanged той же цели, оно просто заменяется — пальцу важна последняя точка, а задача на каждое событие
-  /// копила бы очередь, пока UIActor занят кадром.
+  /// шло, — тогда оно теряется. dragChanged (и longPressChanged, pinchChanged — решение 4 плана 16) коалесцируются
+  /// (решение 8 плана 6): если последнее в очереди — того же вида и цели, оно просто заменяется — пальцу важна
+  /// последняя точка, а задача на каждое событие копила бы очередь, пока UIActor занят кадром.
   public nonisolated func dispatch(_ e: GestureEvent) {
     let spawn = gestureInbox.withLock { s -> Bool in
-      if e.kind == .dragChanged, let last = s.events.last, last.kind == .dragChanged, last.target == e.target {
+      if e.kind.coalesces, let last = s.events.last, last.kind == e.kind, last.target == e.target {
         s.events[s.events.count - 1] = e
       } else {
         s.events.append(e)

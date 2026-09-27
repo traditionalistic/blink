@@ -102,6 +102,10 @@ public struct FrameSnapshot: Sendable {
     public var mask: GestureMask
     /// Индекс op'а сразу за поддеревом цели: hit-op'ы с индексом в (свой, end) — её потомки (решение 8 плана 14).
     public var end: Int32
+    /// Ось drag-цели и выдержка long press (PaintProps.hitAxis/hitDuration, решение 4 плана 16): main решает по ним,
+    /// начинать ли pan и сколько ждать long press.
+    public var axis: UInt8 = 0
+    public var duration: Float = 0
     /// id заслона `.contentShape()` (решение 8 плана 14): обработчика нет, цели ниже он закрывает.
     public static let occluder: UInt32 = .max
   }
@@ -335,7 +339,8 @@ public enum SnapshotBuilder {
     var hitIndex = -1
     if live, interactive, p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
-      out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask, end: 0))
+      out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask, end: 0, axis: p.hitAxis,
+                                              duration: p.hitDuration))
       hitIndex = out.hits.count - 1
     }
     // Конец поддерева цели (решение 8 плана 14). На уровне функции, ДО defer'а группы: defer'ы — LIFO, этот отработает
