@@ -363,6 +363,13 @@ public enum SnapshotBuilder {
       paintFrame = frame.extendedToScreen(p.safeAreaEdges, rtl: tree.nodes[n].flags.contains(.rightToLeft),
                                           safe: out.safeArea, viewport: out.viewport)
     }
+    // Круг (решение 1 плана 17, PaintProps.isCircle): paint-frame ужимается в центрированный квадрат по меньшей
+    // стороне — иначе прямоугольная нода дала бы капсулу (SDF клэмпит одинаковый радиус в половину меньшей стороны
+    // независимо от формы рамки). Hit-test (frame, выше) формы не видит — только рамку ноды целиком.
+    if p.isCircle {
+      let side = min(paintFrame.size.x, paintFrame.size.y)
+      paintFrame = Rect(origin: paintFrame.origin + (paintFrame.size - SIMD2(side, side)) * 0.5, size: SIMD2(side, side))
+    }
     // Подложка (решение 6 плана 12): перед группой и своим rect'ом — размывает нарисованное под нодой раньше.
     if p.backdropBlur > 0, box.intersects(clip) {
       out.ops.append(Op(kind: .backdrop, node: i, paint: Int32(out.effects.count), opacity: a, frame: paintFrame,

@@ -186,6 +186,30 @@ extension View {
           content: self)
   }
 
+  /// Линейный градиент под содержимым по его рамке (решение 1 плана 17): те же `fill`/`fill2` + `gradientAxis`,
+  /// что рендер уже умеет рисовать (`PaintProps`, RectInstance в Shaders.metal).
+  public func background(_ gradient: LinearGradient, cornerRadius: Float = 0) -> _GroupModifier<Self> {
+    .init(paint: PaintProps(fill: gradient.colors[0], fill2: gradient.colors[1], gradientAxis: gradient.axis.rawValue + 1,
+                            radii: SIMD4(repeating: cornerRadius)),
+          content: self)
+  }
+
+  /// Тень (как `.shadow(color:radius:x:y:)` у SwiftUI, решение 1 плана 17): своя обёртка `_GroupModifier` с
+  /// shadowColor/Blur/Offset — рендер рисует тень как отдельный RectInstance формы ЭТОЙ обёртки (её `radii`, здесь
+  /// всегда 0 — прямоугольник), а не по альфе содержимого, как у настоящего SwiftUI (ponytail решения 1 плана 17).
+  /// ponytail: у `.shadow` нет своего cornerRadius — под скруглённым `.background(_:cornerRadius:)` тень остаётся
+  /// прямоугольной, не подхватывает его радиус; апгрейд — cornerRadius-параметр у `.shadow` или слияние с обёрткой
+  /// заливки, когда она — непосредственный родитель.
+  public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0) -> _GroupModifier<Self> {
+    .init(paint: PaintProps(shadowColor: color, shadowBlur: radius, shadowOffset: SIMD2(x, y)), content: self)
+  }
+
+  /// Рамка (как `.border(_:width:)` у SwiftUI, решение 1 плана 17): своя обёртка `_GroupModifier` с
+  /// borderColor/Width и заданным радиусом — рамка обёртки, не содержимого (как `.background`/`.shadow`).
+  public func border(_ color: RGBA, width: Float = 1, cornerRadius: Float = 0) -> _GroupModifier<Self> {
+    .init(paint: PaintProps(radii: SIMD4(repeating: cornerRadius), borderColor: color, borderWidth: width), content: self)
+  }
+
   public func font(_ f: Font) -> _EnvironmentModifier<Self, Font> { environment(\.font, f) }
   public func foregroundColor(_ c: RGBA) -> _EnvironmentModifier<Self, RGBA> { environment(\.foregroundColor, c) }
   /// Выравнивание строк многострочного `Text` в поддереве (решение 6 плана 15).

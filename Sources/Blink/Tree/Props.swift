@@ -89,6 +89,12 @@
   /// Ось drag-цели (решение 4 плана 16): 0 — любая, 1 — x, 2 — y. Pan host'а начинается, только если сдвиг больше
   /// по ней. В padding-байтах после compositingGroup (stride 128).
   public var hitAxis: UInt8
+  /// Круг (`Circle()`, решение 1 плана 17): paint-frame листа `.rect` в snapshot ужимается в центрированный квадрат
+  /// по меньшей стороне (`FrameSnapshot.visit`), а не растягивается на всю рамку ноды — иначе прямоугольная нода
+  /// дала бы капсулу (SDF клэмпит радиусы в половину меньшей стороны — тот же трюк, что `ClipShape.capsule`), не
+  /// круг диаметра `min(w, h)`, как у SwiftUI. Hit-test — по рамке ноды целиком, не по квадрату. Занимает последний
+  /// свободный байт паддинга перед `blur` (stride остаётся 128).
+  public var isCircle: Bool
   /// Размытие поддерева, σ в points ноды (решение 5 плана 12, `.blur(radius:)`); > 0 — группа. Анимируется.
   public var blur: Float
   /// Подложка (решение 6 плана 12, `.background(_: Material)`): размыть нарисованное под нодой, σ в points; 0 — нет.
@@ -103,14 +109,15 @@
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
               opacity: Float = 1, clipsChildren: Bool = false, safeAreaEdges: Edge.Set = [], hitID: UInt32 = 0,
               hitMask: GestureMask = [], hitAxis: UInt8 = 0, hitDuration: Float = 0,
-              compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1) {
+              compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1,
+              isCircle: Bool = false) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
     self.safeAreaEdges = safeAreaEdges
     self.hitID = hitID; self.hitMask = hitMask; self.hitAxis = hitAxis; self.hitDuration = hitDuration
     self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
-    self.backdropSaturation = backdropSaturation
+    self.backdropSaturation = backdropSaturation; self.isCircle = isCircle
   }
   @inlinable public var hasFill: Bool {
     fill.a > 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)
