@@ -126,6 +126,9 @@ O(изменённого).
 
 Layout — чистая функция над `RenderTree` без Metal, тестируется unit-тестами.
 
+Разрыв с SwiftUI (план 16): `.frame` больше предложения родителя зажимается его constraints — выступ центрирует
+внутренняя рамка, `alignment` внешней его не ставит.
+
 Safe area сцены (план 14): host отдаёт физические вставки (`Scene.setSafeArea`, как клавиатуру); корень
 раскладывается в `viewport − safe area`, низ — `max(safe.bottom, keyboardInset)`, origin корня — `(safe.leading,
 safe.top)`. `.ignoresSafeArea(regions:edges:)` — `.padding`-нода с записью в side-массиве; отдельный проход

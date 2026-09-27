@@ -90,4 +90,40 @@ private let white = RGBA.white, black = RGBA(r: 0, g: 0, b: 0, a: 1)
   #expect(s.source.snapshot.ops.first { $0.kind == .rect }?.frame.origin.x == 20)   // рамка 50: полоса у её края
   clock.now = 1.1; s.commit()
   #expect(s.source.snapshot.ops.first { $0.kind == .rect }?.frame.origin.x == 70)
+  // Обратно: граница снята — minSize пишется сразу вместе с флагом (M1): без этого ось без флага принуждала бы полосу
+  // едущим min, и она прыгала бы с 70 на 35.
+  withAnimation(.linear(duration: 1)) { s.setContent(V(wide: false)) }
+  s.commit()
+  #expect(s.source.snapshot.ops.first { $0.kind == .rect }?.frame.origin.x == 0)
+  clock.now = 1.6; s.commit()
+  #expect(s.source.snapshot.ops.first { $0.kind == .rect }?.frame.origin.x == 0)
+}
+
+/// Min рамки на неограниченной оси (main-ось стека в скролле) предлагается ребёнку заново (I1): жадный (rect, скролл)
+/// занимает min, как у SwiftUI, а не 0; обнимающий остаётся своего размера и встаёт по alignment.
+@Test @UIActor func minFrameOnAnUnboundedAxisOffersItsSizeToTheChild() {
+  let s = Scene(viewport: SIMD2(300, 200))
+  s.setContent(ScrollView {
+    VStack(spacing: 0) {
+      Rectangle(fill: black).frame(minHeight: 50)
+      ScrollView { Rectangle(fill: white).frame(height: 1000) }.frame(minHeight: 50)
+      Rectangle(fill: black).frame(height: 20).frame(minHeight: 50)
+    }
+  })
+  s.commit()
+  let snap = s.source.snapshot
+  #expect(snap.ops.first { $0.kind == .rect }?.frame == Rect(x: 0, y: 0, width: 300, height: 50))
+  #expect(snap.scrolls.count == 2 && snap.scrolls[1].frame == Rect(x: 0, y: 50, width: 300, height: 50))
+  #expect(snap.ops.last { $0.kind == .rect }?.frame == Rect(x: 0, y: 115, width: 300, height: 20))   // 100 + (50 − 20) / 2
+}
+
+/// `.frame(maxWidth: .infinity)` в main-оси стека — flex 1 (M4, идиома SwiftUI): прямоугольник берёт остаток строки.
+@Test @UIActor func maxWidthInfinityInAStackMainAxisTakesTheRest() {
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(HStack(spacing: 0) { Text("ab"); Rectangle(fill: white).frame(maxWidth: .infinity) }.frame(height: 20))
+  s.commit()
+  let snap = s.source.snapshot
+  let text = snap.ops.first { $0.kind == .text }?.frame, rect = snap.ops.first { $0.kind == .rect }?.frame
+  #expect(text != nil && text!.size.x > 0)
+  #expect(rect?.origin.x == text?.size.x && rect?.size.x == 300 - (text?.size.x ?? 0))
 }

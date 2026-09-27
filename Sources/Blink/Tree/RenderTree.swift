@@ -473,12 +473,20 @@ public struct RenderTree: Sendable {
     let model = modelLayout(i)
     guard model != p else { return }
     var present = layoutProps[n]
-    present.frameFlags = p.frameFlags   // неанимируемое: сразу
+    // Флаги рамки неанимируемые — сразу. Снятая граница (бит ушёл) — и minSize/maxSize сразу, их анимации снимаются:
+    // ось без флага принуждала бы ребёнка едущим min (Flutter), и рамка прыгала бы (M1 ревью плана 16).
+    let dropped = present.frameFlags & ~p.frameFlags != 0
+    present.frameFlags = p.frameFlags
     var k = 0
     while k < AnimatableProperty.layoutCases.count {
       let prop = AnimatableProperty.layoutCases[k]
       k += 1
       let target = prop.get(p)
+      if dropped && (prop == .minSize || prop == .maxSize) {
+        animations.cancel(i, prop)
+        prop.set(&present, target)
+        continue
+      }
       guard target != prop.get(model) else { continue }
       if let animation, animations.start(i, prop, current: prop.get(present), to: target, animation: animation, time: time) {
         nodes[n].flags.insert(.animating)

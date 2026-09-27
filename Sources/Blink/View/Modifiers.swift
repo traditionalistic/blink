@@ -119,8 +119,9 @@ extension View {
   }
   /// Границы рамки (как у SwiftUI): по оси с заданной границей рамка берёт предложение родителя, зажатое в
   /// [min, max] (незаданная граница — размер ребёнка), ребёнку предлагает то же без минимума. `maxWidth: .infinity` —
-  /// вся предложенная ширина. В main-оси стека предложения нет (Flutter): там рамка обнимает ребёнка в [min, max] —
-  /// растянуть по main — `.flexGrow`. nil — граница не задана.
+  /// вся предложенная ширина; в main-оси стека — flex 1: делит свободное место, как у SwiftUI (M4 ревью плана 16).
+  /// Конечный max в main-оси стека (там предложения нет, Flutter) обнимает ребёнка в [min, max]; min шире ребёнка
+  /// предлагается ему заново — жадный (rect, картинка, скролл) займёт min. nil — граница не задана.
   public func frame(minWidth: Float? = nil, maxWidth: Float? = nil, minHeight: Float? = nil, maxHeight: Float? = nil,
                     alignment: Alignment = .center) -> _FrameModifier<Self> {
     typealias F = LayoutProps.FrameFlag
@@ -133,7 +134,8 @@ extension View {
   }
   /// Доля свободного места по main-оси родительского стека. Стек видит flex и сквозь однодетные обёртки (`.opacity`,
   /// `.background`, `.padding`, жесты — решение 2 плана 16): `.flexGrow(1).opacity(x)` ≡ `.opacity(x).flexGrow(1)`.
-  /// Через `.frame(…)` с заданными границами flex не проходит — рамка задаёт размер сама.
+  /// Через `.frame(…)` с заданными границами flex не проходит — рамка задаёт размер сама. В неограниченной по главной
+  /// оси раскладке (контент скролла) flex не действует — ребёнок меряется по себе.
   public func flexGrow(_ grow: Float = 1) -> _FrameModifier<Self> { .init(layout: LayoutProps(flexGrow: grow), content: self) }
 
   public func opacity(_ value: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(opacity: value), content: self) }
