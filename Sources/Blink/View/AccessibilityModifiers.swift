@@ -1,3 +1,7 @@
+#if canImport(UIKit)
+import UIKit
+#endif
+
 /// Модификатор accessibility (решение 1 плана 7): нода .zstack с AccessibilityProps. Не скрытая — элемент, который
 /// собирает поддерево: тексты и цели тапа внутри — его части, подпись из них, если своей нет (решение 2). Своя
 /// подпись заменяет подписи всего внутри ноды: тексты поддерева в неё не попадают, вложенные цели тапа и модификаторы
@@ -33,6 +37,11 @@ extension View {
   public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> _AccessibilityModifier<Self> {
     .init(props: AccessibilityProps(traits: traits), content: self)
   }
+  /// Как `.accessibilityIdentifier` у SwiftUI (решение 1 плана 18): id элемента для UI-тестов (Maestro — `id`).
+  /// Нода модификатора, как у прочих `.accessibility*`, — элемент, собирающий поддерево.
+  public func accessibilityIdentifier(_ identifier: String) -> _AccessibilityModifier<Self> {
+    .init(props: AccessibilityProps(identifier: identifier), content: self)
+  }
   /// Поддерево — один элемент с подписью из текстов внутри (как `.accessibilityElement(children: .combine)` у SwiftUI).
   public func accessibilityElement() -> _AccessibilityModifier<Self> { .init(props: AccessibilityProps(), content: self) }
   /// Поддерево не видно ассистивным технологиям; false — модификатор ничего не делает.
@@ -48,6 +57,7 @@ extension _AccessibilityModifier {
   public func accessibilityValue(_ value: String) -> Self { merged { $0.value = value } }
   public func accessibilityHint(_ hint: String) -> Self { merged { $0.hint = hint } }
   public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> Self { merged { $0.traits.formUnion(traits) } }
+  public func accessibilityIdentifier(_ identifier: String) -> Self { merged { $0.identifier = identifier } }
   /// Прозрачная нода (`accessibilityHidden(false)`) становится элементом; у остальных поля не меняются.
   public func accessibilityElement() -> Self { merged { _ in } }
   public func accessibilityHidden(_ hidden: Bool = true) -> Self { hidden ? merged { $0.hidden = true } : self }
@@ -57,4 +67,31 @@ extension _AccessibilityModifier {
     change(&p)
     return .init(props: p, content: content)
   }
+}
+
+/// Уведомления ассистивных технологий, как у SwiftUI (решение 6 плана 18).
+public enum AccessibilityNotification {
+  /// Объявление: VoiceOver проговаривает text. Глобально — UIKit не привязывает объявление к окну, сцена не нужна.
+  public struct Announcement: Sendable {
+    public var text: String
+    public nonisolated init(_ text: String) { self.text = text }
+
+    /// С любого потока: прыжок на main, там — `UIAccessibility.post(.announcement)`, только когда VoiceOver включён.
+    /// На macOS — no-op.
+    public nonisolated func post() {
+      #if canImport(UIKit)
+      let text = text
+      Task { @MainActor in
+        AccessibilityNotification.willPost?(text)
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        UIAccessibility.post(notification: .announcement, argument: text)
+      }
+      #endif
+    }
+  }
+
+  #if canImport(UIKit)
+  /// Тестовый хук: видит объявление на main до проверки VoiceOver (в тестах он выключен).
+  @MainActor static var willPost: ((String) -> Void)?
+  #endif
 }

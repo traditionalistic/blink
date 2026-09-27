@@ -43,6 +43,7 @@ private func column() -> (tree: RenderTree, root: Int32, hello: Int32, button: I
   #expect(s.accessibility[0].size == t.frames[Int(c.hello)].size)
   #expect(s.accessibility[1].node == c.button && s.accessibility[1].props == AccessibilityProps(traits: .button))
   #expect(s.accessibility[2].owner == 1 && s.accessibility[2].props == AccessibilityProps(label: "OK"))   // у части нет staticText
+  #expect(s.accessibility.map(\.target) == [0, 7, 0])                     // адресная активация: hitID цели тапа
   #expect(Item.resolve(s.accessibility).map(\.props) == [AccessibilityProps(label: "Hello", traits: .staticText),
                                                          AccessibilityProps(label: "OK", traits: .button)])
 }

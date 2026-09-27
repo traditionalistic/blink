@@ -14,6 +14,7 @@ private struct Panel: View {
     VStack {
       Text("Title").accessibilityAddTraits(.header)
       Rectangle(fill: .white).frame(width: 60, height: 30).onTapGesture { taps.count += 1 }.accessibilityLabel("Go")
+        .accessibilityIdentifier("go")
       ScrollView { ForEach(0..<30) { i in Text("row \(i)").frame(height: 20) } }.frame(height: 40)
     }
   }
@@ -32,6 +33,7 @@ private struct Panel: View {
   #expect(title.accessibilityLabel == "Title" && title.accessibilityTraits == .header)
   let go = try #require(els[1] as? UIAccessibilityElement)
   #expect(go.accessibilityLabel == "Go" && go.accessibilityTraits == .button)
+  #expect(go.accessibilityIdentifier == "go")
   #expect(go.accessibilityFrameInContainerSpace.size == CGSize(width: 60, height: 30))
   let sv = try #require(els[2] as? BlinkScrollView)
   let rows = sv.accessibilityElements ?? []
@@ -52,5 +54,48 @@ private struct Panel: View {
   await Task { @UIActor in scene.setContent(Text("Two")) }.value
   #expect(await eventuallyOnMain { (view.accessibilityElements?.first as? UIAccessibilityElement)?.accessibilityLabel == "Two" })
   #expect(view.accessibilityElements?.first as AnyObject? === first)   // тот же объект: фокус VoiceOver не прыгает
+}
+
+/// Пузырь, центр которого закрыт чужой целью (сценарий ревью плана 14): тап в центре ушёл бы верхней цели.
+private struct Covered: View {
+  let bubble: TapLog
+  let cover: TapLog
+  var body: some View {
+    ZStack {
+      Rectangle(fill: .white).frame(width: 80, height: 40).onTapGesture { bubble.count += 1 }.accessibilityLabel("Bubble")
+      Rectangle(fill: .black).frame(width: 20, height: 20).onTapGesture { cover.count += 1 }.accessibilityLabel("Link")
+    }
+  }
+}
+
+/// Адресная активация (решение 2 плана 18): двойной тап VoiceOver по элементу зовёт его цель, а не верхнюю в центре.
+@MainActor
+@Test func activationCallsTheElementsOwnTargetUnderACover() async throws {
+  let bubble = TapLog(), cover = TapLog()
+  let (view, scene, loop) = try await host(size: SIMD2(100, 100)) { $0.setContent(Covered(bubble: bubble, cover: cover)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }                 // host держит сцену weak
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 2 })
+  let els = try #require(view.accessibilityElements as? [UIAccessibilityElement])
+  #expect(els.map(\.accessibilityLabel) == ["Bubble", "Link"])
+  #expect(els[0].accessibilityActivate())
+  #expect(await eventually { bubble.count == 1 })
+  #expect(els[1].accessibilityActivate())
+  #expect(await eventually { cover.count == 1 && bubble.count == 1 })
+}
+
+@MainActor private final class Spoken {
+  var texts: [String] = []
+}
+
+/// Объявление (решение 6 плана 18): post() с любого потока доходит до main; VoiceOver в тесте выключен — хук видит
+/// вызов до проверки `isVoiceOverRunning`.
+@MainActor
+@Test func announcementHopsToMain() async {
+  let spoken = Spoken()
+  AccessibilityNotification.willPost = { spoken.texts.append($0) }
+  defer { AccessibilityNotification.willPost = nil }
+  await Task.detached { AccessibilityNotification.Announcement("Новое сообщение: hi").post() }.value
+  #expect(await eventuallyOnMain { spoken.texts == ["Новое сообщение: hi"] })
 }
 #endif

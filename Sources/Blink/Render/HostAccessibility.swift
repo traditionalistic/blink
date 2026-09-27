@@ -3,24 +3,32 @@ import UIKit
 
 /// Элемент accessibility одной ноды (решение 5 плана 7). Frame — в пространстве контейнера (host или контент
 /// UIScrollView): прокрутку UIKit учитывает сам, элемент от неё не пересобирается. Активация (двойной тап VoiceOver) —
-/// тап в центре через hit-test сцены, как палец.
+/// `.tap` своей цели (`target`, решение 2 плана 18) с точкой в центре элемента: цель поверх элемента её не перехватит.
+/// Элемент без цели — тап в центре через hit-test сцены, как палец.
 final class BlinkAccessibilityElement: UIAccessibilityElement {
   weak var host: BlinkHostView?
+  var target: UInt32 = 0
 
   func apply(_ item: FrameSnapshot.AccessibilityItem) {
     let p = item.props
     accessibilityLabel = p.label.isEmpty ? nil : p.label
     accessibilityValue = p.value.isEmpty ? nil : p.value
     accessibilityHint = p.hint.isEmpty ? nil : p.hint
+    accessibilityIdentifier = p.identifier.isEmpty ? nil : p.identifier
     accessibilityTraits = p.traits.uiKit
     accessibilityFrameInContainerSpace = CGRect(x: item.origin.x, y: item.origin.y,
                                                 width: CGFloat(item.size.x), height: CGFloat(item.size.y))
+    target = item.target
   }
 
   override func accessibilityActivate() -> Bool {
     guard let host, let container = accessibilityContainer as? UIView else { return false }
     let f = accessibilityFrameInContainerSpace
-    return host.deliver(.tap, at: container.convert(CGPoint(x: f.midX, y: f.midY), to: host))
+    let centre = container.convert(CGPoint(x: f.midX, y: f.midY), to: host)
+    guard target != 0 else { return host.deliver(.tap, at: centre) }
+    guard let scene = host.scene else { return false }
+    scene.dispatch(GestureEvent(kind: .tap, target: target, location: SIMD2(Float(centre.x), Float(centre.y))))
+    return true
   }
 }
 

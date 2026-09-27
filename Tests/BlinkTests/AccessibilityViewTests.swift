@@ -1,5 +1,7 @@
 import Testing
 import Synchronization
+import Foundation
+import AVFoundation
 @testable import Blink
 
 private final class Calls: Sendable {
@@ -91,4 +93,66 @@ private struct Profile: View {
   #expect(props(Text("x").accessibilityHidden(false).accessibilityElement())
           == [AccessibilityProps(label: "x")])                    // прозрачная нода стала элементом
   #expect(props(Text("x").accessibilityLabel("y").accessibilityHidden(false).accessibilityHidden()).isEmpty)
+}
+
+@UIActor private func items<V: View>(_ v: V) -> [FrameSnapshot.AccessibilityItem] {
+  let scene = Scene(viewport: SIMD2(200, 400))
+  scene.enableAccessibility()
+  scene.setContent(v)
+  scene.commit()
+  return FrameSnapshot.AccessibilityItem.resolve(scene.source.snapshot.accessibility)
+}
+
+/// Идентификатор (решение 1 плана 18): в props элемента; при слиянии — первый непустой: владелец, затем части.
+@Test @UIActor func identifierReachesTheElementAndMergesFirstNonEmpty() {
+  #expect(items(Text("Send").accessibilityIdentifier("send")).map(\.props)
+          == [AccessibilityProps(label: "Send", identifier: "send")])
+  #expect(items(Text("x").accessibilityLabel("y").accessibilityIdentifier("id")).map(\.props)
+          == [AccessibilityProps(label: "y", identifier: "id")])                   // цепочка — одна нода
+  #expect(items(HStack { Text("a").accessibilityIdentifier("inner") }.accessibilityLabel("row")).map(\.props.identifier)
+          == ["inner"])
+  #expect(items(HStack { Text("a").accessibilityIdentifier("inner") }.accessibilityIdentifier("outer"))
+            .map(\.props.identifier) == ["outer"])
+}
+
+/// Адресная активация (решение 2 плана 18): target — hitID цели тапа, сделавшей ноду элементом, или цели-части, если
+/// у владельца своей нет; у элемента без цели и у цели под `.allowsHitTesting(false)` — 0.
+@Test @UIActor func elementsCarryTheirTapTarget() throws {
+  let scene = Scene(viewport: SIMD2(200, 400))
+  scene.enableAccessibility()
+  scene.setContent(VStack {
+    Text("plain")
+    Rectangle(fill: .white).frame(width: 40, height: 40).onTapGesture {}
+    Rectangle(fill: .white).frame(width: 40, height: 40).onTapGesture {}.accessibilityLabel("Labelled")
+    Rectangle(fill: .white).frame(width: 40, height: 40).onTapGesture {}.accessibilityLabel("Off").allowsHitTesting(false)
+  })
+  scene.commit()
+  let hits = scene.source.snapshot.hits.map(\.id)
+  try #require(hits.count == 2)                                                    // цель под выключением — без hit-op'а
+  let r = FrameSnapshot.AccessibilityItem.resolve(scene.source.snapshot.accessibility)
+  #expect(r.map(\.props.label) == ["plain", "", "Labelled", "Off"])
+  #expect(r.map(\.target) == [0, hits[0], hits[1], 0])
+}
+
+/// Декоративные фигуры и медиа плана 17 (решение 7 плана 18): без подписи и цели записей не дают; с подписью — элемент.
+@Test @UIActor func decorativeShapesAndMediaGiveNoElements() {
+  let player = AVPlayer()
+  let gif = ImageSource.file(URL(fileURLWithPath: "/nonexistent/ring.gif"))
+  let ring = Circle().trim(from: 0, to: 0.3).stroke(.white, lineWidth: 3).frame(width: 40, height: 40)
+  let scene = Scene(viewport: SIMD2(200, 400))
+  scene.enableAccessibility()
+  scene.setContent(VStack {
+    ring
+    AnimatedImage(gif).frame(width: 40, height: 40)
+    VideoLayer(player: player).frame(width: 40, height: 40)
+  })
+  scene.commit()
+  #expect(scene.source.snapshot.accessibility.isEmpty)
+  scene.setContent(VStack {
+    ring.accessibilityLabel("Ring")
+    AnimatedImage(gif).frame(width: 40, height: 40).accessibilityLabel("GIF")
+    VideoLayer(player: player).frame(width: 40, height: 40).accessibilityLabel("Video")
+  })
+  scene.commit()
+  #expect(resolved(scene) == ["Ring", "GIF", "Video"].map { AccessibilityProps(label: $0) })
 }

@@ -12,15 +12,19 @@
 
 /// Accessibility ноды модификатора (решение 1 плана 7): что ассистивные технологии узнают об элементе. Пустая строка —
 /// не задано. hidden — поддерево для accessibility не существует (рисуется и принимает касания как обычно).
+/// identifier — `accessibilityIdentifier` элемента UIKit (решение 1 плана 18): для UI-тестов (Maestro — `id`), VoiceOver
+/// его не читает.
 public struct AccessibilityProps: Equatable, Sendable {
   public var label: String
   public var value: String
   public var hint: String
   public var traits: AccessibilityTraits
   public var hidden: Bool
+  public var identifier: String
   public init(label: String = "", value: String = "", hint: String = "", traits: AccessibilityTraits = [],
-              hidden: Bool = false) {
+              hidden: Bool = false, identifier: String = "") {
     self.label = label; self.value = value; self.hint = hint; self.traits = traits; self.hidden = hidden
+    self.identifier = identifier
   }
 }
 
@@ -55,12 +59,16 @@ extension FrameSnapshot {
     /// .scroll: индекс в `scrolls`; .island: id острова; иначе −1.
     public var index: Int32
     public var props: AccessibilityProps
+    /// id цели тапа (hitID, решение 2 плана 18), которая сделала ноду элементом или частью; 0 — цели нет. Активация
+    /// VoiceOver шлёт `.tap` прямо ей — не тап в центре через hit-test, который ушёл бы цели поверх элемента.
+    public var target: UInt32 = 0
 
     /// Части — в своих владельцев (решение 2 плана 7): пустая подпись владельца собирается из подписей частей через
-    /// ", "; value и hint — первое непустое (владелец, затем части по порядку); traits объединяются. Частей в ответе
-    /// нет. Подписей из поддерева ноды со своей подписью здесь уже нет — их не пишет SnapshotBuilder, так что явная
-    /// подпись части-модификатора заменяет тексты под ней. Чистая; main зовёт её при пересборке элементов, не на каждом
-    /// кадре.
+    /// ", "; value, hint, identifier и target — первое непустое (владелец, затем части по порядку; решения 1, 2 плана
+    /// 18: у `.onTapGesture {}.accessibilityLabel(…)` элемент — нода модификатора, цель — её часть); traits
+    /// объединяются. Частей в ответе нет. Подписей из поддерева ноды со своей подписью здесь уже нет — их не пишет
+    /// SnapshotBuilder, так что явная подпись части-модификатора заменяет тексты под ней. Чистая; main зовёт её при
+    /// пересборке элементов, не на каждом кадре.
     public static func resolve(_ items: ContiguousArray<AccessibilityItem>) -> [AccessibilityItem] {
       var out: [AccessibilityItem] = []
       var slot = [Int](repeating: -1, count: items.count)   // индекс записи-элемента в out
@@ -77,6 +85,8 @@ extension FrameSnapshot {
         out[o].props.traits.formUnion(item.props.traits)
         if out[o].props.value.isEmpty { out[o].props.value = item.props.value }
         if out[o].props.hint.isEmpty { out[o].props.hint = item.props.hint }
+        if out[o].props.identifier.isEmpty { out[o].props.identifier = item.props.identifier }
+        if out[o].target == 0 { out[o].target = item.target }
         if !item.props.label.isEmpty { parts[o].append(item.props.label) }
       }
       for o in out.indices where out[o].props.label.isEmpty && !parts[o].isEmpty {

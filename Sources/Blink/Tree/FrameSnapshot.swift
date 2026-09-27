@@ -555,8 +555,8 @@ public enum SnapshotBuilder {
   }
 
   /// Запись accessibility ноды i (решение 2 плана 7) → `access` для её детей. Элемент — текст, цель тапа, нода
-  /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button`,
-  /// модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
+  /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button` и
+  /// свой hitID в `target` (решение 2 плана 18), модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
   /// Записанная нода со своей подписью ставит `muted` поддереву: явная подпись заменяет подписи всего внутри — тексты
   /// не пишутся (кроме подписи им нечего дать), у вложенных модификаторов подпись снята, traits/value/hint остаются.
   /// Culling — как у hit-op: запись только при пересечении frame с clip, иначе дети остаются при прежнем владельце.
@@ -566,6 +566,7 @@ public enum SnapshotBuilder {
     let n = Int(i)
     let node = tree.nodes[n]
     var props = AccessibilityProps()
+    var target: UInt32 = 0
     switch node.kind {
     case .text:
       guard !muted, node.payload != RenderTree.none else { return access }
@@ -580,16 +581,17 @@ public enum SnapshotBuilder {
       return access
     default:
       let p = tree.paint[n]
-      // Под `.allowsHitTesting(false)` (решение 8 плана 14) цель тапа — не кнопка: активация VoiceOver — тап в центре,
-      // он ушёл бы цели под ней.
+      // Под `.allowsHitTesting(false)` (решение 8 плана 14) цель тапа — не кнопка и не цель адресной активации
+      // (решение 2 плана 18): VoiceOver не должен звать то, чего не может палец.
       guard p.hitID != 0, p.hitMask.contains(.tap), interactive else { return access }
       props.traits = .button
+      target = p.hitID
     }
     guard frame.intersects(clip) else { return access }
     let item = FrameSnapshot.AccessibilityItem(kind: access < 0 ? .element : .part, node: i, owner: access < 0 ? -1 : access,
                                               container: scroll,
                                               origin: containerOrigin(frame, scroll < 0 ? nil : out.scrolls[Int(scroll)]),
-                                              size: frame.size, index: -1, props: props)
+                                              size: frame.size, index: -1, props: props, target: target)
     out.accessibility.append(item)
     if !props.label.isEmpty { muted = true }
     return access < 0 ? Int32(out.accessibility.count - 1) : access
