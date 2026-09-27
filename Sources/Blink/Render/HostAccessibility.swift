@@ -6,9 +6,16 @@ import UIKit
 /// `.tap` своей цели (`target`, решение 2 плана 18) с точкой в центре элемента: цель поверх элемента её не перехватит.
 /// Элемент без цели или с целью, которой в последнем snapshot'е уже нет (I1 ревью задачи 1: зеркало отстаёт до 0.1 с),
 /// — тап в центре через hit-test сцены, как палец: успех — только если там нашлась цель.
+/// Действия (решения 3, 4 плана 18): пользовательские — `accessibilityCustomActions` (`.accessibilityAction` цели
+/// действия, ссылка — `.tap` цели ссылки, если она ещё в кадре); escape и magic tap — первое своё или унаследованное
+/// от контейнера (`resolve`), нет — false: UIKit спросит контейнеры выше. ponytail: остров внутри оверлея с escape его
+/// не получает (UIView острова — чужой, UIKit дойдёт до host view); апгрейд — `accessibilityPerformEscape` host view:
+/// остров под фокусом по обратной карте view → id, escape — от контейнера его записи.
 final class BlinkAccessibilityElement: UIAccessibilityElement {
   weak var host: BlinkHostView?
   var target: UInt32 = 0
+  var actions: [AccessibilityActionRef] = []
+  var links: ContiguousArray<AccessibilityActionRef> = []
 
   func apply(_ item: FrameSnapshot.AccessibilityItem) {
     let p = item.props
@@ -20,17 +27,50 @@ final class BlinkAccessibilityElement: UIAccessibilityElement {
     accessibilityFrameInContainerSpace = CGRect(x: item.origin.x, y: item.origin.y,
                                                 width: CGFloat(item.size.x), height: CGFloat(item.size.y))
     target = item.target
+    // Объекты действий — только при смене: пересборка раз в 0.1 с не должна их пересоздавать.
+    if item.props.actions != actions || item.links != links {
+      actions = item.props.actions
+      links = item.links
+      var custom: [UIAccessibilityCustomAction] = []
+      for a in actions { if case .named(let name) = a.kind { custom.append(customAction(name, a.id, link: false)) } }
+      for l in links { if case .named(let name) = l.kind { custom.append(customAction(name, l.id, link: true)) } }
+      accessibilityCustomActions = custom.isEmpty ? nil : custom
+    }
+  }
+
+  private func customAction(_ name: String, _ id: UInt32, link: Bool) -> UIAccessibilityCustomAction {
+    UIAccessibilityCustomAction(name: name) { [weak self] _ in
+      guard let self else { return false }
+      return link ? send(.tap, to: id, live: true) : send(.accessibilityAction, to: id, live: false)
+    }
+  }
+
+  /// Событие цели id через `Scene.dispatch` с точкой в центре элемента. `live` — цель тапа должна быть в последнем
+  /// snapshot'е (I1 ревью задачи 1); у целей действий hit-op'ов нет — снятая просто теряется в `Scene.handle`.
+  private func send(_ kind: GestureEvent.Kind, to id: UInt32, live: Bool) -> Bool {
+    guard let host, let scene = host.scene, let container = accessibilityContainer as? UIView,
+          !live || scene.source.hasTapTarget(id) else { return false }
+    let f = accessibilityFrameInContainerSpace
+    let centre = container.convert(CGPoint(x: f.midX, y: f.midY), to: host)
+    scene.dispatch(GestureEvent(kind: kind, target: id, location: SIMD2(Float(centre.x), Float(centre.y))))
+    return true
+  }
+
+  override func accessibilityPerformEscape() -> Bool {
+    guard let a = actions.first(where: { $0.kind == .escape }) else { return false }
+    return send(.accessibilityAction, to: a.id, live: false)
+  }
+
+  override func accessibilityPerformMagicTap() -> Bool {
+    guard let a = actions.first(where: { $0.kind == .magicTap }) else { return false }
+    return send(.accessibilityAction, to: a.id, live: false)
   }
 
   override func accessibilityActivate() -> Bool {
+    if target != 0, send(.tap, to: target, live: true) { return true }
     guard let host, let container = accessibilityContainer as? UIView else { return false }
     let f = accessibilityFrameInContainerSpace
-    let centre = container.convert(CGPoint(x: f.midX, y: f.midY), to: host)
-    guard target != 0, let scene = host.scene, scene.source.hasTapTarget(target) else {
-      return host.deliver(.tap, at: centre)
-    }
-    scene.dispatch(GestureEvent(kind: .tap, target: target, location: SIMD2(Float(centre.x), Float(centre.y))))
-    return true
+    return host.deliver(.tap, at: container.convert(CGPoint(x: f.midX, y: f.midY), to: host))
   }
 }
 
@@ -80,8 +120,8 @@ extension BlinkHostView {
       case .island:
         guard let v = islandViews[UInt32(bitPattern: item.index)]?.view else { continue }
         entry = v
-      case .part:
-        continue                                             // частей после resolve нет
+      case .part, .container:
+        continue                                             // частей и контейнеров после resolve нет
       }
       lists[item.container, default: []].append(entry)
       order.append(ObjectIdentifier(entry))

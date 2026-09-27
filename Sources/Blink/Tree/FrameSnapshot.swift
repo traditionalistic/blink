@@ -355,9 +355,12 @@ public enum SnapshotBuilder {
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
     var muted = muted
     var idFrom: Int32 = -1
+    var record: Int32 = -1
     let access = access == noAccess || !live ? noAccess
       : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, interactive: interactive,
-                      muted: &muted, idFrom: &idFrom, into: &out)
+                      muted: &muted, idFrom: &idFrom, record: &record, into: &out)
+    // Конец поддерева записи ноды (решения 3, 5 плана 18) — после детей, как у цели жеста.
+    defer { if record >= 0 { out.accessibility[Int(record)].end = Int32(out.accessibility.count) } }
     // Нода только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18): после поддерева — её id элементам
     // без своего. Вложенная такая нода отработала раньше — ближайшая побеждает.
     defer { if idFrom >= 0 { inheritIdentifier(tree.accessibility[Int(tree.nodes[n].payload)].identifier, from: idFrom,
@@ -562,33 +565,47 @@ public enum SnapshotBuilder {
   /// Запись accessibility ноды i (решение 2 плана 7) → `access` для её детей. Элемент — текст, цель тапа, нода
   /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button` и
   /// свой hitID в `target` (решение 2 плана 18), модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
-  /// Нода только с `.accessibilityIdentifier` записи не даёт: вне элемента ставит `idFrom` (индекс первой записи
-  /// поддерева, id раздаёт visit после него), внутри — отдаёт id владельцу без своего.
+  /// Индекс своей записи — в `record` (её `end` ставит visit после поддерева).
+  /// Нода-контейнер (`AccessibilityProps.container`): вне элемента id ставит `idFrom` (индекс первой записи
+  /// поддерева, id раздаёт visit после него), escape / magic tap — запись `.container` (решение 3 плана 18), дети
+  /// остаются элементами; внутри — id владельцу без своего, действия — частью владельца. Без clip'а: запись — диапазон,
+  /// не геометрия.
+  /// Текст со ссылками под `.onLinkTap` (решение 4 плана 18) несёт их действия (`TextPayload.linkActions`), и под
+  /// явной подписью владельца — частью без подписи; под `.allowsHitTesting(false)` ссылок нет, как у пальца.
   /// Записанная нода со своей подписью ставит `muted` поддереву: явная подпись заменяет подписи всего внутри — тексты
   /// не пишутся (кроме подписи им нечего дать), у вложенных модификаторов подпись снята, traits/value/hint остаются.
   /// Culling — как у hit-op: запись только при пересечении frame с clip, иначе дети остаются при прежнем владельце.
   private static func accessibility(_ tree: RenderTree, _ i: Int32, frame: Rect, clip: Rect, scroll: Int32,
                                     access: Int32, interactive: Bool, muted: inout Bool, idFrom: inout Int32,
-                                    into out: inout FrameSnapshot) -> Int32 {
+                                    record: inout Int32, into out: inout FrameSnapshot) -> Int32 {
     let n = Int(i)
     let node = tree.nodes[n]
     var props = AccessibilityProps()
     var target: UInt32 = 0
+    var links: ContiguousArray<AccessibilityActionRef> = []
     switch node.kind {
     case .text:
-      guard !muted, node.payload != RenderTree.none else { return access }
-      props.label = tree.texts[Int(node.payload)].props.string
-      if props.label.isEmpty { return access }
+      guard node.payload != RenderTree.none else { return access }
+      let t = Int(node.payload)
+      if interactive, !tree.texts[t].linkActions.isEmpty { links = tree.texts[t].linkActions }
+      if !muted { props.label = tree.texts[t].props.string }
+      if props.label.isEmpty && links.isEmpty { return access }
       if access < 0 { props.traits = .staticText }
     case .zstack where node.payload != RenderTree.none:
       props = tree.accessibility[Int(node.payload)]
       if props.hidden { return noAccess }
-      if props.identifierOnly {
+      if props.container {
         if access < 0 {
-          idFrom = Int32(out.accessibility.count)
+          if !props.identifier.isEmpty { idFrom = Int32(out.accessibility.count) }
         } else if out.accessibility[Int(access)].props.identifier.isEmpty {
           out.accessibility[Int(access)].props.identifier = props.identifier
         }
+        guard !props.actions.isEmpty else { return access }
+        record = Int32(out.accessibility.count)
+        out.accessibility.append(FrameSnapshot.AccessibilityItem(
+          kind: access < 0 ? .container : .part, node: i, owner: access < 0 ? -1 : access, container: scroll,
+          origin: containerOrigin(frame, scroll < 0 ? nil : out.scrolls[Int(scroll)]), size: frame.size, index: -1,
+          props: props))
         return access
       }
       if muted { props.label = "" }
@@ -606,7 +623,8 @@ public enum SnapshotBuilder {
     let item = FrameSnapshot.AccessibilityItem(kind: access < 0 ? .element : .part, node: i, owner: access < 0 ? -1 : access,
                                               container: scroll,
                                               origin: containerOrigin(frame, scroll < 0 ? nil : out.scrolls[Int(scroll)]),
-                                              size: frame.size, index: -1, props: props, target: target)
+                                              size: frame.size, index: -1, props: props, target: target, links: links)
+    record = Int32(out.accessibility.count)
     out.accessibility.append(item)
     if !props.label.isEmpty { muted = true }
     return access < 0 ? Int32(out.accessibility.count - 1) : access
@@ -652,7 +670,8 @@ public enum SnapshotBuilder {
     if access == -1, !box.isEmpty {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .island, node: i, owner: -1, container: scroll,
                                                                 origin: origin, size: box.size, index: payload,
-                                                                props: AccessibilityProps()))
+                                                                props: AccessibilityProps(),
+                                                                end: Int32(out.accessibility.count + 1)))
     }
   }
 
@@ -731,7 +750,8 @@ public enum SnapshotBuilder {
                                                 refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch,
                                                 interactive: interactive, paging: sp.paging, indicators: sp.indicators,
                                                 disabled: sp.disabled))
-    if access == -1 {
+    let record = access == -1 ? out.accessibility.count : -1
+    if record >= 0 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,
                                                                 origin: origin, size: frame.size, index: index,
                                                                 props: AccessibilityProps()))
@@ -750,6 +770,7 @@ public enum SnapshotBuilder {
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))
     out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
+    if record >= 0 { out.accessibility[record].end = Int32(out.accessibility.count) }
   }
 
   private typealias Op = FrameSnapshot.Op

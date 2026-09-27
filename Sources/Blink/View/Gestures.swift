@@ -4,7 +4,10 @@ public struct GestureEvent: Equatable, Sendable {
     case tap, longPress, dragChanged, dragEnded
     /// Решение 4 плана 16: двойной тап, продолжение long press перетаскиванием, pinch.
     case doubleTap, longPressChanged, longPressEnded, pinchChanged, pinchEnded
-    /// Какой маской искать цель в hit-test'е.
+    /// Действие accessibility (решение 3 плана 18): host шлёт его по id цели действия, не по точке.
+    case accessibilityAction
+    /// Какой маской искать цель в hit-test'е. У `.accessibilityAction` — пустая: hit-test'ом его не ищут, а пустая маска
+    /// не пересекается ни с одной целью (`HitTester` — `!isDisjoint`), так что точкой его не доставить никому.
     public var mask: GestureMask {
       switch self {
       case .tap: .tap
@@ -12,6 +15,7 @@ public struct GestureEvent: Equatable, Sendable {
       case .longPress, .longPressChanged, .longPressEnded: .longPress
       case .dragChanged, .dragEnded: .drag
       case .pinchChanged, .pinchEnded: .pinch
+      case .accessibilityAction: []
       }
     }
     /// Промежуточное событие непрерывного жеста: пальцу важно последнее — Scene.dispatch коалесцирует соседние.
@@ -64,9 +68,10 @@ public struct DragValue: Equatable, Sendable {
   }
 }
 
-/// Обработчики цели жеста; модификатор задаёт свои, остальные nil.
+/// Обработчики цели жеста; модификатор задаёт свои, остальные nil. `action` — действие accessibility
+/// (`AccessibilityActionBox`, решение 3 плана 18): тап по той же цели его не зовёт.
 struct GestureHandlers {
-  var tap, doubleTap, longPress: (@UIActor () -> Void)?
+  var tap, doubleTap, longPress, action: (@UIActor () -> Void)?
   var longPressChanged, longPressEnded, dragChanged, dragEnded: (@UIActor (DragValue) -> Void)?
   var pinchChanged, pinchEnded: (@UIActor (PinchValue) -> Void)?
 }
@@ -89,6 +94,7 @@ final class GestureBox: ElementBox {
     case .dragEnded: on.dragEnded?(v)
     case .pinchChanged: on.pinchChanged?(PinchValue(scale: e.scale, center: e.location))
     case .pinchEnded: on.pinchEnded?(PinchValue(scale: e.scale, center: e.location))
+    case .accessibilityAction: on.action?()
     }
   }
 }

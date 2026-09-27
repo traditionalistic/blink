@@ -108,6 +108,9 @@ public struct RenderTree: Sendable {
     public internal(set) var shaped: ShapedText?
     /// id целей ссылок (решение 5 плана 15): `linkIDs[k]` — цель `shaped.linkTargets[k]`; пусто — ссылок нет.
     public internal(set) var linkIDs: ContiguousArray<UInt32> = []
+    /// Те же ссылки как действия accessibility (решение 4 плана 18): «Ссылка: <видимый текст>» и id; готовы с
+    /// reconcile — snapshot их только копирует (без аллокаций на кадр).
+    public internal(set) var linkActions: ContiguousArray<AccessibilityActionRef> = []
   }
   public internal(set) var texts: ContiguousArray<TextPayload> = []
   var freeTexts: ContiguousArray<Int32> = []
@@ -185,13 +188,15 @@ public struct RenderTree: Sendable {
     return true
   }
 
-  /// id целей ссылок текста (решение 5 плана 15), после setText. Пишет только если изменилось; меняет snapshot
-  /// (hit-op'ы ссылок, paintGeneration), не layout.
-  public mutating func setTextLinks(_ i: Int32, _ ids: ContiguousArray<UInt32>) {
+  /// id целей ссылок текста (решение 5 плана 15) и их действия accessibility (решение 4 плана 18), после setText.
+  /// Пишет только если изменилось; меняет snapshot (hit-op'ы ссылок, paintGeneration), не layout.
+  public mutating func setTextLinks(_ i: Int32, _ ids: ContiguousArray<UInt32>,
+                                    actions: ContiguousArray<AccessibilityActionRef>) {
     precondition(nodes[Int(i)].kind == .text && nodes[Int(i)].payload != RenderTree.none, "setTextLinks до setText")
     let t = Int(nodes[Int(i)].payload)
-    guard texts[t].linkIDs != ids else { return }
+    guard texts[t].linkIDs != ids || texts[t].linkActions != actions else { return }
     texts[t].linkIDs = ids
+    texts[t].linkActions = actions
     paintGeneration &+= 1
   }
 

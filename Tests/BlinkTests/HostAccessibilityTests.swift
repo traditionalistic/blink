@@ -104,6 +104,69 @@ private struct Covered: View {
   #expect(await Task { @UIActor in taps.count }.value == 0)
 }
 
+@UIActor private final class Calls {
+  var log: [String] = []
+  nonisolated init() {}
+}
+
+/// Пузырь: своё действие и ссылка текста под `.onLinkTap` (решения 3, 4 плана 18).
+private struct Bubble: View {
+  let calls: Calls
+  var body: some View {
+    (Text("привет ") + Text("сайт").link("https://example.com")).onLinkTap { calls.log.append($0) }
+      .accessibilityAction(named: "Ответить") { calls.log.append("reply") }
+  }
+}
+
+/// Пользовательские действия (решения 3, 4 плана 18): имена — в порядке объявления, затем ссылки; вызов доходит до
+/// обработчика на UIActor.
+@MainActor
+@Test func customActionsReachTheirHandlers() async throws {
+  let calls = Calls()
+  let (view, scene, loop) = try await host(size: SIMD2(200, 100)) { $0.setContent(Bubble(calls: calls)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 1 })
+  let bubble = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+  let actions = try #require(bubble.accessibilityCustomActions)
+  #expect(actions.map(\.name) == ["Ответить", "Ссылка: сайт"])
+  #expect(actions[0].actionHandler?(actions[0]) == true)
+  #expect(await eventually { calls.log == ["reply"] })
+  #expect(actions[1].actionHandler?(actions[1]) == true)
+  #expect(await eventually { calls.log == ["reply", "https://example.com"] })
+}
+
+/// Меню-оверлей с `.escape` и magic tap у корня (решение 3 плана 18): escape элемента внутри оверлея зовёт его, снаружи
+/// — false; magic tap — у всех.
+private struct Overlay: View {
+  let calls: Calls
+  var body: some View {
+    VStack {
+      Text("Лента")
+      VStack {
+        Text("Меню")
+        Rectangle(fill: .white).frame(width: 60, height: 30).onTapGesture {}.accessibilityLabel("Закрыть")
+      }.accessibilityAction(.escape) { calls.log.append("escape") }
+    }.accessibilityAction(.magicTap) { calls.log.append("magic") }
+  }
+}
+
+@MainActor
+@Test func escapeReachesTheNearestOverlayAndMagicTapTheRoot() async throws {
+  let calls = Calls()
+  let (view, scene, loop) = try await host(size: SIMD2(200, 200)) { $0.setContent(Overlay(calls: calls)) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  #expect(await eventuallyOnMain { view.accessibilityElements?.count == 3 })
+  let els = try #require(view.accessibilityElements as? [UIAccessibilityElement])
+  #expect(els.map(\.accessibilityLabel) == ["Лента", "Меню", "Закрыть"])
+  #expect(!els[0].accessibilityPerformEscape())
+  #expect(els[1].accessibilityPerformEscape() && els[2].accessibilityPerformEscape())
+  #expect(await eventually { calls.log == ["escape", "escape"] })
+  #expect(els[0].accessibilityPerformMagicTap())
+  #expect(await eventually { calls.log == ["escape", "escape", "magic"] })
+}
+
 @MainActor private final class Spoken {
   var texts: [String] = []
 }

@@ -130,6 +130,7 @@ struct PropertyLayout { var offsets: [Int] }
       case let env as EnvironmentBox: freeEnvironments.append(env.slot)
       case let g as GestureBox: gestures[g.id] = nil
       case let t as TextLinksBox: for g in t.links { gestures[g.id] = nil }
+      case let a as AccessibilityActionBox: for g in a.actions { gestures[g.id] = nil }
       default: break
       }
     }

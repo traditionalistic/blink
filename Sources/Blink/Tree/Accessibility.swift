@@ -21,15 +21,19 @@ public struct AccessibilityProps: Equatable, Sendable {
   public var traits: AccessibilityTraits
   public var hidden: Bool
   public var identifier: String
-  /// Нода только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18): не элемент и не часть — id
-  /// получают записи-элементы её поддерева без своего (ближайшая такая нода побеждает), внутри элемента — владелец,
-  /// если у него id нет. Тестовый id не меняет дерево VoiceOver, как в SwiftUI. Любой другой модификатор цепочки
-  /// снимает флаг: нода — элемент с этим id.
-  var identifierOnly = false
+  /// Действия (решение 3 плана 18) в порядке объявления: вид и id цели в реестре жестов `ElementStore` — обработчики
+  /// живут там (`AccessibilityActionBox`), здесь только id и строки.
+  public var actions: [AccessibilityActionRef]
+  /// Нода-контейнер (решение C2 ревью задачи 1, решение 3 плана 18): только `.accessibilityIdentifier` и/или
+  /// `.accessibilityAction(.escape / .magicTap)` — не элемент. id получают записи-элементы её поддерева без своего
+  /// (ближайшая такая нода побеждает), escape и magic tap — элементы поддерева без своих (запись `.container`); внутри
+  /// элемента всё это — владельцу. Тестовый id и escape оверлея не меняют дерево VoiceOver, как в SwiftUI. Любой
+  /// другой модификатор цепочки снимает флаг: нода — элемент.
+  var container = false
   public init(label: String = "", value: String = "", hint: String = "", traits: AccessibilityTraits = [],
-              hidden: Bool = false, identifier: String = "") {
+              hidden: Bool = false, identifier: String = "", actions: [AccessibilityActionRef] = []) {
     self.label = label; self.value = value; self.hint = hint; self.traits = traits; self.hidden = hidden
-    self.identifier = identifier
+    self.identifier = identifier; self.actions = actions
   }
 }
 
@@ -50,6 +54,9 @@ extension FrameSnapshot {
       case scroll
       /// Остров с id `UInt32(bitPattern: index)`: его UIView.
       case island
+      /// Контейнер escape / magic tap (решение 3 плана 18): нода-контейнер с этими действиями вне элемента. Записи
+      /// `(k, end)` — её поддерево; `resolve` раздаёт действия элементам в нём и в ответ контейнер не пишет.
+      case container
     }
     public var kind: Kind
     /// Слот ноды — ключ, по которому main переиспользует объект элемента (фокус VoiceOver держится за объект).
@@ -69,37 +76,68 @@ extension FrameSnapshot {
     /// ponytail (C1 ревью задачи 1): элемент, собравший несколько целей тапа (`.accessibilityElement()` над рядом
     /// кнопок), активирует первую из них. Апгрейд — остальные цели как пользовательские действия элемента.
     public var target: UInt32 = 0
+    /// Индекс записи сразу за поддеревом ноды (решения 3, 5 плана 18), как `HitTarget.end`: записи `(k, end)` — её
+    /// части, контент скролла, элементы контейнера.
+    public var end: Int32 = 0
+    /// Ссылки текста под `.onLinkTap` (решение 4 плана 18): «Ссылка: <видимый текст>» и id цели ссылки — действие шлёт
+    /// ей `.tap`, как палец. У владельца — ссылки всех частей по порядку.
+    public var links: ContiguousArray<AccessibilityActionRef> = []
 
     /// Части — в своих владельцев (решение 2 плана 7): пустая подпись владельца собирается из подписей частей через
     /// ", "; value, hint, identifier и target — первое непустое (владелец, затем части по порядку; решения 1, 2 плана
     /// 18: у `.onTapGesture {}.accessibilityLabel(…)` элемент — нода модификатора, цель — её часть); traits
-    /// объединяются. Частей в ответе нет. Подписей из поддерева ноды со своей подписью здесь уже нет — их не пишет
-    /// SnapshotBuilder, так что явная подпись части-модификатора заменяет тексты под ней. Чистая; main зовёт её при
-    /// пересборке элементов, не на каждом кадре.
+    /// объединяются; действия и ссылки — владельца, затем частей (решения 3, 4). Частей в ответе нет. Подписей из
+    /// поддерева ноды со своей подписью здесь уже нет — их не пишет SnapshotBuilder, так что явная подпись
+    /// части-модификатора заменяет тексты под ней.
+    /// Контейнеры (решение 3): элемент в `(c, c.end)` без своего escape / magic tap получает их от ближайшего
+    /// контейнера, у которого они есть (своё — первое в списке, host берёт первое). Контейнеров в ответе нет.
+    /// Чистая; main зовёт её при пересборке элементов, не на каждом кадре.
     public static func resolve(_ items: ContiguousArray<AccessibilityItem>) -> [AccessibilityItem] {
       var out: [AccessibilityItem] = []
       var slot = [Int](repeating: -1, count: items.count)   // индекс записи-элемента в out
       var parts: [[String]] = []                             // подписи частей по индексу в out
-      for (k, item) in items.enumerated() {
-        guard item.kind == .part else {
+      var open: [Inherited] = []                             // контейнеры, внутри которых запись k
+      var inherit: [(slot: Int, from: Inherited)] = []      // элементы в контейнерах
+      for k in items.indices {                               // по индексу: запись не копируется целиком (retain полей)
+        while let c = open.last, c.end <= k { open.removeLast() }
+        switch items[k].kind {
+        case .container:
+          let outer = open.last
+          open.append(Inherited(end: Int(items[k].end), escape: items[k].props.action(.escape) ?? outer?.escape,
+                                magicTap: items[k].props.action(.magicTap) ?? outer?.magicTap))
+        case .part:
+          let item = items[k]
+          let o = slot[Int(item.owner)]
+          guard o >= 0 else { continue }
+          out[o].props.traits.formUnion(item.props.traits)
+          if out[o].props.value.isEmpty { out[o].props.value = item.props.value }
+          if out[o].props.hint.isEmpty { out[o].props.hint = item.props.hint }
+          if out[o].props.identifier.isEmpty { out[o].props.identifier = item.props.identifier }
+          if out[o].target == 0 { out[o].target = item.target }
+          if !item.props.actions.isEmpty { out[o].props.actions += item.props.actions }
+          if !item.links.isEmpty { out[o].links += item.links }
+          if !item.props.label.isEmpty { parts[o].append(item.props.label) }
+        default:
           slot[k] = out.count
-          out.append(item)
+          if items[k].kind == .element, let c = open.last { inherit.append((out.count, c)) }
+          out.append(items[k])
           parts.append([])
-          continue
         }
-        let o = slot[Int(item.owner)]
-        guard o >= 0 else { continue }
-        out[o].props.traits.formUnion(item.props.traits)
-        if out[o].props.value.isEmpty { out[o].props.value = item.props.value }
-        if out[o].props.hint.isEmpty { out[o].props.hint = item.props.hint }
-        if out[o].props.identifier.isEmpty { out[o].props.identifier = item.props.identifier }
-        if out[o].target == 0 { out[o].target = item.target }
-        if !item.props.label.isEmpty { parts[o].append(item.props.label) }
       }
       for o in out.indices where out[o].props.label.isEmpty && !parts[o].isEmpty {
         out[o].props.label = parts[o].joined(separator: ", ")
       }
+      for (o, c) in inherit {
+        if let e = c.escape, out[o].props.action(.escape) == nil { out[o].props.actions.append(e) }
+        if let m = c.magicTap, out[o].props.action(.magicTap) == nil { out[o].props.actions.append(m) }
+      }
       return out
+    }
+
+    /// Открытый контейнер в `resolve`: конец его записей и escape / magic tap с учётом внешних.
+    private struct Inherited {
+      var end: Int
+      var escape, magicTap: AccessibilityActionRef?
     }
   }
 }

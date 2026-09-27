@@ -8,13 +8,18 @@ import UIKit
 /// дают только traits, value и hint. Модификаторы подряд сливаются в одну ноду (перегрузки ниже возвращают Self):
 /// поля — последнее заданное значение, traits — объединение. nil — нода прозрачна для accessibility. Обёртка .zstack —
 /// как у opacity/offset: tight-constraints родителя ребёнку приходят ослабленными, и он встаёт в top-leading угол.
+/// Действия (решение 3 плана 18): обработчики — параллельно `props.actions`, на reconcile уходят в реестр
+/// (`accessibilityActions`), в props — их id.
 public struct _AccessibilityModifier<Content: View>: PrimitiveView {
-  let props: AccessibilityProps?
+  var props: AccessibilityProps?
+  var handlers: [@UIActor () -> Void] = []
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, _) = r.match(Self.self, node: .zstack) { nil }
     let n = r.store.elements[Int(e)].node
-    r.tree.setAccessibility(n, view.props)
+    var props = view.props
+    if !view.handlers.isEmpty || r.store.boxes[Int(e)] != nil { r.accessibilityActions(e, &props, view.handlers) }
+    r.tree.setAccessibility(n, props)
     r.place(n)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
@@ -42,8 +47,20 @@ extension View {
   /// `.accessibility*` — элемент с этим id.
   public func accessibilityIdentifier(_ identifier: String) -> _AccessibilityModifier<Self> {
     var p = AccessibilityProps(identifier: identifier)
-    p.identifierOnly = true
+    p.container = true
     return .init(props: p, content: self)
+  }
+  /// Пользовательское действие (решение 3 плана 18): VoiceOver предлагает его в ротор «Действия» элемента. Нода —
+  /// элемент, как у `.accessibilityLabel`; цепочка действий — одна нода, порядок — порядок объявления.
+  public func accessibilityAction(named name: String,
+                                  _ handler: @escaping @UIActor () -> Void) -> _AccessibilityModifier<Self> {
+    accessibilityAction(.named(name), handler)
+  }
+  /// Действие вида kind (решение 3 плана 18). `.escape` и `.magicTap` одни элемента не создают — нода-контейнер: их
+  /// получают элементы поддерева без своих (оверлей: escape любого элемента внутри закрывает его); на элементе — его.
+  public func accessibilityAction(_ kind: AccessibilityActionKind,
+                                  _ handler: @escaping @UIActor () -> Void) -> _AccessibilityModifier<Self> {
+    _AccessibilityModifier(props: nil, content: self).accessibilityAction(kind, handler)
   }
   /// Поддерево — один элемент с подписью из текстов внутри (как `.accessibilityElement(children: .combine)` у SwiftUI).
   public func accessibilityElement() -> _AccessibilityModifier<Self> { .init(props: AccessibilityProps(), content: self) }
@@ -61,21 +78,38 @@ extension _AccessibilityModifier {
   public func accessibilityHint(_ hint: String) -> Self { merged { $0.hint = hint } }
   public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> Self { merged { $0.traits.formUnion(traits) } }
   /// Прозрачной ноде (`accessibilityHidden(false)`) — как один `.accessibilityIdentifier`; иначе флаг ноды прежний.
-  public func accessibilityIdentifier(_ identifier: String) -> Self {
-    var p = props ?? AccessibilityProps()
-    if props == nil { p.identifierOnly = true }
-    p.identifier = identifier
-    return .init(props: p, content: content)
+  public func accessibilityIdentifier(_ identifier: String) -> Self { containing { $0.identifier = identifier } }
+  public func accessibilityAction(named name: String, _ handler: @escaping @UIActor () -> Void) -> Self {
+    accessibilityAction(.named(name), handler)
+  }
+  /// `.named` делает ноду элементом; escape и magic tap — как `.accessibilityIdentifier`: флаг ноды прежний.
+  public func accessibilityAction(_ kind: AccessibilityActionKind, _ handler: @escaping @UIActor () -> Void) -> Self {
+    var m = kind == .escape || kind == .magicTap ? containing { $0.actions.append(AccessibilityActionRef(kind: kind)) }
+      : merged { $0.actions.append(AccessibilityActionRef(kind: kind)) }
+    m.handlers.append(handler)
+    return m
   }
   /// Прозрачная нода (`accessibilityHidden(false)`) становится элементом; у остальных поля не меняются.
   public func accessibilityElement() -> Self { merged { _ in } }
   public func accessibilityHidden(_ hidden: Bool = true) -> Self { hidden ? merged { $0.hidden = true } : self }
 
   private func merged(_ change: (inout AccessibilityProps) -> Void) -> Self {
+    var m = self
     var p = props ?? AccessibilityProps()
-    p.identifierOnly = false                                  // другой модификатор делает ноду элементом
+    p.container = false                                       // другой модификатор делает ноду элементом
     change(&p)
-    return .init(props: p, content: content)
+    m.props = p
+    return m
+  }
+
+  /// Изменение, не делающее ноду элементом: прозрачная нода становится контейнером, у остальных флаг прежний.
+  private func containing(_ change: (inout AccessibilityProps) -> Void) -> Self {
+    var m = self
+    var p = props ?? AccessibilityProps()
+    if props == nil { p.container = true }
+    change(&p)
+    m.props = p
+    return m
   }
 }
 
