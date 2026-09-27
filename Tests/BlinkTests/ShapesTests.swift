@@ -146,3 +146,20 @@ private struct RoundedShadowCard: View {
   let fillPaint = snap.paint.first { $0.fill == RGBA(r: 0, g: 0, b: 1) }!
   #expect(fillPaint.radii == SIMD4(repeating: 12) && !fillPaint.hasShadow)   // фон — как был, тень туда не слилась
 }
+
+// MARK: - .shadow на фигуре-листе — в её paint, по её форме (Task 2 плана 17).
+
+@Test @UIActor func shapeShadowLandsOnTheLeafAndFollowsTheCircle() throws {
+  let snap = snapshot(Circle().fill(RGBA(r: 0, g: 0, b: 1)).shadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.9), radius: 3)
+    .frame(width: 40, height: 60))
+  let rectOps = snap.ops.filter { $0.kind == .rect }
+  #expect(rectOps.count == 1)   // тень и заливка — один лист, без обёртки
+  #expect(snap.paint[Int(rectOps[0].paint)].isCircle && snap.paint[Int(rectOps[0].paint)].hasShadow)
+  let p = try PixelHarness.render(size: (40, 60), clear: .white) { DisplayListBuilder.build(snap, into: &$0) }
+  #expect(near(p[20, 30], 0, 0, 255))        // центр круга — заливка
+  // Круг диаметра 40 с центром (20, 30). Угол его квадрата (1, 11): d ≈ 6.2 — вне тени (blur 3). Над кругом (20, 5):
+  // d = 4.5 — тоже. Прямоугольная тень обёртки 40×60 залила бы обе точки.
+  #expect(near(p[1, 11], 255, 255, 255) && near(p[20, 5], 255, 255, 255))
+  // Сразу под кругом (20, 51): d = 1.5 — тень 0.9 · (1 − smoothstep(−3, 3, 1.5)) ≈ 0.14, белый → ≈ 219.
+  #expect(p[20, 51].r < 235 && p[20, 51].g < 235 && p[20, 51].b < 235)
+}

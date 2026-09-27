@@ -72,6 +72,8 @@ public enum DisplayListBuilder {
         let xf = UInt32(op.transform)
         let p = s.paint[Int(op.paint)]
         let a = SIMD4<Float>(1, 1, 1, op.opacity)
+        // ponytail: тень дуги — тень всей формы (v1-тень и так без рамки: у обводки — тень диска). Апгрейд — trim и
+        // рамка в инстансе тени.
         if p.hasShadow {
           list.addRect(RectInstance(origin: frame.origin + p.shadowOffset, size: frame.size, radii: p.radii,
                                     color0: p.shadowColor.simd * a, blur: p.shadowBlur, transform: xf))
@@ -80,7 +82,7 @@ public enum DisplayListBuilder {
           list.addRect(RectInstance(origin: frame.origin, size: frame.size, radii: p.radii,
                                     color0: p.fill.simd * a, color1: p.gradientAxis == 0 ? nil : p.fill2.simd * a,
                                     borderColor: p.borderColor.simd * a, borderWidth: p.borderWidth,
-                                    gradientAxis: Float(p.gradientAxis), transform: xf))
+                                    gradientAxis: Float(p.gradientAxis), transform: xf, trimFrom: p.trimFrom, trimTo: p.trimTo))
         }
       case .text:
         let run = s.texts[Int(op.paint)]

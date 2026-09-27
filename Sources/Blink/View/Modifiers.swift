@@ -230,12 +230,10 @@ extension View {
   /// Тень (как `.shadow(color:radius:x:y:)` у SwiftUI, решение 1 плана 17): своя обёртка `_GroupModifier` с
   /// shadowColor/Blur/Offset — рендер рисует тень как отдельный RectInstance формы ЭТОЙ обёртки (её `radii`, здесь
   /// всегда 0 — прямоугольник), а не по альфе содержимого, как у настоящего SwiftUI (ponytail решения 1 плана 17).
-  /// Это ОБЩИЙ случай (Text, фигуры-листья Circle/Capsule/RoundedRectangle, `_MaterialModifier`, любая другая
-  /// `View`): для `_GroupModifier`-приёмника (`.background`/`.border`/`.clipShape`/…) более специфичный
-  /// `_GroupModifier.shadow` выше побеждает — тень сливается в ту же обёртку и подхватывает её `radii` (round 1
-  /// ревью плана 17). ponytail: у фигур-листьев (Circle и др.) слияния нет — `.fill(color)` на форме не даёт
-  /// `_GroupModifier`, так что даже скруглённая фигура получает здесь прямоугольную тень; апгрейд — такой же
-  /// оверлоад на `ShapeView`, читающий `paint.radii` формы.
+  /// Это ОБЩИЙ случай (Text, `_MaterialModifier`, любая другая `View`): для `_GroupModifier`-приёмника
+  /// (`.background`/`.border`/`.clipShape`/…) более специфичный `_GroupModifier.shadow` выше побеждает — тень
+  /// сливается в ту же обёртку и подхватывает её `radii` (round 1 ревью плана 17); у фигур-листьев
+  /// (Circle/Capsule/RoundedRectangle) — `ShapeView.shadow` (Shapes.swift): тень в paint самого листа, по его форме.
   public func shadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0, y: Float = 0) -> _GroupModifier<Self> {
     .init(paint: PaintProps(shadowColor: color, shadowBlur: radius, shadowOffset: SIMD2(x, y)), content: self)
   }

@@ -21,22 +21,26 @@ import simd
   public var borderColor: SIMD4<Float> // 64
   public var borderWidth: Float        // 80
   public var blur: Float               // 84  > 0: это тень, ширина размытия
-  public var gradientAxis: Float       // 88  0 none, 1 горизонтально, 2 вертикально
+  /// 0 нет, 1 горизонтально, 2 вертикально (color0 → color1 по заливке); 3 — угловой градиент рамки (решение 2
+  /// плана 17): borderColor на 12 часах → color1 по часовой, со сдвигом на trimFrom.
+  public var gradientAxis: Float       // 88
   public var depth: Float              // 92  0 = ближе к зрителю, 1 = дальше
   public var transform: UInt32         // 96  индекс в FrameBatches.transforms (решение 4 плана 8), 0 — тождество
   /// Индекс формы clip'а в FrameBatches.shapes (решение 2 плана 11); 0 — формы нет. Ставит DisplayList.
   public var shape: UInt32 = 0         // 100
-  public var _pad1: Float = 0          // 104
-  public var _pad2: Float = 0          // 108
+  /// Дуга (решение 2 плана 17): доли окружности по часовой от 12 часов; `trimTo − trimFrom < 1` — рисуется только
+  /// клин [trimFrom, trimTo] (≤ 0 — ничего), иначе форма целиком.
+  public var trimFrom: Float = 0       // 104
+  public var trimTo: Float = 1         // 108
   /// `shape` не параметр: DisplayList.addRect всегда его переопределяет (решение M4 финальной волны плана 11).
   public init(origin: SIMD2<Float>, size: SIMD2<Float>, radii: SIMD4<Float> = .zero,
               color0: SIMD4<Float>, color1: SIMD4<Float>? = nil, borderColor: SIMD4<Float> = .zero,
               borderWidth: Float = 0, blur: Float = 0, gradientAxis: Float = 0, depth: Float = 0,
-              transform: UInt32 = 0) {
+              transform: UInt32 = 0, trimFrom: Float = 0, trimTo: Float = 1) {
     self.origin = origin; self.size = size; self.radii = radii
     self.color0 = color0; self.color1 = color1 ?? color0; self.borderColor = borderColor
     self.borderWidth = borderWidth; self.blur = blur; self.gradientAxis = gradientAxis; self.depth = depth
-    self.transform = transform
+    self.transform = transform; self.trimFrom = trimFrom; self.trimTo = trimTo
   }
 }
 

@@ -20,7 +20,7 @@ public struct AnimationTable: Sendable {
   public var count: Int { entries.count }
   public var isEmpty: Bool { entries.isEmpty }
 
-  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 19); у ноды — старшие 27 бит UInt32.
+  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 20); у ноды — старшие 27 бит UInt32.
   // Индекс ноды ≥ 2^27 обрежется и столкнётся с чужим ключом. Апгрейд-путь: UInt64(bitPattern: node) << 5 | rawValue.
   private static func key(_ node: Int32, _ p: AnimatableProperty) -> UInt32 {
     UInt32(bitPattern: node) << 5 | UInt32(p.rawValue)
@@ -38,11 +38,11 @@ public struct AnimationTable: Sendable {
     return entries[Int(i)]
   }
 
-  /// Осталась ли у ноды хоть одна анимация (до 19 поисков, ранний выход на первом совпадении). Её вызывающий —
+  /// Осталась ли у ноды хоть одна анимация (до 20 поисков, ранний выход на первом совпадении). Её вызывающий —
   /// refreshAnimatingFlag: в конце каждого медленного сеттера (setLayout/setPaint/setOffset — там, где нода уже
   /// анимируется или анимация стартует/отменяется) и при каждой снятой на tick'е записи — решить, снимать ли
   /// NodeFlags.animating.
-  // ponytail: у ноды без записей — все 19 поисков в словаре, размытие (`.blur`) проверяется последним. Массовое оседание
+  // ponytail: у ноды без записей — все 20 поисков в словаре, конец дуги (`.trimTo`) проверяется последним. Массовое оседание
   // 4000 записей стоит ≈ 0.8 мс. Апгрейд-путь — битовая маска свойств на ноду вместо поисков.
   func hasAny(_ node: Int32) -> Bool {
     var r: UInt8 = 0

@@ -27,6 +27,7 @@ import Testing
   #expect(MemoryLayout<QuadInstance>.offset(of: \.transform) == 56)
   #expect(MemoryLayout<QuadInstance>.offset(of: \.shape) == 60)
   #expect(MemoryLayout<RectInstance>.offset(of: \.shape) == 100)
+  #expect(MemoryLayout<RectInstance>.offset(of: \.trimFrom) == 104 && MemoryLayout<RectInstance>.offset(of: \.trimTo) == 108)
   #expect(MemoryLayout<ShapeClip>.stride == 64 && MemoryLayout<ShapeClip>.alignment == 16)
   #expect(MemoryLayout<ShapeClip>.offset(of: \.inverse) == 0)
   #expect(MemoryLayout<ShapeClip>.offset(of: \.size) == 24)

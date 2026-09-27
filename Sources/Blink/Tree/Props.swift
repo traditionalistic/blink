@@ -76,7 +76,9 @@
   public var borderWidth: Float
   public var shadowBlur: Float          // > 0 включает тень
   public var opacity: Float             // умножается на альфу примитивов поддерева (спек §6, v1)
-  public var gradientAxis: UInt8        // 0 нет, 1 горизонтально, 2 вертикально
+  /// 0 нет, 1 горизонтально, 2 вертикально (fill → fill2); 3 — угловой градиент обводки (решение 2 плана 17):
+  /// borderColor на 12 часах → fill2 по часовой, заливка — fill как есть.
+  public var gradientAxis: UInt8
   public var clipsChildren: Bool        // clip поддерева по собственному frame и форме radii (скруглённый край — SDF, план 11)
   /// Края, где заливка и подложка тянутся до края экрана, если нода его касается (решение 3 плана 14); [] — нет.
   public var safeAreaEdges: Edge.Set
@@ -87,13 +89,13 @@
   /// Поддерево — в свою текстуру, opacity ноды — к результату (решение 5 плана 12, `.compositingGroup()`).
   public var compositingGroup: Bool
   /// Ось drag-цели (решение 4 плана 16): 0 — любая, 1 — x, 2 — y. Pan host'а начинается, только если сдвиг больше
-  /// по ней. В padding-байтах после compositingGroup (stride 128).
+  /// по ней. В padding-байтах после compositingGroup.
   public var hitAxis: UInt8
   /// Круг (`Circle()`, решение 1 плана 17): paint-frame листа `.rect` в snapshot ужимается в центрированный квадрат
   /// по меньшей стороне (`FrameSnapshot.visit`), а не растягивается на всю рамку ноды — иначе прямоугольная нода
   /// дала бы капсулу (SDF клэмпит радиусы в половину меньшей стороны — тот же трюк, что `ClipShape.capsule`), не
   /// круг диаметра `min(w, h)`, как у SwiftUI. Hit-test — по рамке ноды целиком, не по квадрату. Одно новое поле
-  /// без роста `stride` (128 держит тест ниже, `SnapshotScrollTests.swift`) — точное смещение в памяти не фиксируем
+  /// без роста `stride` (stride держит тест `SnapshotScrollTests.swift`) — точное смещение в памяти не фиксируем
   /// и не гарантируем: Swift не обязан сохранять порядок объявления полей в layout даже у `@frozen` структур.
   public var isCircle: Bool
   /// Размытие поддерева, σ в points ноды (решение 5 плана 12, `.blur(radius:)`); > 0 — группа. Анимируется.
@@ -103,22 +105,27 @@
   /// Насыщенность подложки; 1 — как есть.
   public var backdropSaturation: Float
   /// Сколько держать палец до long press цели, с (решение 4 плана 16; 0 — 0.5 по умолчанию UIKit). В хвостовых
-  /// padding-байтах (stride 128).
+  /// padding-байтах.
   public var hitDuration: Float
+  /// Дуга (`Circle().trim(from:to:)`, решение 2 плана 17): доли окружности по часовой от 12 часов; `trimTo − trimFrom
+  /// < 1` рисует только клин [trimFrom, trimTo]. `trimTo` анимируется (кольцо прогресса), `trimFrom` — нет. Эти два
+  /// поля растят stride с 128 до 144 (решение контроллера до исполнения, Global Constraints плана 17).
+  public var trimFrom: Float
+  public var trimTo: Float
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,
               borderColor: RGBA = .clear, borderWidth: Float = 0,
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
               opacity: Float = 1, clipsChildren: Bool = false, safeAreaEdges: Edge.Set = [], hitID: UInt32 = 0,
               hitMask: GestureMask = [], hitAxis: UInt8 = 0, hitDuration: Float = 0,
               compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1,
-              isCircle: Bool = false) {
+              isCircle: Bool = false, trimFrom: Float = 0, trimTo: Float = 1) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
     self.safeAreaEdges = safeAreaEdges
     self.hitID = hitID; self.hitMask = hitMask; self.hitAxis = hitAxis; self.hitDuration = hitDuration
     self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
-    self.backdropSaturation = backdropSaturation; self.isCircle = isCircle
+    self.backdropSaturation = backdropSaturation; self.isCircle = isCircle; self.trimFrom = trimFrom; self.trimTo = trimTo
   }
   @inlinable public var hasFill: Bool {
     fill.a > 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)

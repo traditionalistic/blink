@@ -8,7 +8,7 @@ struct RectInstance {
   float4 radii;          // tl, tr, br, bl
   float4 color0; float4 color1; float4 borderColor;
   float borderWidth; float blur; float gradientAxis; float depth;
-  uint transform; uint shape; float pad1; float pad2;
+  uint transform; uint shape; float trimFrom; float trimTo;
 };
 
 struct QuadInstance {
@@ -70,6 +70,20 @@ static inline float sd_rounded_box(float2 p, float2 halfSize, float4 radii) {
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
 }
 
+// Доля окружности точки p (относительно центра, y вниз) по часовой от 12 часов, [0, 1).
+static inline float turn_of(float2 p) { return fract(atan2(p.x, -p.y) * M_1_PI_F * 0.5 + 1.0); }
+
+// Клин дуги [from, to] (решение 2 плана 17): расстояние в points, < 0 внутри. Концы плоские — лучи из центра, каждый
+// режет полуплоскость (n0 — по часовой от луча начала, n1 — против часовой от луча конца). Клин до половины оборота —
+// их пересечение (max), шире — объединение (min). ponytail: скругление концов — апгрейд: полукруги радиуса lineWidth/2
+// в серединах концов кольца.
+static inline float sd_arc(float2 p, float from, float to) {
+  float a0 = 2.0 * M_PI_F * from, a1 = 2.0 * M_PI_F * to;
+  float s0 = -dot(p, float2(cos(a0), sin(a0)));
+  float s1 = dot(p, float2(cos(a1), sin(a1)));
+  return to - from <= 0.5 ? max(s0, s1) : min(s0, s1);
+}
+
 // Покрытие точки экрана p (points) формами clip'а (решение 1 плана 11): произведение AA-покрытий цепочки, 1 — формы нет.
 // Пиксель — в локальных точках формы: sqrt|det inv| / scale. ponytail: цепочка — до 4 форм; глубже внешние не
 // применяются, а осевая форма своего scissor'а не заводит (батчи квадов, план 11) — поддерево 5+ вложенных осевых форм
@@ -98,7 +112,11 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
   float px = in.px;
 
   float4 fill = r.color0;
-  if (r.gradientAxis > 0.5) {
+  float4 border = r.borderColor;
+  if (r.gradientAxis > 2.5) {
+    // Угловой градиент рамки (решение 2 плана 17): заливка остаётся color0 (у обводки — прозрачная).
+    border = mix(r.borderColor, r.color1, fract(turn_of(in.local - halfSize) - r.trimFrom));
+  } else if (r.gradientAxis > 0.5) {
     float t = r.gradientAxis < 1.5 ? in.local.x / r.size.x : in.local.y / r.size.y;
     fill = mix(r.color0, r.color1, saturate(t));
   }
@@ -115,8 +133,12 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
     alpha = saturate(0.5 - d / px);               // 1px AA
     if (r.borderWidth > 0.0) {
       float inner = saturate(0.5 - (d + r.borderWidth) / px);
-      fill = mix(r.borderColor, fill, inner);
+      fill = mix(border, fill, inner);
     }
+  }
+  float span = r.trimTo - r.trimFrom;
+  if (span < 1.0) {                               // дуга: у обводки — дуга кольца, у заливки — сектор (ponytail)
+    alpha = span > 0.0 ? alpha * saturate(0.5 - sd_arc(in.local - halfSize, r.trimFrom, r.trimTo) / px) : 0.0;
   }
   float a = fill.a * alpha;
   if (r.shape != 0u) a *= clip_coverage(shapes, r.shape, in.position.xy / u.scale + u.origin, u.scale);
