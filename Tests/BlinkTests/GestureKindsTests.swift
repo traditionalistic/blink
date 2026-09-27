@@ -108,3 +108,31 @@ private struct Swipe: View {
 @Test func hitTargetStaysSixteenBytes() {
   #expect(MemoryLayout<FrameSnapshot.HitTarget>.stride == 16)
 }
+
+@UIActor private final class Ends { var values: [DragValue] = [] }
+
+private struct Cancellable: View {
+  let ends: Ends
+  var body: some View {
+    HStack(spacing: 0) {
+      Rectangle(fill: .white).frame(width: 50, height: 50)
+        .onLongPressGesture(perform: {}, onEnded: { ends.values.append($0) })
+      Rectangle(fill: .white).frame(width: 50, height: 50).onDrag(changed: { _ in }, ended: { ends.values.append($0) })
+    }
+  }
+}
+
+/// Отмена системой доходит до `onEnded`/`ended` флагом (решение M4 финальной волны плана 16), подъём пальца — без него;
+/// коалесцированные изменения перед концом флаг не съедают (концы не коалесцируются).
+@Test @UIActor func cancelledEndsReachTheHandlersWithTheFlag() async {
+  let ends = Ends()
+  let s = scene(Cancellable(ends: ends))
+  let press = s.source.hitTest(SIMD2(10, 10), mask: .longPress)!, drag = s.source.hitTest(SIMD2(60, 10), mask: .drag)!
+  s.dispatch(GestureEvent(kind: .longPressChanged, target: press, location: SIMD2(10, 10)))
+  s.dispatch(GestureEvent(kind: .longPressEnded, target: press, location: SIMD2(10, 10), isCancelled: true))
+  s.dispatch(GestureEvent(kind: .dragChanged, target: drag, location: SIMD2(60, 10)))
+  s.dispatch(GestureEvent(kind: .dragEnded, target: drag, location: SIMD2(60, 10), isCancelled: true))
+  s.dispatch(GestureEvent(kind: .dragEnded, target: drag, location: SIMD2(60, 10)))
+  for _ in 0..<200 where ends.values.count < 3 { try? await Task.sleep(for: .milliseconds(5)) }
+  #expect(ends.values.map(\.isCancelled) == [true, true, false])
+}

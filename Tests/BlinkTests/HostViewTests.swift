@@ -264,4 +264,33 @@ private struct TwoHolds: View {
     #expect(view.longPress.minimumPressDuration == 0.5)
   }
 }
+
+/// Состояние распознавателя без касаний: UIKit ставит state сам только в цикле касаний, тест подменяет его.
+private final class StubPress: UILongPressGestureRecognizer {
+  var stub = UIGestureRecognizer.State.began
+  override var state: UIGestureRecognizer.State { get { stub } set {} }
+}
+
+@UIActor private final class PressEnds { var values: [DragValue] = [] }
+
+/// Отмена long press системой (.cancelled/.failed) — конец с `isCancelled`, подъём пальца (.ended) — без (решение M4
+/// финальной волны плана 16): демо не отправляет голосовое, когда звонок прервал запись.
+@MainActor
+@Test func cancelledLongPressEndsWithTheFlag() async throws {
+  let ends = PressEnds()
+  let (view, scene, loop) = try await host {
+    $0.setContent(Rectangle(fill: .white).frame(width: 50, height: 50)
+      .onLongPressGesture(perform: {}, onEnded: { ends.values.append($0) }))
+  }
+  defer { loop.stop() }
+  let g = StubPress()
+  for end in [UIGestureRecognizer.State.cancelled, .failed, .ended] {
+    g.stub = .began
+    view.handleLongPress(g)                                                        // цель под (0, 0)
+    g.stub = end
+    view.handleLongPress(g)
+  }
+  #expect(await eventually { ends.values.map(\.isCancelled) == [true, true, false] })
+  withExtendedLifetime(scene) {}
+}
 #endif

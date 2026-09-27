@@ -718,8 +718,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   /// Long press и его продолжение перетаскиванием (решение 4 плана 16): цель и точка — при признании, дальше события
   /// идут ей же с translation от этой точки, до подъёма пальца. allowableMovement (10 pt) UIKit проверяет только до
-  /// признания: после .began движение шлёт .changed и не отменяет жест.
-  @objc private func handleLongPress(_ g: UILongPressGestureRecognizer) {
+  /// признания: после .began движение шлёт .changed и не отменяет жест. Отмена системой (.cancelled/.failed) — тот же
+  /// конец с `isCancelled` (решение M4 финальной волны плана 16). internal: тесты зовут с заглушкой состояния.
+  @objc func handleLongPress(_ g: UILongPressGestureRecognizer) {
     guard let scene else { return }
     let p = g.location(in: self)
     let q = SIMD2(Float(p.x), Float(p.y))
@@ -734,7 +735,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
                                   translation: q - pressStart))
     case .ended, .cancelled, .failed:
       guard pressTarget != 0 else { return }
-      scene.dispatch(GestureEvent(kind: .longPressEnded, target: pressTarget, location: q, translation: q - pressStart))
+      scene.dispatch(GestureEvent(kind: .longPressEnded, target: pressTarget, location: q, translation: q - pressStart,
+                                  isCancelled: g.state != .ended))
       pressTarget = 0
     default:
       return
@@ -840,6 +842,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     (g === pinch && other === pan) || (g === pan && other === pinch)
   }
 
+  /// Drag цели (решение 8): отмена системой — конец с `isCancelled` (решение M4 финальной волны плана 16).
   @objc private func handlePan(_ g: UIPanGestureRecognizer) {
     guard let scene, dragTarget != 0 else { return }
     let kind: GestureEvent.Kind
@@ -851,7 +854,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let p = g.location(in: self), t = g.translation(in: self)
     let q = kind == .dragChanged ? (pan.predicted ?? p) : p
     scene.dispatch(GestureEvent(kind: kind, target: dragTarget, location: SIMD2(Float(p.x), Float(p.y)),
-                                translation: SIMD2(Float(t.x), Float(t.y)), predicted: SIMD2(Float(q.x), Float(q.y))))
+                                translation: SIMD2(Float(t.x), Float(t.y)), predicted: SIMD2(Float(q.x), Float(q.y)),
+                                isCancelled: g.state == .cancelled || g.state == .failed))
     if kind == .dragEnded { dragTarget = 0 }
   }
 

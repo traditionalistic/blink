@@ -127,3 +127,25 @@ private let white = RGBA.white, black = RGBA(r: 0, g: 0, b: 0, a: 1)
   #expect(text != nil && text!.size.x > 0)
   #expect(rect?.origin.x == text?.size.x && rect?.size.x == 300 - (text?.size.x ?? 0))
 }
+
+/// Рамка только поперёк main-оси (`.frame(height: 44)` в HStack) не прячет от стека flex под собой (решение M1 финальной
+/// волны плана 16): `maxWidth: .infinity` и `.flexGrow` делят остаток строки, как у SwiftUI (кнопки `.frame(maxWidth:
+/// .infinity).frame(height: 50)`).
+@Test @UIActor func crossAxisFrameLetsTheStackSeeTheFlexUnderIt() {
+  let r = frames(HStack(spacing: 0) {
+    Rectangle(fill: black).frame(maxWidth: .infinity).frame(height: 44)
+    Rectangle(fill: white).frame(width: 100)
+  })
+  #expect(r.map(\.size.x) == [200, 100] && r.first?.size.y == 44 && r.last?.origin.x == 200)
+  let g = frames(HStack(spacing: 0) {
+    Rectangle(fill: black).flexGrow(1).frame(height: 44)
+    Rectangle(fill: white).frame(width: 100)
+  })
+  #expect(g.map(\.size.x) == [200, 100])
+  // Рамка с шириной по main-оси flex'а не пропускает: задаёт размер сама.
+  let w = frames(HStack(spacing: 0) {
+    Rectangle(fill: black).flexGrow(1).frame(width: 30, height: 44)
+    Rectangle(fill: white).frame(width: 100)
+  })
+  #expect(w.first?.size.x == 30)
+}

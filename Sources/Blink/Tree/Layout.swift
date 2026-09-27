@@ -59,6 +59,12 @@ extension RenderTree {
   /// `main` — main-ось стека-родителя: рамка с заданным `max = ∞` по ней — flex 1 (идиома SwiftUI
   /// `.frame(maxWidth: .infinity)` делит свободное место стека); nil (ZStack) — без этого правила: такая рамка и в
   /// ослабленных constraints берёт всё предложенное.
+  /// Рамка с флагами только поперёк `main` (`.frame(height: 44)` в HStack) и без своих границ по `main` — прозрачна, как
+  /// рамка без флагов: её main-constraints проходят насквозь (`c.enforcing` с min 0 и max ∞), так что
+  /// `.frame(maxWidth: .infinity).frame(height: 44)` и `.flexGrow(1).frame(height: 44)` делят место стека (решение M1
+  /// финальной волны плана 16). ponytail: ZStack (`main: nil`) сквозь флаговую рамку не смотрит — у `.flexGrow(1)
+  /// .frame(height: 44).background(…)` доля доходит до рамки, но обнимающий `Text` внутри остаётся своей ширины;
+  /// `.frame(maxWidth: .infinity)` внутри берёт долю сам. Апгрейд — передавать main-ось стека через обёртки.
   @inline(__always) func effectiveFlexGrow(_ i: Int32, main: Int?) -> Float {
     var k = Int(i)
     while true {
@@ -68,8 +74,12 @@ extension RenderTree {
       case .zstack, .padding: break
       case .frame:
         let f = layoutProps[k].frameFlags
-        if let m = main, f & (m == 0 ? LayoutProps.FrameFlag.maxX : LayoutProps.FrameFlag.maxY) != 0,
-           layoutProps[k].maxSize[m] == .infinity { return 1 }
+        if let m = main {
+          typealias F = LayoutProps.FrameFlag
+          if f & (m == 0 ? F.maxX : F.maxY) != 0, layoutProps[k].maxSize[m] == .infinity { return 1 }
+          if f != 0, f & (m == 0 ? F.minX | F.maxX : F.minY | F.maxY) == 0,
+             layoutProps[k].minSize[m] == 0, layoutProps[k].maxSize[m] == .infinity { break }
+        }
         guard f == 0, layoutProps[k].minSize == .zero, layoutProps[k].maxSize == SIMD2(repeating: .infinity) else { return 0 }
       default: return 0
       }
