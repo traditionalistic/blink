@@ -21,9 +21,10 @@ import Synchronization
 /// `nextFrame` зовёт render thread; его собственный стейт под `render`, но он же ведёт ресурсы `Renderer`
 /// (`ImageStore.states`, `entries` атласа в `DisplayListBuilder.build`) — несинхронизированные словари. Отсюда
 /// предусловие: ресурсы одного `Renderer` ведёт не больше одного `FrameSource` одновременно, и его `nextFrame`
-/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets` и `hit` → `scrollOffsets`,
-/// обратного нет. `latest` и `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются сразу; сам хук
-/// зовётся вне всех замков.
+/// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets`, `render` → `VideoRegistry.state`
+/// (VideoStore опрашивает реестр в `hasNewFrame` и сборке кадра) и `hit` → `scrollOffsets`, обратного нет: реестр под
+/// своим замком чужих не берёт. `latest` и `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются
+/// сразу; сам хук зовётся вне всех замков.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render {
     var list = DisplayList(); var last: UInt64 = 0
