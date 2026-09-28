@@ -11,6 +11,10 @@ public struct Animation: Equatable, Sendable {
     case easing(Easing, duration: Double)
     /// response — период незатухающих колебаний (с), dampingFraction — ζ (1 — критическое затухание).
     case spring(response: Double, dampingFraction: Double)
+    /// Таймлайн `.keyframeAnimator` (решение 1 плана 20) за duration секунд. Сам таймлайн (ключи — массив) — в записи
+    /// таблицы (`AnimationTable.Entry.timeline`), не здесь: Animation остаётся тривиальной. С ARC-полем Swift копирует
+    /// `Animation?` через метаданные (value witness), а реконсиляция передаёт её на каждой ноде — build 2k +70 %.
+    case keyframes(duration: Double)
   }
   let kind: Kind
 
@@ -56,10 +60,11 @@ public struct Animation: Equatable, Sendable {
   public func repeatForever(autoreverses: Bool = true) -> Animation { repeatCount(.max, autoreverses: autoreverses) }
   public var repeatsForever: Bool { repeats == .max }
 
-  /// Длительность одного прохода кривой; у пружины — nil.
+  /// Длительность одного прохода кривой или таймлайна; у пружины — nil.
   var duration: Double? {
     switch kind {
     case .curve(_, _, _, _, let d), .easing(_, let d): d
+    case .keyframes(let d): d
     case .spring: nil
     }
   }
@@ -89,10 +94,13 @@ public struct Animation: Equatable, Sendable {
   static let derivativeStep = 1e-3
 
   /// Значение через t секунд после старта: from → to, v0 — начальная скорость (единиц/с; её учитывает только пружина).
+  /// Вид keyframes берёт timeline записи: компоненты — по своим дорожкам от from (v0 не берёт: первый отрезок — с места),
+  /// без дорожки — to; «стоящих» компонент у него нет: 0 → 100 → 0 едет и при from == to.
   /// Компоненты, равные у from и to и без начальной скорости, возвращаются как есть — две ∞ не дают NaN (решение 2).
   /// С ненулевой v0 равная компонента едет (перенаправление ровно в текущий presentation сохраняет импульс). NaN это
   /// не даёт: у ∞-компоненты v0 всегда 0 — start не анимирует меняющиеся не-конечные, а velocity обнуляет замершие.
-  func value(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
+  func value(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double,
+             timeline: KeyframeTimeline? = nil) -> SIMD4<Float> {
     let t = local(t)   // задержка и повтор (решение 9 плана 14)
     let raw: SIMD4<Float>
     switch kind {
@@ -106,6 +114,9 @@ public struct Animation: Equatable, Sendable {
       let x = Animation.springDisplacement(x0: SIMD4<Double>(from - to), v0: SIMD4<Double>(v0),
                                            response: response, zeta: zeta, t: max(0, t))
       raw = to + SIMD4<Float>(x)
+    case .keyframes:
+      guard let timeline else { preconditionFailure("keyframes без таймлайна") }
+      return timeline.value(from: from, to: to, at: t)
     }
     return raw.replacing(with: to, where: Animation.frozen(from, to, v0))
   }
@@ -123,18 +134,21 @@ public struct Animation: Equatable, Sendable {
   /// провалился в предыдущий проход, или [t0, t], когда t1 залетел в следующий. Mirror-повтор (autoreverses == true)
   /// — треугольная волна: она непрерывна везде, включая пик прохода, скачка нет — там центральная разность просто
   /// усредняет её в ноль, это ожидаемо и особого случая не требует.
-  func velocity(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
+  func velocity(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double,
+                timeline: KeyframeTimeline? = nil) -> SIMD4<Float> {
     let t = max(0, t)
     var t0 = max(0, t - Animation.derivativeStep), t1 = t + Animation.derivativeStep
     if repeats > 1, !autoreverses {
       let lt = local(t)
       if local(t0) > lt { t0 = t } else if local(t1) < lt { t1 = t }
     }
-    let d = (value(from: from, to: to, velocity: v0, at: t1) - value(from: from, to: to, velocity: v0, at: t0)) / Float(t1 - t0)
+    let d = (value(from: from, to: to, velocity: v0, at: t1, timeline: timeline)
+             - value(from: from, to: to, velocity: v0, at: t0, timeline: timeline)) / Float(t1 - t0)
+    if case .keyframes = kind { return d }   // стоящих компонент нет (см. value)
     return d.replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
   }
 
-  /// Закончилась ли: кривая — по длительности; пружина — когда и отклонение, и скорость ниже порогов (но не позже
+  /// Закончилась ли: кривая и таймлайн — по длительности; пружина — когда и отклонение, и скорость ниже порогов (но не позже
   /// maxSpringDuration).
   func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double) -> Bool {
     isSettled(from: from, to: to, velocity: v0, at: t, value: value(from: from, to: to, velocity: v0, at: t))
@@ -146,20 +160,16 @@ public struct Animation: Equatable, Sendable {
   /// 1, M2). На `to` его снаружи снапает `AnimationTable.tickAnimations` (`write(e.node, e.property, done ? e.to :
   /// v)`), как и требует решение 9 («presentation = to, как у SwiftUI»); только этот вызов возвращает `true` сюда.
   func isSettled(from: SIMD4<Float>, to: SIMD4<Float>, velocity v0: SIMD4<Float>, at t: Double, value: SIMD4<Float>) -> Bool {
-    switch kind {
-    case .curve(_, _, _, _, let d), .easing(_, let d):
-      return repeatsForever ? false : t - startDelay >= Double(repeats) * d
-    case .spring:
-      // Локальное время — только для проверок времени; velocity (через value/local) вычитает задержку сама — ей
-      // абсолютное t (решение M1 финальной волны плана 14: было t − 2·delay).
-      let lt = t - startDelay
-      if lt < 0 { return false }
-      if lt >= Animation.maxSpringDuration { return true }
-      let x = (value - to).replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
-      let v = velocity(from: from, to: to, velocity: v0, at: t)
-      let e = Float(Animation.settleEpsilon), ev = Float(Animation.velocityEpsilon)
-      return (x * x).max() < e * e && (v * v).max() < ev * ev
-    }
+    if let d = duration { return repeatsForever ? false : t - startDelay >= Double(repeats) * d }
+    // Пружина. Локальное время — только для проверок времени; velocity (через value/local) вычитает задержку сама — ей
+    // абсолютное t (решение M1 финальной волны плана 14: было t − 2·delay).
+    let lt = t - startDelay
+    if lt < 0 { return false }
+    if lt >= Animation.maxSpringDuration { return true }
+    let x = (value - to).replacing(with: SIMD4<Float>.zero, where: Animation.frozen(from, to, v0))
+    let v = velocity(from: from, to: to, velocity: v0, at: t)
+    let e = Float(Animation.settleEpsilon), ev = Float(Animation.velocityEpsilon)
+    return (x * x).max() < e * e && (v * v).max() < ev * ev
   }
 
   /// Отклонение от цели x(t) осциллятора x'' + 2ζω0 x' + ω0² x = 0, x(0) = x0, x'(0) = v0, ω0 = 2π / response.
@@ -205,6 +215,110 @@ public struct Animation: Equatable, Sendable {
       }
     }
     return by(s)
+  }
+}
+
+/// Ключ дорожки (решение 1 плана 20) — во что `KeyframeTrackBuilder` превращает `LinearKeyframe`, `CubicKeyframe`,
+/// `SpringKeyframe` и `MoveKeyframe`: отрезок длиной duration от значения конца предыдущего ключа к value.
+public struct Keyframe: Equatable, Sendable {
+  enum Kind: UInt8, Sendable { case linear, cubic, spring, move }
+  var kind: Kind
+  var value: Float
+  var duration: Double
+  /// Пружина spring-ключа: response и ζ; у прочих — 0.
+  var response = 0.0
+  var damping = 0.0
+
+  init(_ kind: Kind, _ value: Float, duration: Double, response: Double = 0, damping: Double = 0) {
+    precondition(duration >= 0 && duration.isFinite, "ключ: duration — конечная и ≥ 0")
+    self.kind = kind; self.value = value; self.duration = duration; self.response = response; self.damping = damping
+  }
+}
+
+/// Таймлайн keyframe-анимации (решение 1 плана 20): до 4 дорожек — по компонентам SIMD4 свойства, у каждой свои ключи и
+/// времена; живёт в записи таблицы (`AnimationTable.Entry.timeline`). Ключи всех дорожек подряд в одном массиве (одна
+/// аллокация — на старте, tick не аллоцирует): компонента c —
+/// `keys[ends[c − 1] ..< ends[c]]` (ends[−1] = 0), пусто — дорожки нет. duration — наибольшая из дорожек.
+struct KeyframeTimeline: Equatable, Sendable {
+  var keys: [Keyframe]
+  var ends: SIMD4<Int16>
+  var duration: Double
+
+  /// Значение в момент t (локальное время записи): компонента с дорожкой — по ключам от from, без дорожки — to.
+  func value(from: SIMD4<Float>, to: SIMD4<Float>, at t: Double) -> SIMD4<Float> {
+    var r = to
+    var lo = 0
+    var c = 0
+    while c < 4 {
+      let hi = Int(ends[c])
+      if hi > lo { r[c] = sample(lo, hi, from: from[c], at: t) }
+      lo = hi
+      c += 1
+    }
+    return r
+  }
+
+  /// Конечные значения дорожек поверх m: компоненты без дорожки — m (решение 1: модель обёртки).
+  func finalValues(over m: SIMD4<Float>) -> SIMD4<Float> {
+    var r = m
+    var lo = 0
+    var c = 0
+    while c < 4 {
+      let hi = Int(ends[c])
+      if hi > lo { r[c] = keys[hi - 1].value }
+      lo = hi
+      c += 1
+    }
+    return r
+  }
+
+  /// Дорожка keys[lo..<hi] в момент t: проход по отрезкам с значением p и скоростью v начала отрезка (у первого — s0 и 0).
+  /// linear — по прямой; cubic — Эрмит с касательными Катмулла — Рома по времени (в начале — входящая скорость, в конце —
+  /// (следующий − начало) / (время между ними), у последнего ключа — 0): скорость на стыках непрерывна; spring —
+  /// пружина от p и v к value, обрезанная по duration (следующий отрезок — от её места и скорости); move и нулевая
+  /// длительность — скачок, скорость 0. После последнего ключа — его значение.
+  private func sample(_ lo: Int, _ hi: Int, from s0: Float, at t: Double) -> Float {
+    guard t >= 0 else { return s0 }
+    var p = Double(s0), v = 0.0, t0 = 0.0
+    var k = lo
+    while k < hi {
+      let key = keys[k]
+      k += 1
+      let d = key.duration, target = Double(key.value)
+      if key.kind == .move || d == 0 { p = target; v = 0; continue }
+      let u = t - t0
+      switch key.kind {
+      case .linear:
+        if u < d { return Float(p + (target - p) * u / d) }
+        v = (target - p) / d
+        p = target
+      case .cubic:
+        let m1 = k < hi ? (Double(keys[k].value) - p) / (d + keys[k].duration) : 0
+        if u < d {
+          let s = u / d, s2 = s * s, s3 = s2 * s
+          let h = (2 * s3 - 3 * s2 + 1) * p + (s3 - 2 * s2 + s) * d * v + (3 * s2 - 2 * s3) * target + (s3 - s2) * d * m1
+          return Float(h)
+        }
+        v = m1
+        p = target
+      case .spring:
+        if u < d { return Float(target + KeyframeTimeline.spring(p - target, v, key, at: u)) }
+        let e = Animation.derivativeStep
+        let x = KeyframeTimeline.spring(p - target, v, key, at: d)
+        v = (KeyframeTimeline.spring(p - target, v, key, at: d + e) - KeyframeTimeline.spring(p - target, v, key, at: d - e)) / (2 * e)
+        p = target + x
+      case .move:
+        break
+      }
+      t0 += d
+    }
+    return Float(p)
+  }
+
+  /// Отклонение пружины ключа от цели: одна компонента `Animation.springDisplacement`.
+  @inline(__always) private static func spring(_ x0: Double, _ v0: Double, _ key: Keyframe, at t: Double) -> Double {
+    Animation.springDisplacement(x0: SIMD4(x0, 0, 0, 0), v0: SIMD4(v0, 0, 0, 0), response: key.response,
+                                 zeta: key.damping, t: t).x
   }
 }
 

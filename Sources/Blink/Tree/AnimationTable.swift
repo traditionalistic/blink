@@ -9,6 +9,8 @@ public struct AnimationTable: Sendable {
     var velocity: SIMD4<Float>
     var start: Double
     var animation: Animation
+    /// Таймлайн keyframe-записи (решение 1 плана 20); у прочих — nil.
+    var timeline: KeyframeTimeline? = nil
   }
 
   private(set) var entries: ContiguousArray<Entry> = []
@@ -56,20 +58,32 @@ public struct AnimationTable: Sendable {
   /// Новая анимация или перенаправление идущей (решение 4): старт из current (presentation) в момент time; у
   /// перенаправленной — со скоростью, которую прежняя имела в этот момент. false — меняется не-конечная компонента
   /// (например, ∞ → 50 в maxSize): анимировать нечего, вызывающий пишет значение сразу.
+  /// timeline — таймлайн keyframe-анимации (`animation` вида `.keyframes`), иначе nil.
   mutating func start(_ node: Int32, _ p: AnimatableProperty, current: SIMD4<Float>, to: SIMD4<Float>,
-                      animation: Animation, time: Double) -> Bool {
+                      animation: Animation, timeline: KeyframeTimeline? = nil, time: Double) -> Bool {
     let finite = ((current - current) .== .zero) .& ((to - to) .== .zero)   // x − x = 0 только у конечных
     if any((current .!= to) .& .!finite) { return false }
     let k = Self.key(node, p)
     if let i = index[k] {
       let e = entries[Int(i)]
-      let v0 = e.animation.velocity(from: e.from, to: e.to, velocity: e.velocity, at: time - e.start)
-      entries[Int(i)] = Entry(node: node, property: p, from: current, to: to, velocity: v0, start: time, animation: animation)
+      let v0 = e.animation.velocity(from: e.from, to: e.to, velocity: e.velocity, at: time - e.start, timeline: e.timeline)
+      entries[Int(i)] = Entry(node: node, property: p, from: current, to: to, velocity: v0, start: time, animation: animation,
+                              timeline: timeline)
     } else {
       index[k] = Int32(entries.count)
-      entries.append(Entry(node: node, property: p, from: current, to: to, velocity: .zero, start: time, animation: animation))
+      entries.append(Entry(node: node, property: p, from: current, to: to, velocity: .zero, start: time, animation: animation,
+                           timeline: timeline))
     }
     return true
+  }
+
+  /// presentation записи i на момент time и осела ли она (tick): значение считается один раз — его же берёт проверка.
+  /// Поля записи читаются на месте: с таймлайном (план 20) Entry не тривиальна, и её копия в tick'е — ARC на каждой
+  /// записи, не только keyframe.
+  func sample(_ i: Int, at time: Double) -> (value: SIMD4<Float>, done: Bool) {
+    let t = time - entries[i].start, from = entries[i].from, to = entries[i].to, v0 = entries[i].velocity
+    let v = entries[i].animation.value(from: from, to: to, velocity: v0, at: t, timeline: entries[i].timeline)
+    return (v, entries[i].animation.isSettled(from: from, to: to, velocity: v0, at: t, value: v))
   }
 
   mutating func cancel(_ node: Int32, _ p: AnimatableProperty) {
@@ -122,17 +136,15 @@ extension RenderTree {
     var i = 0
     var paintChanged = false
     while i < animations.entries.count {
-      let e = animations.entries[i]
-      let t = time - e.start
-      let v = e.animation.value(from: e.from, to: e.to, velocity: e.velocity, at: t)   // один раз: его же берёт проверка
-      let done = e.animation.isSettled(from: e.from, to: e.to, velocity: e.velocity, at: t, value: v)
-      write(e.node, e.property, done ? e.to : v)
-      if e.property.isLayout { markNeedsLayout(e.node) } else { paintChanged = true }
+      let (v, done) = animations.sample(i, at: time)
+      let node = animations.entries[i].node, property = animations.entries[i].property
+      write(node, property, done ? animations.entries[i].to : v)
+      if property.isLayout { markNeedsLayout(node) } else { paintChanged = true }
       if done {
         animations.removeEntry(at: i)
-        refreshAnimatingFlag(e.node)
-        if nodes[Int(e.node)].flags.contains(.ghost), !nodes[Int(e.node)].flags.contains(.animating) {
-          settledGhosts.append(e.node)                     // освобождение меняет записи — после цикла
+        refreshAnimatingFlag(node)
+        if nodes[Int(node)].flags.contains(.ghost), !nodes[Int(node)].flags.contains(.animating) {
+          settledGhosts.append(node)                       // освобождение меняет записи — после цикла
         }
       } else {
         i += 1
@@ -226,12 +238,36 @@ extension RenderTree {
   mutating func dropForeverAnimations(_ i: Int32) {
     var r: UInt8 = 0
     while r < AnimatableProperty.count {
-      let p = AnimatableProperty(rawValue: r)!
+      dropForeverAnimation(i, AnimatableProperty(rawValue: r)!)
       r += 1
-      guard let e = animations.entry(i, p), e.animation.repeatsForever else { continue }
-      write(i, p, e.to)
-      animations.cancel(i, p)
     }
+  }
+
+  /// Одна вечная запись свойства p ноды i: presentation = цель, запись снимается, .animating — по остатку. Нет такой —
+  /// ничего. Снятый повтор `.keyframeAnimator` (решение 1 плана 20) тоже идёт сюда.
+  mutating func dropForeverAnimation(_ i: Int32, _ p: AnimatableProperty) {
+    guard let e = animations.entry(i, p), e.animation.repeatsForever else { return }
+    write(i, p, e.to)
+    animations.cancel(i, p)
     refreshAnimatingFlag(i)
+    paintGeneration &+= 1
+  }
+
+  /// Keyframe-анимация свойства p ноды i (решение 1 плана 20): модель — конечные значения дорожек поверх прежней модели
+  /// свойства, presentation едет к ней по таймлайну с текущего места. В отличие от сеттеров запись ставится и тогда,
+  /// когда конец равен модели (0 → 100 → 0). animated == false (Reduce Motion) — сразу в конец, идущая запись снимается.
+  mutating func startKeyframes(_ i: Int32, _ p: AnimatableProperty, _ timeline: KeyframeTimeline, repeating: Bool,
+                               animated: Bool, time: Double) {
+    let to = timeline.finalValues(over: animations.target(i, p) ?? present(i, p))
+    var a = Animation(kind: .keyframes(duration: timeline.duration))
+    if repeating && timeline.duration > 0 { a = a.repeatForever(autoreverses: false) }
+    if animated, animations.start(i, p, current: present(i, p), to: to, animation: a, timeline: timeline, time: time) {
+      nodes[Int(i)].flags.insert(.animating)
+    } else {
+      animations.cancel(i, p)
+      write(i, p, to)
+      refreshAnimatingFlag(i)
+    }
+    paintGeneration &+= 1
   }
 }

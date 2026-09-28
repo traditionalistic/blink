@@ -4,6 +4,32 @@ import XCTest
 /// Часы сцены, которые двигает бенчмарк (класс: UIActor-замыкание clock — Sendable, var не захватить).
 @UIActor private final class BenchClock { var now = 0.0 }
 
+/// Квадрат с вечными keyframe-дорожками всех видов (план 20): смещение (cubic), масштаб (spring + linear), поворот,
+/// opacity (linear + move) — три записи на обёртку.
+private struct Pulse: View {
+  var body: some View {
+    Rectangle(fill: .white).frame(width: 8, height: 8)
+      .keyframeAnimator(trigger: 0, repeating: true) {
+        KeyframeTrack(.offsetY) {
+          CubicKeyframe(-20, duration: 0.4)
+          CubicKeyframe(0, duration: 0.4)
+        }
+        KeyframeTrack(.scale) {
+          SpringKeyframe(1.3, duration: 0.5)
+          LinearKeyframe(1, duration: 0.3)
+        }
+        KeyframeTrack(.rotation) {
+          LinearKeyframe(15, duration: 0.4)
+          LinearKeyframe(0, duration: 0.4)
+        }
+        KeyframeTrack(.opacity) {
+          LinearKeyframe(0.5, duration: 0.4)
+          MoveKeyframe(1)
+        }
+      }
+  }
+}
+
 final class AnimationBenchmark: XCTestCase {
   static let viewport = SIMD2<Float>(393, 852)
   static let spring = Animation.spring(response: 4, dampingFraction: 0.3)   // за 300 кадров не оседает
@@ -89,6 +115,40 @@ final class AnimationBenchmark: XCTestCase {
     #endif
     #if os(iOS) && !targetEnvironment(simulator)
     XCTAssertLessThan(median, 0.004, "anim 200 layout: UIActor > 4 ms на кадр")
+    #endif
+  }
+
+  /// План 20: 100 обёрток `.keyframeAnimator(repeating: true)` — 300 записей-таймлайнов. Кадр UIActor = commit: tick
+  /// (таймлайн аллоцируется только на старте) + snapshot; 0 malloc в Release.
+  func testKeyframes100() async {
+    let (median, allocs, entries, published) = await Task { @UIActor () -> (Double, Int, Int, Bool) in
+      let clock = BenchClock()
+      let scene = Scene(viewport: Self.viewport)
+      scene.clock = { clock.now }
+      scene.setContent(VStack(spacing: 0) { ForEach(0..<100) { _ in Pulse() } })
+      scene.commit()
+      let entries = scene.tree.animations.entries.count
+      for _ in 0..<60 { clock.now += 1.0 / 120; scene.commit() }                  // прогрев
+      var frames: [Double] = []
+      frames.reserveCapacity(240)
+      for _ in 0..<240 {
+        clock.now += 1.0 / 120
+        frames.append(ContinuousClock().measure { scene.commit() } / .seconds(1))
+      }
+      clock.now += 1.0 / 120
+      var published = false
+      let allocs = MallocCounter.mallocs { published = scene.commit() }
+      frames.sort()
+      return (frames[frames.count / 2], allocs, entries, published)
+    }.value
+    print("keyframes 100 nodes: \(entries) animations, frame median \(median * 1000) ms, allocs \(allocs) per frame")
+    XCTAssertEqual(entries, 300)
+    XCTAssertTrue(published, "кадр keyframe-анимаций не опубликовал snapshot")
+    #if !DEBUG
+    XCTAssertEqual(allocs, 0, "tick keyframe-анимаций аллоцирует")
+    #endif
+    #if os(iOS) && !targetEnvironment(simulator)
+    XCTAssertLessThan(median, 0.004, "keyframes 100: UIActor > 4 ms на кадр")
     #endif
   }
 
