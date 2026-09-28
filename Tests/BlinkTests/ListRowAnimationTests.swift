@@ -193,6 +193,39 @@ private struct Feed<R: View>: View {
   #expect(rows(s).allSatisfy { dy(s, $0) == 0 } && !s.tree.isAnimating)
 }
 
+/// Данные заменены целиком у прокрученного списка (фильтр, поиск): список встаёт к верху — доводка на −300, но новые строки
+/// без записей едут не с ней (записанных живых соседей нет) — появляются на местах.
+@Test @UIActor func replacingAllDataWhileScrolledDoesNotFlyNewRowsIn() {
+  let clock = Clock()
+  let s = scene(clock)
+  s.setContent(Feed(ids: Array(0..<40)) { Plain(id: $0) }); settle(s)
+  userScroll(s, to: 300)
+  let scroll = nodes(s).scroll
+  withAnimation(.linear(duration: 1)) { s.setContent(Feed(ids: Array(100..<140)) { Plain(id: $0) }) }
+  s.commit()
+  #expect(s.tree.scroll(scroll).offset.y == 0)                                       // доводка −300 была
+  #expect(!rows(s).isEmpty && rows(s).allSatisfy { dy(s, $0) == 0 } && !s.tree.isAnimating)
+}
+
+/// Замена части данных: две строки над якорем удалены (доводка −40), новая строка — сразу под уцелевшей строкой якоря.
+/// Новая едет вместе с соседом-якорем (0), а не на доводку; строки выше съезжают вниз на доводку, ниже — вниз на её высоту.
+@Test @UIActor func newRowNextToTheSurvivingAnchorMovesWithItsNeighbour() {
+  let clock = Clock()
+  let s = scene(clock)
+  s.setContent(Feed(ids: Array(0..<40)) { Plain(id: $0) }); settle(s)
+  userScroll(s, to: 300)                                                             // якорь — строка 15
+  let (scroll, list) = nodes(s)
+  let ids = Array(0..<13) + [15, 100] + Array(16..<40)
+  withAnimation(.linear(duration: 1)) { s.setContent(Feed(ids: ids) { Plain(id: $0) }) }
+  s.commit()
+  #expect(s.tree.scroll(scroll).offset.y == 260)
+  let first = Int(s.tree.list(list).first)
+  for (k, n) in rows(s).enumerated() {
+    let id = ids[first + k]
+    #expect(dy(s, n) == (id == 15 || id == 100 ? 0 : first + k < 13 ? -40 : -20), "строка \(id)")
+  }
+}
+
 /// Строка выросла (в ней появилась вторая полоса) — подъём записи от её столбца доходит до .list: строки ниже съезжают.
 @Test @UIActor func rowGrowingUnderAnimationSlidesRowsBelow() {
   let clock = Clock()

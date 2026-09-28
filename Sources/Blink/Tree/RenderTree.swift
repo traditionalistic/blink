@@ -466,7 +466,9 @@ public struct RenderTree: Sendable {
   }
 
   /// FLIP строк List (решение 1 плана 19): L — доводка смещения скролла за commit (приращение поправки shift); ребёнок
-  /// с записью (и призрак) едет с (usOld − usNew) + L, без записи (новые строки, пришедшие в окно) — с L.
+  /// с записью (и призрак) едет с (usOld − usNew) + L. Без записи (новые строки, пришедшие в окно) — со сдвигом
+  /// ближайшего записанного живого соседа (предыдущего, иначе следующего), нет такого — стоит: L бывает и прыжком, а не
+  /// доводкой (данные заменены у прокрученного списка — список встаёт к краю), и новая строка летела бы через экран.
   // ponytail: запись ребёнка ищется перебором всех записей прохода — O(окно × записи); индекс записей по ноде, если окна
   // вырастут до сотен строк.
   // ponytail: L едет смещением каждой строки окна (десятки анимаций за вставку); апгрейд — анимируемый сдвиг anchor
@@ -477,21 +479,41 @@ public struct RenderTree: Sendable {
     let l = lists[Int(nodes[i].payload)]
     let anchor = l.base - l.lead
     let lift = Float(scrolls[Int(nodes[Int(nodes[i].parent)].payload)].shift.y - f.shift)
+    var near: SIMD2<Float>? = nil        // сдвиг последнего записанного живого (или следующего — у ведущих без записи)
+    var ahead = false                    // следующего уже искали
     var c = nodes[i].firstChild
     while c != RenderTree.none {
       let k = Int(c)
-      var delta = SIMD2<Float>(0, lift)
-      var j = 0
-      while j < flips.count {
-        if flips[j].node == c && flips[j].parent == f.list {
-          delta += flips[j].origin - SIMD2(frames[k].origin.x, Float(anchor + Double(frames[k].origin.y)))
-          break
+      var delta = listDelta(c, f.list, anchor: anchor, lift: lift)
+      if delta != nil {
+        if !nodes[k].flags.contains(.ghost) { near = delta }
+      } else {
+        if near == nil && !ahead {
+          ahead = true
+          var d = nodes[k].nextSibling
+          while d != RenderTree.none && near == nil {
+            if !nodes[Int(d)].flags.contains(.ghost) { near = listDelta(d, f.list, anchor: anchor, lift: lift) }
+            d = nodes[Int(d)].nextSibling
+          }
         }
-        j += 1
+        delta = near
       }
-      slide(c, by: delta, animation: f.animation, time: f.time)
+      slide(c, by: delta ?? .zero, animation: f.animation, time: f.time)
       c = nodes[k].nextSibling
     }
+  }
+
+  /// Сдвиг ребёнка c списка по его записи: (usOld − usNew) + lift; записи нет — nil.
+  private func listDelta(_ c: Int32, _ list: Int32, anchor: Double, lift: Float) -> SIMD2<Float>? {
+    var j = 0
+    while j < flips.count {
+      if flips[j].node == c && flips[j].parent == list {
+        let k = Int(c)
+        return flips[j].origin - SIMD2(frames[k].origin.x, Float(anchor + Double(frames[k].origin.y))) + SIMD2(0, lift)
+      }
+      j += 1
+    }
+    return nil
   }
 
   /// Сдвиг FLIP: presentation смещения — на delta от места, анимация — к модели смещения.
