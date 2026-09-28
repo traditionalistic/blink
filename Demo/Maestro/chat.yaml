@@ -1,5 +1,6 @@
 # Сцена chat (подпроект 13; меню — план 14): отправка, прокрутка вверх (подгрузка старых без прыжка), «↓» к низу,
-# долгое нажатие → контекстное меню («Копировать», закрытие тапом по затемнению).
+# долгое нажатие → контекстное меню («Копировать», закрытие тапом по затемнению). План 19: отправка и удаление под
+# анимацией строк List, липкие даты.
 # Запуск: MAESTRO chat chat.yaml
 appId: dev.blink.BlinkDemo
 ---
@@ -142,3 +143,32 @@ appId: dev.blink.BlinkDemo
     visible: "открыто.*"
     timeout: 4000
 - takeScreenshot: chat-opened
+# Удаление (решение 5 плана 19): своё свежее сообщение → долгое нажатие → «Удалить». Отправка и удаление — под
+# анимацией строк List: новое проявляется и въезжает снизу вместе с лентой, удалённое растворяется призраком, соседи
+# съезжают. Элемент accessibility у сообщения есть сразу (прозрачность — не видимость для Maestro), уход ждём
+# extendedWaitUntil'ом: призрак живёт, пока гаснет.
+- tapOn:
+    id: "chat-field"
+- inputText: "Удали меня"
+- tapOn: "Отправить"
+- extendedWaitUntil:
+    visible: "Удали меня.*"
+    timeout: 5000
+- takeScreenshot: chat-sent-animated
+- longPressOn: "Удали меня.*"
+- assertVisible: "Удалить"
+- takeScreenshot: chat-menu-delete
+- tapOn: "Удалить"
+- extendedWaitUntil:
+    notVisible: "Удали меня.*"
+    timeout: 5000
+- takeScreenshot: chat-deleted
+# Липкие даты (решение 5 плана 19): строки-даты в ленте — заголовки List.stickyHeaders(where:). Прилипшая плашка
+# рисуется под шапкой, а рамка её элемента — обычное место строки (ponytail решения 3 плана 19: выше экрана, Maestro
+# её не видит), поэтому ищем дату прокруткой вверх, пока строка-дата не выедет на своё место в видимой части.
+- scrollUntilVisible:
+    element:
+      id: "chat-date"
+    direction: UP
+    timeout: 60000
+- takeScreenshot: chat-date-header

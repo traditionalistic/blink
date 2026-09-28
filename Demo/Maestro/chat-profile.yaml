@@ -1,0 +1,52 @@
+# Профиль (решение 5 плана 19): тап по заголовку шапки чата открывает оверлей — ScrollView с шапкой-героем (своя
+# доводка ScrollTargetBehavior ставит её «развёрнута»/«свёрнута») и липкими вкладками (.stickyHeader()), закрытие.
+# Запуск: MAESTRO chat chat-profile.yaml
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Blink"
+    timeout: 10000
+- tapOn:
+    id: "chat-title"
+- extendedWaitUntil:
+    visible:
+      id: "profile-tab-media"
+    timeout: 5000
+- takeScreenshot: profile-open
+# Короткий медленный свайп (175 pt, без броска): отпущено дальше половины шапки-героя (240 pt) — доводка HeroSnap
+# довозит до «свёрнута», вкладки встают ровно под бар. Там их обычное место совпадает с прилипшим, поэтому рамка
+# элемента (у липкого — обычное место, ponytail решения 3 плана 19) на экране и assertVisible честный.
+- swipe:
+    start: 50%, 60%
+    end: 50%, 40%
+    duration: 1500
+- waitForAnimationToEnd:
+    timeout: 2000
+- assertVisible:
+    id: "profile-tab-media"
+- takeScreenshot: profile-collapsed
+# Длинный свайп: вкладки прилипли под баром, контент уезжает под ними. Рамка элемента прилипшего — обычное место
+# (выше экрана), Maestro такой элемент не видит, поэтому проверка — касанием: тап в точку прилипших «Файлов»
+# (бар 62…106 pt, вкладки 106…148 pt из 874 — 15% это 131 pt; Maestro берёт только целые проценты) попадает в них
+# (hit-test идёт за прилипанием), и содержимое сменяется на файлы.
+- swipe:
+    start: 50%, 80%
+    end: 50%, 30%
+- waitForAnimationToEnd:
+    timeout: 3000
+- takeScreenshot: profile-stuck
+- tapOn:
+    point: "50%,15%"
+- extendedWaitUntil:
+    visible: "Файл .*"
+    timeout: 3000
+- takeScreenshot: profile-files
+- tapOn:
+    id: "profile-close"
+- extendedWaitUntil:
+    notVisible:
+      id: "profile-close"
+    timeout: 3000
+- assertVisible:
+    id: "chat-title"
+- takeScreenshot: profile-closed

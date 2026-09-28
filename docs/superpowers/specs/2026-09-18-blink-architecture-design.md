@@ -214,6 +214,50 @@ SwiftUI; `trimTo − trimFrom < 1` режет ОБВОДКУ клином — SD
 форме, а не к `trim` (смещения по `trimFrom` нет). Кольцо от 12 часов, как у SwiftUI, — `.rotationEffect(.degrees(-90))`
 поверх формы с дугой/градиентом; оба работают и с `.stroke`, и с `.strokeBorder` — общий центр формы.
 
+### 6.1. Градиенты: стопы, радиальный, пространство сцены, круглые концы дуги (план 19)
+
+- **Стиль инстанса.** `RectInstance.gradientAxis: Float` стал битовым полем `style: UInt32` (offset 88, stride 112
+  прежний): биты 0–2 — вид (0 нет, 1 линейный по x, 2 по y, 3 угловой обводки, 4 радиальный), бит 3 — пространство
+  сцены, бит 4 — круглые концы дуги, биты 8–31 — индекс заголовка градиента в буфере стопов + 1 (0 — два цвета
+  `color0 → color1`, прежний быстрый путь). С таблицей `color1 = (1, 1, 1, opacity)` — множитель стопов. `PaintProps`
+  (stride 144 прежний) в хвостовом паддинге несёт `gradient: Int32` (id таблицы, 0 — нет) и `gradientFlags: UInt8`
+  (сцена 8, круглые концы 16 — те же биты, что в `style`); `gradientAxis` получил 4 (радиальный).
+
+- **Таблица стопов.** `RenderTree.gradients` — плоский массив `GradientStop { color: SIMD4<Float>, location: Float }`
+  (stride 32, зеркало в MSL): на градиент — заголовок (color — центр x/y в долях рамки, начальный и конечный радиусы
+  радиального; location — число стопов), за ним стопы, premultiplied. `internGradient(_:) -> Int32` интернирует
+  словарём по значению (стопы + параметры радиального; вид не в ключе — он в `style`), id с 1. View несёт
+  `_GradientEntry` (публичный лишь потому, что его несут публичные `ShapeView`), Reconciler интернирует во время прохода
+  (`withGradient`). ponytail: таблица только растёт. Snapshot отдаёт её ссылкой (COW) → `DisplayList.gradients` →
+  `FrameBatches` → буфер 5 шейдера. Renderer держит один `MTLBuffer` и пересоздаёт его, только если таблица кадра
+  отличается длиной или байтами (memcmp: одна длина у разных деревьев бывает; ponytail — O(таблицы) на кадр, апгрейд —
+  номер поколения). Композит слоя кладёт свои `Sampling` в тот же индекс 5 — `.rect` прозрачного прохода
+  перепривязывает буфер.
+
+- **Шейдер.** `rect_fragment` переводит fill/border в premultiplied до любых смешиваний; вид → доля t: угловой — доля
+  оборота от 3 часов, радиальный — `(расстояние от центра − startRadius) / (endRadius − startRadius)`, зажатое в
+  [0, 1], линейный — по рамке или по точке фрагмента в сцене (`position / scale + origin`) на размер сцены
+  `Uniforms.scene` (бывший `_pad2`, 32 байта прежние). Таблица → `gradient_at(stops, header, t) × color1.a`: до первого
+  стопа и после последнего — их цвета, равные доли — жёсткий край; два цвета → `mix` тоже в premultiplied (ponytail
+  плана 17 про тёмную середину к прозрачному снят для всех градиентов). `BatchBuilder.isOpaque` — по `style`:
+  градиент таблицы непрозрачным не считается.
+
+- **API.** `Gradient { Stop(color:location:) }` (доли в [0, 1] по неубыванию — precondition, не тихая сортировка);
+  `LinearGradient(colors:|stops:, axis:, space: .local | .scene)` (≥ 2 цветов, равномерно); `AngularGradient(colors:|
+  stops:)` — любое число; `RadialGradient(colors:|stops:, center: = .center, startRadius: = 0, endRadius:)` — `.fill` и
+  `.background`. Два цвета ровно на [0, 1] — прежний путь `fill`/`fill2` (анимируется; `space: .scene` — только бит),
+  больше цветов, стопы не на концах и любой радиальный — таблица: не анимируются, под анимацией встают сразу. ponytail:
+  окно градиента сцены — вся сцена (viewport), не скролл и не safe area; апгрейд — рамка окна в заголовке таблицы.
+
+- **Круглые концы дуги.** `StrokeStyle(lineWidth:, lineCap: .butt | .round)`, `.stroke/.strokeBorder(_:style:)` для
+  цвета и `AngularGradient` (прежние `lineWidth:`-перегрузки остались). Концы видны только у дуги (`span < 1`, бит
+  концов, `borderWidth > 0`): покрытие — максимум клина и двух дисков радиуса `lineWidth/2` на средней линии кольца
+  (внешний радиус − `lineWidth/2`) в концах дуги.
+
+- **Демо.** Исходящие пузыри чата — один `LinearGradient(space: .scene)` на экран (цвет по месту пузыря), кольцо
+  сторис — угловой градиент из пяти стопов (первый повторён последним — шов не рвёт цвет), кольцо загрузки и кольцо
+  аватара профиля — `lineCap: .round`, аватар и плитки медиа профиля — `RadialGradient`.
+
 ## 7. Ввод и скролл
 
 Скрытый прозрачный `UIScrollView` поверх Metal-слоя, свой на каждый scroll-узел.
@@ -285,6 +329,83 @@ Hit-test (план 14): заслоны и цели — hit-op'ы в painter's or
 `UIScrollView` (`isPagingEnabled`), не по элементу: `List` не заводит `scrollTargetLayout`/якорь на строку, поэтому
 страница — высота/ширина всего видимого окна, а не одна строка.
 
+### 7.1. Фаза, прокрутка к смещению, доводка, липкие заголовки (план 19)
+
+- **Фаза.** `ScrollPhase { idle, interacting, decelerating, animating }` (`isScrolling` — не idle), как у SwiftUI. Пишет
+  main из делегата `UIScrollView`: `willBeginDragging` → interacting; `didEndDragging(willDecelerate:)` →
+  decelerating или idle; `didEndDecelerating` → idle, только из decelerating (поздний конец не перебивает палец и
+  анимацию); наша анимированная прокрутка (`animateRequest`, если она правда поехала) → animating,
+  `didEndScrollingAnimation` → idle; прыжок (`jump`) без пальца → idle — UIKit гасит инерцию и анимацию без конечного
+  колбэка. `ScrollOffsets.setPhase(id, _:)` — рядом со смещением, version растёт, commit планируется. `Scene.syncScrolls`
+  переносит фазу в `ScrollPayload.phase` до проверки смещения (фаза меняется и без движения); сеттер поднимает
+  `paintGeneration`, commit публикует, наблюдатели видят `ScrollGeometry.phase`. `.onScrollPhaseChange(old, new)` у
+  `List`/`ScrollView` — это `onScrollGeometryChange(for: ScrollPhase.self, of: \.phase)`.
+
+- **Прокрутка к смещению.** `ScrollController.scrollTo(y:animated:)`/`scrollTo(x:animated:)` — в координатах
+  `ScrollGeometry.contentOffset` (у List — от верха строки 0, у ScrollView — как у UIScrollView); чужая ось — ничего.
+  `Scene.scrollOffset` сперва зовёт `syncScrolls`, зажимает цель `RenderTree.scrollLimits` (List — тот же диапазон, что
+  у settle и края; ScrollView — диапазон UIScrollView с отступами), вычитает `lead` (→ координаты UIScrollView) и
+  снимает строку List «в ожидании». Без анимации — `shiftScroll` и прыжок (инерция стоп), у List ещё
+  `updateListAnchor`; с анимацией — `requestScroll`, якорь после — по смещению, как после пальца. ponytail: зажим — по
+  layout до commit'а (дописка и `scrollTo` в одном обработчике зажмутся по старому контенту).
+
+- **Доводка.** `ScrollTargetBehavior` — протокол, как у SwiftUI: `updateTarget(_: inout ScrollTarget, context:)`; цель и
+  контекст (`originalTarget`, `velocity` в pt/с, `contentSize`, `containerSize`, `contentInsets`, `axis`) — в координатах
+  `ScrollGeometry`. Main зовёт его синхронно в `scrollViewWillEndDragging` — это чистая функция цели и контекста, без
+  состояния и без UIActor.
+  - Реестр `Scene.scrollTargets: Mutex<[UInt32: ScrollTargetEntry]>` (поведение и точки `.viewAligned`):
+    `ScrollBox.configure` пишет только смену (Equatable — по значению; не-Equatable — на каждом configure, ponytail),
+    запись снимается вместе с поведением и в `willFree`. Список без поведения или с `.paging` замка не трогает.
+  - `ScrollTargetResolver.resolve(entry, info, proposed:, velocity:)` — чистая функция в координатах UIScrollView:
+    перевод через `ScrollInfo.lead` (List — `lead`, ScrollView — 0), поведение, обратный перевод, зажим по диапазону
+    из `ScrollInfo`.
+  - Нулевая скорость по оси и сменившаяся цель (≥ 0.5 pt): на смену `targetContentOffset` без скорости UIKit прыгает,
+    поэтому `targetContentOffset` получает текущее смещение, цель уходит в `BlinkScrollView.snapTarget`, а
+    `didEndDragging(willDecelerate: false)` едет к ней `setContentOffset(animated: true)` — фаза animating, конец —
+    `didEndScrollingAnimation`.
+  - `.paging` — прежний `isPagingEnabled`, `updateTarget` пуст. `.viewAligned` — только ScrollView: к верху видимой
+    части под верхним отступом встаёт начало ребёнка контента — по скорости следующее в её сторону, без скорости
+    ближайшее; в сторону скорости начал нет — цель UIKit; начало дальше длины видимой части от цели UIKit не берётся
+    (высокая карточка не отбрасывает к своему началу). Точки — начала детей первой ноды с ≥ 2 живыми детьми вниз от
+    скролла сквозь обёртки с одним живым ребёнком (padding, frame, стеки; их origin'ы складываются): `ScrollView {
+    VStack { ForEach … }.padding() }` встаёт по карточкам без `scrollTargetLayout`. UIActor пересчитывает точки после
+    layout — только у `.viewAligned` и только при смене. ponytail: у List `.viewAligned` ничего не делает — строк за
+    окном UIActor не знает.
+
+- **Липкие заголовки.** `NodeFlags` стал `UInt16` (Node stride 28 прежний), флаг `.sticky`. `.stickyHeader()` — обёртка
+  `.zstack` с флагом; она должна быть последним модификатором липкой view (модификаторы после неё остаются на обычном
+  месте). `List.stickyHeaders(where:)` ставит флаг на ноду `_ListRow` строк-заголовков. Липкий — живой, не призрак,
+  его ближайший скролл вертикальный и он не внутри другого липкого; иначе — обычная обёртка.
+  - Отложенная отрисовка. `visit` кладёт аргументы липкого поддерева в скретч `pendingStickies`, а `visitScroll` после
+    детей скролла (ещё внутри `pushScroll…popScroll`) обходит отложенные в порядке документа: липкий рисуется поверх
+    строк, его ops обёрнуты `.pushSticky(paint: k)` … `.popSticky`. `StickyInfo { scroll, top, viewportTop, limit }`
+    (`FrameSnapshot.stickies`) — в op-пространстве скролла при смещении UIActor: `viewportTop` — рамка скролла +
+    `margins.x`, `limit` — верх следующего липкого того же скролла минус своя высота минус `top` (у последнего — ∞).
+    Culling — по секции `[top, верх следующего)`, а не по своей рамке; поддерево — с клипом, сдвинутым на сдвиг при
+    смещении UIActor.
+  - Сдвиг на render thread. `FrameSnapshot.stickyShift = clamp(viewportTop − top + (delta_scroll − delta_UIActor).y, 0,
+    limit)` — по свежему смещению скролла: `DisplayListBuilder` (`.pushSticky` — перенос), `HitTester` и
+    `screenTransforms` (трансформ внутри прилипшего вращается вокруг прилипшего места, `Transform.sticky`) считают его
+    сами, поэтому заголовок не дрожит между commit'ами. Рамки `onGeometryChange` внутри липкого сдвигаются на сдвиг при
+    смещении UIActor.
+  - List строит текущий заголовок всегда: это последняя строка-заголовок не ниже строки у верха видимой части (поиск
+    назад; ponytail — O(секции) на смену окна). Вне окна он — отдельный первый ребёнок `.list` (`ListPayload.stickyRow`;
+    данные ForEach — `ListWindow`, т. е. `[data[r]] + data[lo..<hi]`: та же ForEach-идентичность, вернувшись в окно,
+    строка не дублируется); `layoutList` меряет её и ставит на её место `prefix(r) − base`. `ListPayload.stickyRows` —
+    диапазон строк у верха, для которых выбор верен: `Scene.markListsNeedingRows` пересобирает окно и при выходе из
+    него (иначе прокрутка через заголовок без смены окна его потеряла бы). ponytail: `ListWindow` — только у List с
+    липкими (у всех — +158 malloc на кадр `list 100k`: ForEach в методе обобщённого класса перебирает данные
+    неспециализированно).
+  - ponytail: заголовок уходит из-под `.clipped()`/`.compositingGroup()` предков внутри скролла; зеркало
+    `UIScrollView` и острова внутри липкого стоят на обычном месте (липкие вкладки — `HStack`, не горизонтальный
+    `ScrollView`); VoiceOver читает липкий после строк своего скролла, рамка элемента — обычное место (прилипший, чьё
+    место выше экрана, Maestro не видит — демо проверяет его касанием в точку прилипания).
+
+- **Демо.** Лента чата — строки-даты в данных и `stickyHeaders(where:)` (дата прилипает под шапкой); «Вниз» прячется,
+  пока лента в фазе interacting. Профиль по тапу на заголовок шапки (`Demo/Sources/ChatProfile.swift`) — `ScrollView`
+  с шапкой-героем, которую своя `HeroSnap` доводит к «развёрнута»/«свёрнута», если цель UIKit между ними, и с липкими
+  вкладками (`HStack(…).background(…).stickyHeader()`); оверлей — `.isModal` + escape, как меню (§11.1).
+
 ## 8. Декларативный слой
 
 ```swift
@@ -331,6 +452,55 @@ animatable-свойств при reconciliation и заводит записи �
 локальное время цикла — минус задержка, по модулю длительности прохода, чётные проходы зеркальны при `autoreverses`. Конечный повтор оседает на цели, как
 обычная запись; вечный (`repeats == .max`) не оседает никогда — его снимает смена значения или уход ноды:
 `beginRemoval` снимает вечные записи призрака первым делом (presentation → цель), иначе он не осел бы вовсе.
+
+### 9.1. Анимация вставки и удаления строк List (план 19)
+
+- **Где работает.** Только в анимированной транзакции (`withAnimation`, `.animation(_:value:)`) и только у разложенного
+  `List`; без анимации — прежние короткие пути, без записей и множеств (аллокации прокрутки `list 100k` и тихого
+  commit'а прежние). Reduce Motion — FLIP нет, переход — растворение, как у остальных контейнеров.
+
+- **Вставка и удаление.** `syncRows` под анимацией сравнивает id целиком (без короткого пути «то же число и края»), до
+  смены высот и origin зовёт `recordLayoutAnimation(list)` и отдаёт множества `(inserted, removed)`: дописка — новый
+  хвост, подгрузка — новая голова, прочее — по словарям.
+
+- **Переход строки** — `TransitionBox` первого элемента с нодой вниз от `_ListRow` по первым детям
+  (`Reconciler.rowTransition`), т. е. самого внешнего модификатора содержимого строки; `.transition` глубже не в счёт
+  (правило внешнего модификатора плана 9). Вставка: `_ListRow(content:, inserted:)` — id ∈ inserted и элемент создан
+  под анимацией → insertion на ноду `_ListRow` сразу, затем к тождеству. Удаление: до ForEach `reconcileList` собирает
+  элементы `_ListRow` строк окна с id ∈ removed в `Reconciler.listGhosts` (стеком: вложенный List не снимает чужие),
+  `freeNodes` берёт у них removal из `rowTransition` → `applyTransition` + `beginRemoval` — нода строки остаётся
+  призраком в `.list`; без перехода строка уходит сразу. Строки, ушедшие из окна или пришедшие в него прокруткой, —
+  без переходов.
+
+- **Призраки строк.** Layout `.list` их пропускает, frames — от base окна. `ListPayload.ghostAnchor` — `base − lead`
+  прошлого layout: сменился — frames призраков сдвигаются на разницу, и призрак стоит на месте в координатах
+  UIScrollView, пока окно доводится.
+
+- **FLIP окна.** `recordLayoutAnimation`, дойдя до `.list`, записывает `LayoutFlip` каждого разложенного ребёнка
+  (живого и призрака) с origin.y в координатах UIScrollView (`base − lead + frame.y`) и `ListFlip { list, shift,
+  animation, time }`; подъём кончается на `.list`. `applyLayoutAnimations`:
+  - `L = Δ ScrollPayload.shift.y` — доводки UIActor за commit (якорь, край, мгновенные прокрутки), а не Δ смещения:
+    сдвиг пальца, пришедший между записью (`setContent`) и commit'ом (`syncScrolls`), — не доводка, и сообщение во время
+    флинга не отбрасывает строки назад;
+  - ребёнок с записью (и призрак) едет с `(usOld − usNew) + L`;
+  - без записи (новые строки, пришедшие в окно) — со сдвигом ближайшего записанного живого соседа (предыдущего, иначе
+    следующего), нет такого — 0: `L` бывает и прыжком (данные заменены у прокрученного списка), новая строка летела бы
+    через экран;
+  - ненулевой сдвиг — анимация смещения ноды `_ListRow` к модели, как у обычного FLIP.
+
+- **Что выходит.** Прижатый к низу у низа, дописка — все строки окна, включая новую, едут вверх на её высоту (новая
+  въезжает снизу); удаление в середине — строки ниже съезжают, призрак гаснет на месте; удаление выше якоря — строки
+  выше едут вниз, ниже на экране стоят; вставка в начало у верха — прежние едут вниз; строка выросла — строки ниже
+  едут.
+
+- **ponytail.** `L` едет смещением каждой строки окна (десятки анимаций на вставку; апгрейд — анимируемый сдвиг
+  anchor'а скролла в snapshot'е); `applyListFlip` — O(окно × записи); origin.y — Float (у 100k строк сдвиг может
+  начаться с ошибкой до полпункта). `list insert animated` (BENCH: List 1k у низа, дописка под анимацией) — build +
+  layout + snapshot 0.04 ms и 101 malloc на вставку (Mac, Release).
+
+- **Демо.** Пузырь ленты чата — `.transition(.opacity)` внешним модификатором строки; отправка, голосовое и входящее —
+  под `withAnimation(.spring(response: 0.35, dampingFraction: 0.85))`: новое сообщение проявляется и въезжает снизу
+  вместе с лентой. «Удалить» в меню — строка растворяется призраком, соседи съезжают.
 
 ## 10. Текст
 

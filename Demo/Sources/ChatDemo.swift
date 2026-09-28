@@ -12,8 +12,11 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
   let text: String
   let outgoing: Bool
   let media: MediaKind
-  init(id: Int, text: String, outgoing: Bool, media: MediaKind = .none) {
-    self.id = id; self.text = text; self.outgoing = outgoing; self.media = media
+  /// Строка-дата ленты (решение 5 плана 19): не сообщение, а липкий заголовок дня (`stickyHeaders(where:)`); text —
+  /// подпись.
+  let isDate: Bool
+  init(id: Int, text: String, outgoing: Bool, media: MediaKind = .none, isDate: Bool = false) {
+    self.id = id; self.text = text; self.outgoing = outgoing; self.media = media; self.isDate = isDate
   }
 }
 
@@ -31,6 +34,12 @@ struct ChatPalette: Equatable, Sendable {
   /// На исходящем синем пузыре — янтарный в обеих темах: пузырь один и тот же, тёмный акцент на нём не виден.
   static let outgoingAccent = RGBA(r: 1, g: 0.78, b: 0.2, a: 1)
 
+  /// Исходящие пузыри (решение 5 плана 19): один градиент на весь экран (`space: .scene`) — цвет пузыря по его месту на
+  /// экране, сверху `outgoing` темы, у композера — глубокий синий (белый текст на нём контрастнее).
+  var outgoingGradient: LinearGradient {
+    LinearGradient(colors: [outgoing, RGBA(r: 0.06, g: 0.22, b: 0.72)], axis: .vertical, space: .scene)
+  }
+
   static func of(_ scheme: ColorScheme) -> ChatPalette {
     scheme == .dark
       ? ChatPalette(background: RGBA(r: 0.08, g: 0.08, b: 0.1), incoming: RGBA(r: 0.22, g: 0.22, b: 0.26),
@@ -47,11 +56,12 @@ struct ChatPalette: Equatable, Sendable {
 /// Время в хвосте (план 15, решение 3): `ZStack.bottomTrailing` — текст сообщения с резервом под последней строкой,
 /// время рядом. Влезает на последнюю строку — время встаёт там; не влезает — шейпер сам добавляет строку под хвост.
 /// Резерв — под время `.caption2` при `.large` (32×13 и зазор) и растёт с ним по Dynamic Type (`relativeTo:`).
+/// Исходящий — градиент сцены (`ChatPalette.outgoingGradient`), входящий — цвет палитры.
 struct Pill: View, Equatable {
   let message: ChatMessage
   let palette: ChatPalette
   var body: some View {
-    ZStack(alignment: .bottomTrailing) {
+    let content = ZStack(alignment: .bottomTrailing) {
       ChatScreen.markdownText(message.text, accent: message.outgoing ? ChatPalette.outgoingAccent : palette.accent)
         .foregroundColor(message.outgoing ? .white : palette.text)
         .trailingReserve(width: 44, height: 14, relativeTo: .caption2)
@@ -60,8 +70,11 @@ struct Pill: View, Equatable {
         .foregroundColor(message.outgoing ? RGBA(r: 1, g: 1, b: 1, a: 0.75) : palette.secondaryText)
     }
     .padding(Insets(top: 8, leading: 12, bottom: 8, trailing: 12))
-    .background(message.outgoing ? palette.outgoing : palette.incoming, cornerRadius: 18)
-    .frame(maxWidth: 280)
+    if message.outgoing {
+      content.background(palette.outgoingGradient, cornerRadius: 18).frame(maxWidth: 280)
+    } else {
+      content.background(palette.incoming, cornerRadius: 18).frame(maxWidth: 280)
+    }
   }
 }
 
@@ -69,8 +82,9 @@ struct Pill: View, Equatable {
 /// раз (`ChatScreen.photoData`). Сама не открывает просмотр — тап навешивает `Bubble` (у копии в контекстном меню его
 /// нет). Карточка (решение 5 плана 17): тонкая рамка и скруглённая тень — `.shadow` сливается в обёртку `.border`
 /// (та же нода: Ruling 1 плана 17), у обеих — радиус 14, как у `.cornerRadius` картинки под ними.
-/// Исходящее фото — кольцо загрузки (`Circle().trim`, решение 5 плана 17): на появление едет 0→1 за 0.8 с, затем
-/// гаснет — как «отправка» без настоящей загрузки. Кольцо — свой `@State`, поэтому нужен явный `==` (как у `Bubble`).
+/// Исходящее фото — кольцо загрузки (`Circle().trim`, решение 5 плана 17; круглые концы — `StrokeStyle`, решение 5 плана
+/// 19): на появление едет 0→1 за 0.8 с, затем гаснет — как «отправка» без настоящей загрузки. Кольцо — свой `@State`,
+/// поэтому нужен явный `==` (как у `Bubble`).
 private struct PhotoThumb: View, Equatable {
   let message: ChatMessage
   @State private var uploadProgress: Float = 0
@@ -91,7 +105,7 @@ private struct PhotoThumb: View, Equatable {
       if message.outgoing {
         Circle()
           .trim(from: 0, to: uploadProgress)
-          .stroke(RGBA(r: 1, g: 1, b: 1, a: 0.9), lineWidth: 3)
+          .stroke(RGBA(r: 1, g: 1, b: 1, a: 0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
           .rotationEffect(.degrees(-90))
           .frame(width: 26, height: 26)
           .opacity(ringOpacity)
@@ -269,6 +283,27 @@ struct Bubble: View, Equatable {
   }
 }
 
+/// Строка-дата ленты (решение 5 плана 19): плашка по центру. Липкая — `stickyHeaders(where:)` у List: прилипает под
+/// шапкой, пока её день едет под ней, следующая дата выталкивает её. Трейт заголовка — ротор VoiceOver «Заголовки».
+private struct DateHeader: View, Equatable {
+  let text: String
+  let palette: ChatPalette
+  var body: some View {
+    HStack(spacing: 0) {
+      Spacer()
+      Text(text)
+        .font(.caption)
+        .foregroundColor(palette.text)
+        .padding(Insets(top: 4, leading: 10, bottom: 4, trailing: 10))
+        .background(palette.incoming, cornerRadius: 11)
+        .accessibilityAddTraits(.header)
+        .accessibilityIdentifier("chat-date")   // цель Maestro (chat.yaml)
+      Spacer()
+    }
+    .padding(Insets(top: 6, leading: 0, bottom: 6, trailing: 0))
+  }
+}
+
 /// Три точки «печатает…» (решение 9 плана 14): каскадная пульсация — общий триггер `on`, у каждой точки свой `delay`
 /// в `repeatForever`, поэтому они «бегут» друг за другом, хотя анимация стартует один раз (`onAppear`).
 struct TypingDots: View {
@@ -434,6 +469,10 @@ struct ChatScreen: View {
   /// строки при переключении одной не пересобираются.
   @State private var liked: Set<Int> = []
   @State private var viewingPhoto: ChatMessage?
+  /// Профиль по тапу на заголовок шапки (решение 5 плана 19): оверлей `ChatProfile` во весь экран.
+  @State private var profileOpen = false
+  /// Палец держит ленту (`.onScrollPhaseChange`, решение 5 плана 19): «Вниз» прячется, пока пользователь сам листает.
+  @State private var feedDragging = false
   /// Запись голосового (решение 6 плана 16): фиктивный таймер — Task на @State, тикает раз в секунду.
   @State private var recording = false
   @State private var recordSeconds = 0
@@ -442,6 +481,8 @@ struct ChatScreen: View {
   @Environment(\.colorScheme) private var colorScheme
 
   private static let panelWidth: Float = 200
+  /// Вставка и удаление сообщений (решение 5 плана 19): пружина без заметного перелёта — строки окна едут FLIP'ом.
+  private static let feedAnimation = Animation.spring(response: 0.35, dampingFraction: 0.85)
   // ponytail: высота пункта — оценка (симулятор не рисует текст, точный intrinsic height не проверить здесь).
   private static let panelItemHeight: Float = 44
 
@@ -470,20 +511,32 @@ struct ChatScreen: View {
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       List(messages, estimatedRowHeight: 44) { m in
-        // videoPlaying/videoProgress — константы (false/0) для всех строк, кроме самой .video (см. Bubble): иначе
-        // 10 Гц прогресса пересобирала бы всю ленту, а не одну строку кружка.
-        Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
-               gifSource: gifSource, videoPlayer: videoPlayer,
-               videoPlaying: m.media == .video ? videoPlaying : false,
-               videoProgress: m.media == .video ? videoProgress : 0,
-               onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) },
-               onToggleVideo: { toggleVideo() }, onOpenMenu: { openMenu($0) })
-          .onLongPressGesture { openMenu(m) }
-          .onAppear { if m.id == oldest { loadOlder() } }
+        if m.isDate {
+          DateHeader(text: m.text, palette: palette)
+        } else {
+          // videoPlaying/videoProgress — константы (false/0) для всех строк, кроме самой .video (см. Bubble): иначе
+          // 10 Гц прогресса пересобирала бы всю ленту, а не одну строку кружка.
+          Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
+                 gifSource: gifSource, videoPlayer: videoPlayer,
+                 videoPlaying: m.media == .video ? videoPlaying : false,
+                 videoProgress: m.media == .video ? videoProgress : 0,
+                 onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) },
+                 onToggleVideo: { toggleVideo() }, onOpenMenu: { openMenu($0) })
+            .onLongPressGesture { openMenu(m) }
+            .onAppear { if m.id == oldest { loadOlder() } }
+            // Переход строки (решение 1 плана 19) — самый внешний модификатор её содержимого: под `feedAnimation`
+            // новое сообщение проявляется, пока лента въезжает снизу (FLIP окна), удалённое растворяется призраком.
+            .transition(.opacity)
+        }
       }
+      .stickyHeaders(where: { $0.isDate })
       .defaultScrollAnchor(.bottom)
       .scrollController(scroller)
       .onScrollGeometryChange(for: Bool.self, of: { $0.distanceToBottom < 40 }) { _, v in atBottom = v }
+      .onScrollPhaseChange { _, phase in
+        let dragging = phase == .interacting
+        if dragging != feedDragging { feedDragging = dragging }   // пишем только смену: запись @State — пересборка
+      }
       .ignoresSafeArea(.container, edges: .top)
       .safeAreaInset(edge: .top) { header }
       .safeAreaInset(edge: .bottom) {
@@ -492,7 +545,7 @@ struct ChatScreen: View {
           if composerHeight != f.size.y { composerHeight = f.size.y }
         }
       }
-      if !atBottom {
+      if !atBottom && !feedDragging {
         ZStack { Text("↓").font(Font(size: 20, weight: 700)) }
           .frame(width: 44, height: 44)
           .background(RGBA(r: 0.3, g: 0.3, b: 0.35), cornerRadius: 22)
@@ -503,6 +556,10 @@ struct ChatScreen: View {
       }
       if let menu { menuOverlay(menu) }
       if let viewingPhoto { photoViewer(from: viewingPhoto) }
+      if profileOpen {
+        ChatProfile(palette: palette) { closeProfile() }
+          .transition(.opacity)   // внешний модификатор вставляемой view: переход срабатывает (правило плана 9)
+      }
     }
     .background(palette.background)
     .foregroundColor(palette.text)
@@ -585,7 +642,11 @@ struct ChatScreen: View {
     VStack(spacing: 8) {
       storyRow
       VStack(spacing: 2) {
+        // Тап по заголовку — профиль (решение 5 плана 19). Жест на самом тексте, не на VStack с «в сети»: элемент
+        // VoiceOver и цель Maestro — по-прежнему ровно «Blink».
         Text("Blink").font(Font(size: 17, weight: 600))
+          .onTapGesture { openProfile() }
+          .accessibilityIdentifier("chat-title")
         if let opened {
           Text("открыто: \(opened)").lineLimit(1).foregroundColor(palette.secondaryText)
         } else if typing {
@@ -608,19 +669,22 @@ struct ChatScreen: View {
     HStack(spacing: 10) { ForEach(0..<5) { i in storyAvatar(i) } }
   }
 
-  private static let storyColors: [(RGBA, RGBA)] = [
-    (RGBA(r: 1, g: 0.35, b: 0.3, a: 1), RGBA(r: 1, g: 0.8, b: 0.2, a: 1)),
-    (RGBA(r: 0.25, g: 0.7, b: 1, a: 1), RGBA(r: 0.6, g: 0.3, b: 1, a: 1)),
-    (RGBA(r: 0.2, g: 0.85, b: 0.5, a: 1), RGBA(r: 0.85, g: 0.9, b: 0.2, a: 1)),
-    (RGBA(r: 1, g: 0.4, b: 0.7, a: 1), RGBA(r: 1, g: 0.6, b: 0.2, a: 1)),
-    (RGBA(r: 0.5, g: 0.5, b: 1, a: 1), RGBA(r: 0.2, g: 0.9, b: 0.9, a: 1)),
+  private static let storyColors: [RGBA] = [
+    RGBA(r: 1, g: 0.35, b: 0.3, a: 1), RGBA(r: 0.25, g: 0.7, b: 1, a: 1), RGBA(r: 0.2, g: 0.85, b: 0.5, a: 1),
+    RGBA(r: 1, g: 0.4, b: 0.7, a: 1), RGBA(r: 0.5, g: 0.5, b: 1, a: 1),
   ]
 
+  /// Кольцо сторис (решение 5 плана 19): многоцветный угловой градиент — таблица стопов. Первый цвет повторён последним:
+  /// шов (последний → первый) не рвёт цвет. Общий с аватаром профиля (`ChatProfile`).
+  static let storyRing = AngularGradient(colors: [
+    RGBA(r: 1, g: 0.8, b: 0.2, a: 1), RGBA(r: 1, g: 0.45, b: 0.2, a: 1), RGBA(r: 0.95, g: 0.2, b: 0.55, a: 1),
+    RGBA(r: 0.55, g: 0.25, b: 0.95, a: 1), RGBA(r: 1, g: 0.8, b: 0.2, a: 1),
+  ])
+
   private func storyAvatar(_ i: Int) -> some View {
-    let (a, b) = ChatScreen.storyColors[i % ChatScreen.storyColors.count]
-    return ZStack {
-      Circle().fill(a)
-      Circle().stroke(AngularGradient(colors: [a, b]), lineWidth: 2.5).rotationEffect(.degrees(-90))
+    ZStack {
+      Circle().fill(ChatScreen.storyColors[i % ChatScreen.storyColors.count])
+      Circle().stroke(ChatScreen.storyRing, lineWidth: 2.5).rotationEffect(.degrees(-90))
     }
     .frame(width: 40, height: 40)
   }
@@ -639,7 +703,7 @@ struct ChatScreen: View {
           // остров из кадра: host прячет view (`isHidden`) — касаний он тоже не берёт.
           ChatTextView(text: draft) { draft = $0 }
             .frame(minHeight: 36)
-            .opacity(viewingPhoto != nil ? 0 : (menu == nil ? 1 : 0.35))
+            .opacity(viewingPhoto != nil || profileOpen ? 0 : (menu == nil ? 1 : 0.35))
             .flexGrow(1)
         }
         trailingButton
@@ -768,8 +832,9 @@ struct ChatScreen: View {
     return VStack(spacing: 0) {
       menuItem("Ответить") { replyTo = m.message; closeMenu() }
       menuItem("Копировать") { closeMenu() }
+      // Строка растворяется призраком, соседи съезжают (переход строки и FLIP окна, решение 5 плана 19).
       menuItem("Удалить", destructive: true) {
-        withAnimation { messages.removeAll { $0.id == m.message.id } }
+        withAnimation(ChatScreen.feedAnimation) { messages.removeAll { $0.id == m.message.id } }
         closeMenu()
       }
     }
@@ -797,6 +862,20 @@ struct ChatScreen: View {
   /// просмотра, а набор шёл бы в невидимое поле. Острова вне кадра `updateUIView` не получают, поэтому — через UIKit.
   private func openPhoto(_ m: ChatMessage) {
     viewingPhoto = m
+    resignKeyboard()
+  }
+
+  /// Профиль (решение 5 плана 19): поле под ним скрыто, как под просмотром фото, — клавиатуру тоже отдаёт.
+  private func openProfile() {
+    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { profileOpen = true }
+    resignKeyboard()
+  }
+
+  private func closeProfile() {
+    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { profileOpen = false }
+  }
+
+  private func resignKeyboard() {
     Task { @MainActor in
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
@@ -822,7 +901,8 @@ struct ChatScreen: View {
   private func send() {
     let t = draft.trimmingCharacters(in: .whitespaces)
     guard !t.isEmpty else { return }
-    messages.append(ChatMessage(id: next, text: t, outgoing: true))
+    // Под анимацией (решение 5 плана 19): у низа прижатая лента въезжает вверх на высоту нового, оно проявляется.
+    withAnimation(ChatScreen.feedAnimation) { messages.append(ChatMessage(id: next, text: t, outgoing: true)) }
     next += 1
     draft = ""
     replyTo = nil
@@ -858,7 +938,7 @@ struct ChatScreen: View {
   private func sendVoice() {
     let label = "🎤 \(ChatScreen.duration(recordSeconds))"
     stopRecording()
-    messages.append(ChatMessage(id: next, text: label, outgoing: true))
+    withAnimation(ChatScreen.feedAnimation) { messages.append(ChatMessage(id: next, text: label, outgoing: true)) }
     next += 1
     replyTo = nil   // как send(): ответ ушёл вместе с сообщением
     scroller.scrollTo(edge: .bottom, animated: false)
@@ -883,13 +963,29 @@ struct ChatScreen: View {
   /// не проверяется.
   private func receive() {
     let text = ChatScreen.text(next)
-    messages.append(ChatMessage(id: next, text: text, outgoing: false))
+    withAnimation(ChatScreen.feedAnimation) { messages.append(ChatMessage(id: next, text: text, outgoing: false)) }
     next += 1
     AccessibilityNotification.Announcement("Новое сообщение: \(text)").post()
   }
 
+  /// Страница истории; перед каждым 20-м id — строка-дата (решение 5 плана 19): id −1 − i, не пересекается с сообщениями.
+  /// Страницы `loadOlder()` кратны 20 — дни не рвутся на стыке.
   nonisolated static func history(from start: Int, count: Int) -> [ChatMessage] {
-    (start..<start + count).map { ChatMessage(id: $0, text: text($0), outgoing: $0 % 3 == 0, media: $0 % 7 == 0 ? .photo : .none) }
+    (start..<start + count).flatMap { i -> [ChatMessage] in
+      let m = ChatMessage(id: i, text: text(i), outgoing: i % 3 == 0, media: i % 7 == 0 ? .photo : .none)
+      return i % 20 == 0 ? [ChatMessage(id: -1 - i, text: dateLabel(i), outgoing: false, isDate: true), m] : [m]
+    }
+  }
+
+  /// Подпись дня (решение 5 плана 19): 20 id — один день; последний день начальной истории (1040…, и всё новое) —
+  /// «Сегодня», до него «Вчера», дальше — число и месяц назад от 28 сентября 2026 (полдень UTC — тот же день в зонах
+  /// UTC−11…+11).
+  nonisolated static func dateLabel(_ i: Int) -> String {
+    let daysAgo = (1040 - i) / 20
+    if daysAgo == 0 { return "Сегодня" }
+    if daysAgo == 1 { return "Вчера" }
+    let day = Date(timeIntervalSince1970: 1_790_596_800 - Double(daysAgo) * 86_400)
+    return day.formatted(.dateTime.day().month(.wide).locale(Locale(identifier: "ru_RU")))
   }
 
   /// Начальная история со вкраплённым GIF (id 1058) и кружком-видео (id 1059) — решение 5 плана 17. Не в

@@ -20,6 +20,22 @@ struct BenchList: View {
   var body: some View { List(0..<100_000, estimatedRowHeight: 32) { BenchRow(i: $0) } }
 }
 
+/// Строка ленты для анимированной вставки (решение 1 плана 19): переход — самый внешний модификатор.
+private struct FadeLine: View, Equatable {
+  let id: Int
+  var body: some View { Rectangle(fill: .white).frame(height: id % 2 == 0 ? 30 : 50).transition(.opacity) }
+}
+
+private struct AnimatedFeed: View {
+  var ids: [Int]
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 40) { FadeLine(id: $0) }.defaultScrollAnchor(.bottom)
+  }
+}
+
+/// Часы сцены бенчмарка (класс: UIActor-замыкание clock — Sendable, var не захватить).
+@UIActor private final class ListClock { var now = 0.0 }
+
 /// Свободная функция: XCTestCase не Sendable, в Task { @UIActor } его не захватить.
 private func seconds(_ body: () -> Void) -> Double {
   let t0 = ContinuousClock.now
@@ -108,6 +124,40 @@ final class ListBenchmark: XCTestCase {
       XCTAssertLessThan(median, 0.004, "list 100k a11y: UIActor > 4 ms на кадр прокрутки")
       XCTAssertLessThan(resolve, 0.001, "list 100k a11y: resolve > 1 ms (бюджет main)")
       #endif
+      sem.signal()
+    }
+    sem.wait()
+  }
+
+  /// Подпроект 19 (решение 1): дописка одной строки под анимацией в List 1k, прижатый к низу у низа, — build
+  /// (`setContent` под `withAnimation`: множества вставки, переход строки, записи FLIP окна) + commit (layout, FLIP окна,
+  /// snapshot). Только печать, без assert'а времени и аллокаций; между замерами часы уходят на 1 с — каждая дописка
+  /// стартует с покоя. Проверяется лишь, что путь анимированный: строки окна после дописки едут.
+  func testListInsertAnimated() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      let clock = ListClock()
+      let scene = Scene(viewport: SIMD2(393, 852))
+      scene.clock = { clock.now }
+      var ids = Array(0..<1000)
+      scene.setContent(AnimatedFeed(ids: ids))
+      for _ in 0..<6 { scene.commit() }
+      var times: [Double] = [], allocs: [Int] = []
+      var sliding = 0
+      for k in 0..<42 {
+        ids.append(1000 + k)
+        let feed = AnimatedFeed(ids: ids)
+        let insert = { withAnimation(.linear(duration: 0.3)) { scene.setContent(feed) }; scene.commit() }
+        if k % 2 == 0 { times.append(seconds(insert)) } else { allocs.append(MallocCounter.mallocs(in: insert)) }
+        let list = scene.tree.children(of: scene.tree.children(of: scene.root)[0])[0]
+        sliding = scene.tree.children(of: list).filter { scene.tree.offsets[Int($0)].y != 0 }.count
+        clock.now += 1
+        for _ in 0..<3 { scene.commit() }                                   // анимации доехали
+      }
+      times.sort(); allocs.sort()
+      let median = times[times.count / 2], worst = times[times.count - 1]
+      print("list insert animated: build+layout+snapshot median \(median * 1000) ms, max \(worst * 1000) ms, allocs median \(allocs[allocs.count / 2]) per insert, rows sliding \(sliding)")
+      XCTAssertGreaterThan(sliding, 10, "дописка под анимацией не сдвинула строки окна — бенчмарк мерит не тот путь")
       sem.signal()
     }
     sem.wait()
