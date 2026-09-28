@@ -707,4 +707,42 @@ private struct Flung: View {
   paged.scrollViewWillEndDragging(psv, withVelocity: CGPoint(x: 1, y: 0), targetContentOffset: &p)
   #expect(p == CGPoint(x: 37, y: 0))                                   // страницы — isPagingEnabled (тест выше)
 }
+
+/// Доводка: к 0 или к 180, что ближе.
+private struct Snap180: ScrollTargetBehavior {
+  func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) {
+    target.offset.y = target.offset.y < 90 ? 0 : 180
+  }
+}
+
+private struct Snapping: View {
+  var body: some View { ScrollView { Rectangle(fill: .white).frame(height: 1000) }.scrollTargetBehavior(Snap180()) }
+}
+
+/// Ревью задачи 2, Important 2: отпустил без скорости — UIKit к изменённой цели прыгнул бы; цель — где стоим, а к доводке
+/// едет наша анимация. В окне она асинхронна (фаза animating, её конец — покой; кадры анимации UIKit в тестах не идут),
+/// без окна UIKit доезжает синхронно — видно, куда она едет, и фаза сразу покой.
+@MainActor
+@Test func zeroVelocityReleaseAnimatesToTheResolvedTarget() async throws {
+  for windowed in [false, true] {
+    let (view, scene, loop) = try await host { $0.setContent(Snapping()) }
+    defer { loop.stop() }
+    let w = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+    if windowed { w.isHidden = false; w.addSubview(view) }
+    let sv = try #require(view.scrollViews.values.first)
+    sv.contentOffset = CGPoint(x: 0, y: 120)
+    view.scrollViewWillBeginDragging(sv)
+    var t = sv.contentOffset
+    view.scrollViewWillEndDragging(sv, withVelocity: .zero, targetContentOffset: &t)
+    #expect(t == CGPoint(x: 0, y: 120))                                 // UIKit не прыгает
+    view.scrollViewDidEndDragging(sv, willDecelerate: false)
+    if windowed {
+      #expect(scene.scrollOffsets.phase(sv.id) == .animating && sv.contentOffset.y == 120)
+      view.scrollViewDidEndScrollingAnimation(sv)
+    } else {
+      #expect(sv.contentOffset.y == 180)                                // доводка — к 180
+    }
+    #expect(scene.scrollOffsets.phase(sv.id) == .idle)
+  }
+}
 #endif

@@ -44,13 +44,17 @@ public struct PagingScrollTargetBehavior: ScrollTargetBehavior, Equatable {
 
 /// `.viewAligned` (решение 2 плана 19): у верха видимой части (под верхним отступом) встаёт начало ребёнка контента —
 /// по скорости следующее в её сторону, без скорости ближайшее; в сторону скорости начал нет — цель UIKit. Только у
-/// ScrollView (дети самого скролла — его стек). ponytail: у List ничего не делает — строк за окном UIActor не знает;
-/// апгрейд — точки из RowHeights (prefix) на main.
+/// ScrollView. Дети — у первой ноды с ≥ 2 живыми детьми вниз от скролла через обёртки с одним живым ребёнком (padding,
+/// frame, стеки): `ScrollView { VStack { ForEach … } }` встаёт по карточкам стека, а не по самому стеку. Начало дальше
+/// длины видимой части от цели UIKit не берётся — цель UIKit (высокая карточка не отбрасывает к своему началу). ponytail:
+/// у List ничего не делает — строк за окном UIActor не знает; апгрейд — точки из RowHeights (prefix) на main.
 public struct ViewAlignedScrollTargetBehavior: ScrollTargetBehavior, Equatable {
   public init() {}
   public func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) {
     let m = Int(context.axis.rawValue)
-    let inset = context.axis == .vertical ? context.contentInsets.x : 0
+    let vertical = context.axis == .vertical
+    let inset = vertical ? context.contentInsets.x : 0
+    let extent = context.containerSize[m] - (vertical ? context.contentInsets.x + context.contentInsets.y : 0)
     let p = target.offset[m] + inset, v = context.velocity[m]
     var best: Double?
     for s in context.stops {
@@ -58,7 +62,7 @@ public struct ViewAlignedScrollTargetBehavior: ScrollTargetBehavior, Equatable {
       else if v < 0 { if s <= p, s > (best ?? -.infinity) { best = s } }
       else if abs(s - p) < abs((best ?? .infinity) - p) { best = s }
     }
-    if let best { target.offset[m] = best - inset }
+    if let best, abs(best - p) <= extent { target.offset[m] = best - inset }
   }
 }
 
@@ -629,15 +633,32 @@ extension RenderTree {
     return -top...max(-top, Double(sp.contentSize[m]) - Double(frames[Int(s)].size[m]) + bottom)
   }
 
-  /// Точки `.viewAligned` (решение 2 плана 19): начала детей скролла s по его оси в координатах контента (скролл сам —
-  /// стек), без призраков. У List — пусто. Без аллокаций, если у `out` хватает capacity.
+  /// Точки `.viewAligned` (решение 2 плана 19): от скролла s вниз через обёртки с одним живым ребёнком (padding, frame,
+  /// стеки) до первой ноды с ≥ 2 живыми детьми (скролл сам — стек) — начала её живых детей по оси скролла в координатах
+  /// контента. Такой ноды нет (один лист, List) — пусто. Без аллокаций, если у `out` хватает capacity.
   func scrollStops(_ s: Int32, into out: inout ContiguousArray<Double>) {
     out.removeAll(keepingCapacity: true)
     let m = Int(scroll(s).axis.rawValue)
-    var c = nodes[Int(s)].firstChild
-    guard c == RenderTree.none || nodes[Int(c)].kind != .list else { return }
+    var n = s, base = 0.0
+    while true {
+      var only = RenderTree.none, live = 0
+      var c = nodes[Int(n)].firstChild
+      while c != RenderTree.none && live < 2 {
+        if !nodes[Int(c)].flags.contains(.ghost) { only = c; live += 1 }
+        c = nodes[Int(c)].nextSibling
+      }
+      if live >= 2 { break }
+      guard live == 1 else { return }
+      switch nodes[Int(only)].kind {
+      case .padding, .frame, .zstack, .hstack, .vstack: break
+      default: return
+      }
+      base += Double(frames[Int(only)].origin[m])
+      n = only
+    }
+    var c = nodes[Int(n)].firstChild
     while c != RenderTree.none {
-      if !nodes[Int(c)].flags.contains(.ghost) { out.append(Double(frames[Int(c)].origin[m])) }
+      if !nodes[Int(c)].flags.contains(.ghost) { out.append(base + Double(frames[Int(c)].origin[m])) }
       c = nodes[Int(c)].nextSibling
     }
   }

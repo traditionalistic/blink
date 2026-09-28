@@ -578,18 +578,35 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   /// Доводка (решение 2 плана 19): цель UIKit — по поведению скролла из реестра сцены, синхронно (UIKit ждёт). Записи
   /// нет (обычная инерция, пейджинг) или скролла нет в кадре — цель UIKit. UIKit даёт скорость в pt/мс, поведение — pt/с.
+  /// Без скорости по оси UIKit к изменённой цели прыгает, а не едет: цель — где стоим, а к доводке едет наша анимация
+  /// после отпускания (scrollViewDidEndDragging).
   public func scrollViewWillEndDragging(_ v: UIScrollView, withVelocity velocity: CGPoint,
                                         targetContentOffset t: UnsafeMutablePointer<CGPoint>) {
     guard let v = v as? BlinkScrollView, let scene, let entry = scene.scrollTargets.withLock({ $0[v.id] }),
           let info = scene.source.scrolls.first(where: { $0.id == v.id }) else { return }
-    let r = ScrollTargetResolver.resolve(entry, info, proposed: SIMD2(Double(t.pointee.x), Double(t.pointee.y)),
-                                         velocity: SIMD2(Double(velocity.x), Double(velocity.y)) * 1000)
-    t.pointee = CGPoint(x: r.x, y: r.y)
+    let m = Int(info.axis.rawValue)
+    let proposed = SIMD2(Double(t.pointee.x), Double(t.pointee.y))
+    let speed = SIMD2(Double(velocity.x), Double(velocity.y)) * 1000
+    let r = ScrollTargetResolver.resolve(entry, info, proposed: proposed, velocity: speed)
+    if speed[m] == 0 && abs(r[m] - proposed[m]) >= 0.5 {
+      v.snapTarget = CGPoint(x: r.x, y: r.y)
+      t.pointee = v.contentOffset
+    } else {
+      t.pointee = CGPoint(x: r.x, y: r.y)
+    }
   }
 
+  /// Отпустил: с инерцией — decelerating; без неё — покой, а отложенная доводка без скорости едет анимацией (фаза
+  /// animating, конец — scrollViewDidEndScrollingAnimation; палец её перехватывает, как нашу анимированную прокрутку).
   public func scrollViewDidEndDragging(_ v: UIScrollView, willDecelerate: Bool) {
     guard let v = v as? BlinkScrollView, let scene else { return }
-    setPhase(v, willDecelerate ? .decelerating : .idle, scene)
+    let snap = v.snapTarget
+    v.snapTarget = nil
+    guard let snap, !willDecelerate else { setPhase(v, willDecelerate ? .decelerating : .idle, scene); return }
+    v.setContentOffset(snap, animated: true)
+    // Без окна UIKit доезжает синхронно и конца не шлёт — сразу покой.
+    let arrived = abs(snap.x - v.contentOffset.x) < 0.5 && abs(snap.y - v.contentOffset.y) < 0.5
+    setPhase(v, arrived ? .idle : .animating, scene)
   }
 
   /// Только из инерции: палец или наша анимация, её прервавшие, уже сменили фазу — поздний конец её не перебивает.
@@ -598,6 +615,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     setPhase(v, .idle, scene)
   }
 
+  /// Конец анимации: фаза animating (наш запрос или доводка без скорости) → покой; конец нашего запроса — ещё и доводка
+  /// UIActor'а к строке.
   public func scrollViewDidEndScrollingAnimation(_ v: UIScrollView) {
     guard let v = v as? BlinkScrollView, let scene else { return }
     if scene.scrollOffsets.phase(v.id) == .animating { setPhase(v, .idle, scene) }
@@ -942,6 +961,8 @@ public final class BlinkScrollView: UIScrollView {
   var requestAnimating = false
   /// Номер последней исполненной программной прокрутки без анимации (решение I2 финальной волны плана 13).
   var jump: UInt32 = 0
+  /// Доводка, отложенная до отпускания пальца без скорости (решение 2 плана 19): едет анимацией в scrollViewDidEndDragging.
+  var snapTarget: CGPoint?
   /// Зеркало меняет геометрию (решение C1 финальной волны плана 13): scrollViewDidScroll молчит — зажим UIKit уходит
   /// одним отчётом после записи смещения, с уже применённой поправкой.
   var mirroring = false

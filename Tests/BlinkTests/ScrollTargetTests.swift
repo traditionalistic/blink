@@ -58,6 +58,49 @@ private struct Cards: View {
   #expect(try resolve(late, SIMD2(0, 130), velocity: 500) == SIMD2(0, 200))
 }
 
+/// Карточки 100 pt в `VStack(spacing: 8)` под `.padding(20)` — контент одной обёрткой.
+private struct Stacked: View {
+  var body: some View {
+    ScrollView { VStack(spacing: 8) { ForEach(0..<10) { _ in Rectangle(fill: .white).frame(height: 100) } }.padding(20) }
+      .scrollTargetBehavior(.viewAligned)
+  }
+}
+
+/// Контент — один высокий лист; или высокая карточка между короткими.
+private struct Tall: View {
+  var single: Bool
+  var body: some View {
+    let s = ScrollView {
+      if single {
+        Rectangle(fill: .white).frame(height: 3000)
+      } else {
+        VStack(spacing: 0) {
+          Rectangle(fill: .white).frame(height: 100)
+          Rectangle(fill: .white).frame(height: 3000)
+          Rectangle(fill: .white).frame(height: 100)
+        }
+      }
+    }
+    return s.scrollTargetBehavior(.viewAligned)
+  }
+}
+
+/// Ревью задачи 2, Important 1: точки — дети первой ноды с ≥ 2 живыми детьми под обёртками (VStack под padding), в
+/// координатах контента; начало дальше экрана от цели UIKit не берётся — высокий контент не отбрасывает к началу.
+@Test @UIActor func viewAlignedLooksThroughWrappersAndSkipsFarEdges() throws {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Stacked()); s.commit()                                           // начала 20, 128, 236, 344…
+  #expect(try resolve(s, SIMD2(0, 300), velocity: 500) == SIMD2(0, 344))
+  #expect(try resolve(s, SIMD2(0, 300), velocity: -500) == SIMD2(0, 236))
+  #expect(try resolve(s, SIMD2(0, 300)) == SIMD2(0, 344))
+  for single in [true, false] {
+    let t = Scene(viewport: SIMD2(100, 100))
+    t.setContent(Tall(single: single)); t.commit()
+    #expect(try resolve(t, SIMD2(0, 1500)) == SIMD2(0, 1500))
+    #expect(try resolve(t, SIMD2(0, 1500), velocity: 500) == SIMD2(0, 1500))
+  }
+}
+
 private struct SnappedList: View {
   var ids: [Int]
   var body: some View {
