@@ -251,6 +251,15 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     finish(e)
   }
 
+  /// Paint с id градиента таблицы дерева (решение 4 плана 19): многоцветный или радиальный градиент view интернируется
+  /// здесь — во время прохода дерево у Reconciler'а. nil — paint как есть (два цвета или без градиента).
+  mutating func withGradient(_ p: PaintProps, _ gradient: _GradientEntry?) -> PaintProps {
+    guard let gradient else { return p }
+    var p = p
+    p.gradient = tree.internGradient(gradient)
+    return p
+  }
+
   /// Контейнер с нодой kind: content ложится под неё.
   mutating func container<V: View, C: View>(_: V.Type, kind: NodeKind, layout: LayoutProps? = nil, paint: PaintProps? = nil, content: C) {
     let (e, created) = match(V.self, node: kind) { nil }

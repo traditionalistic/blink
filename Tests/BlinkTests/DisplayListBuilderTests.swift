@@ -17,7 +17,7 @@ private func snapshot(_ paint: PaintProps, opacity: Float = 1,
   #expect(list.rects.count == 1 && list.items.count == 1)
   let r = list.rects[0]
   #expect(r.origin == SIMD2(1, 2) && r.size == SIMD2(30, 40) && r.radii == SIMD4(repeating: 4))
-  #expect(r.color0 == SIMD4(1, 0, 0, 0.4) && r.color1 == r.color0 && r.gradientAxis == 0)
+  #expect(r.color0 == SIMD4(1, 0, 0, 0.4) && r.color1 == r.color0 && r.style == 0)
   #expect(r.borderColor == SIMD4(1, 1, 1, 0.5) && r.borderWidth == 2 && r.blur == 0)
 }
 
@@ -28,7 +28,7 @@ private func snapshot(_ paint: PaintProps, opacity: Float = 1,
   DisplayListBuilder.build(s, into: &list)
   #expect(list.rects.count == 2)
   #expect(list.rects[0].blur == 3 && list.rects[0].origin == SIMD2(1, 4) && list.rects[0].color0 == SIMD4(0, 0, 0, 0.5))
-  #expect(list.rects[1].blur == 0 && list.rects[1].gradientAxis == 2 && list.rects[1].color1 == SIMD4(0, 0, 0, 1))
+  #expect(list.rects[1].blur == 0 && list.rects[1].style == 2 && list.rects[1].color1 == SIMD4(0, 0, 0, 1))
 }
 
 @Test func invisibleFillWithShadowOnlyEmitsShadow() {

@@ -72,7 +72,7 @@ private let blue = SIMD4<Float>(0, 0, 1, 1)
 @Test func borderAndGradientRender() throws {
   let px = try PixelHarness.render(size: (32, 32)) { l in
     l.addRect(RectInstance(origin: .zero, size: SIMD2(32, 32), color0: red, color1: blue,
-                           borderColor: SIMD4(0, 1, 0, 1), borderWidth: 4, gradientAxis: 1))
+                           borderColor: SIMD4(0, 1, 0, 1), borderWidth: 4, style: 1))
   }
   #expect(near(px[1, 16], 0, 255, 0))          // border
   #expect(near(px[6, 16], 255, 0, 0, tol: 60)) // left: near red
@@ -114,7 +114,7 @@ private let blue = SIMD4<Float>(0, 0, 1, 1)
 
 @Test func verticalGradientRenders() throws {
   let px = try PixelHarness.render(size: (32, 32)) { l in
-    l.addRect(RectInstance(origin: .zero, size: SIMD2(32, 32), color0: red, color1: blue, gradientAxis: 2))
+    l.addRect(RectInstance(origin: .zero, size: SIMD2(32, 32), color0: red, color1: blue, style: 2))
   }
   #expect(near(px[16, 3], 255, 0, 0, tol: 60))    // t = 3.5/32 → r ≈ 227
   #expect(near(px[16, 28], 0, 0, 255, tol: 60))   // t = 28.5/32 → b ≈ 227

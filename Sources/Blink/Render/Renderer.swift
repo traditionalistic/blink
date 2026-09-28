@@ -58,6 +58,10 @@ public final class Renderer: @unchecked Sendable {
   private let quads: RingBuffer
   private let affines: RingBuffer
   private let shapes: RingBuffer
+  /// Буфер стопов градиентов (решение 4 плана 19) и его таблица: новый — только когда таблица кадра сменилась
+  /// (`gradientStops`). Не кольцо: прежний держат командные буферы в полёте (retained references), пока не отработают.
+  private var stops: MTLBuffer
+  private var stopsCount = 0
   public let textures: TextureTable
   /// Внутри — несинхронизированные словари (кэш глифов, состояния картинок), которые мутирует `nextFrame`
   /// поставщика кадров: ресурсы одного Renderer'а ведёт не больше одного FrameSource одновременно.
@@ -76,6 +80,7 @@ public final class Renderer: @unchecked Sendable {
     let quads: MTLBuffer
     let transforms: MTLBuffer
     let shapes: MTLBuffer
+    let stops: MTLBuffer
   }
 
   public init(context: MetalContext) throws {
@@ -131,6 +136,7 @@ public final class Renderer: @unchecked Sendable {
     quads = RingBuffer(device: d, label: "quads", initialLength: 4096 * MemoryLayout<QuadInstance>.stride)
     affines = RingBuffer(device: d, label: "transforms", initialLength: 256 * MemoryLayout<Affine2D>.stride)
     shapes = RingBuffer(device: d, label: "shapes", initialLength: 64 * MemoryLayout<ShapeClip>.stride)
+    stops = d.makeBuffer(length: MemoryLayout<GradientStop>.stride, options: .storageModeShared)!   // пустая таблица
     textures = TextureTable(device: d)
     glyphs = GlyphAtlas(device: d, textures: textures)
     images = ImageStore(device: d, textures: textures)
@@ -161,7 +167,8 @@ public final class Renderer: @unchecked Sendable {
   public func encode(_ frame: FrameBatches, uniforms u: Uniforms, into commandBuffer: MTLCommandBuffer,
                      target: MTLTexture, clear: RGBA) {
     let buffers = FrameBuffers(rects: rects.write(frame.rects), quads: quads.write(frame.quads),
-                               transforms: affines.write(frame.transforms), shapes: shapes.write(frame.shapes))
+                               transforms: affines.write(frame.transforms), shapes: shapes.write(frame.shapes),
+                               stops: gradientStops(frame.gradients))
     layerTextures.removeAll(keepingCapacity: true)
     var i = 0
     while i < frame.layers.count { layerTextures.append(nil); i += 1 }
@@ -183,6 +190,23 @@ public final class Renderer: @unchecked Sendable {
     }
     layerTextures.removeAll(keepingCapacity: true)
     pool.endFrame()
+  }
+
+  /// Буфер стопов таблицы g (решение 4 плана 19). Тот же, если в нём та же таблица: сравнение по длине и байтам —
+  /// одинаковой длины бывают таблицы разных деревьев (сцена сменилась, тесты с общим Renderer'ом); таблица мала.
+  /// Иначе — новый буфер (аллокация только при смене таблицы).
+  // ponytail: сравнение — O(таблицы) на кадр (сотни градиентов — единицы мкс). Апгрейд, если таблицы вырастут: номер
+  // поколения таблицы (дерево + счётчик) в snapshot и сравнение по нему.
+  private func gradientStops(_ g: ContiguousArray<GradientStop>) -> MTLBuffer {
+    let bytes = g.count * MemoryLayout<GradientStop>.stride
+    guard bytes > 0 else { return stops }   // таблица пуста — шейдер стопы не читает
+    return g.withUnsafeBytes { src in
+      let base = src.baseAddress!
+      guard g.count != stopsCount || memcmp(stops.contents(), base, bytes) != 0 else { return stops }
+      stops = context.device.makeBuffer(bytes: base, length: bytes, options: .storageModeShared)!
+      stopsCount = g.count
+      return stops
+    }
   }
 
   /// Проход сегмента (решение 2 плана 12): цель — кадр (слой 0) или текстура слоя; uniforms — кусок экрана цели.
@@ -208,7 +232,7 @@ public final class Renderer: @unchecked Sendable {
       color = t.texture
       depth = t.depth!
       size = t.size
-      uu = Uniforms(viewport: rect.size, scale: u.scale, origin: rect.origin)
+      uu = Uniforms(viewport: rect.size, scale: u.scale, origin: rect.origin, scene: u.scene)   // сцена — кадра
       pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
     }
     pass.colorAttachments[0].texture = color
@@ -225,6 +249,7 @@ public final class Renderer: @unchecked Sendable {
     enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 1)   // пиксель и сдвиг для формы clip'а
     enc.setVertexBuffer(b.transforms, offset: 0, index: 3)
     enc.setFragmentBuffer(b.shapes, offset: 0, index: 4)
+    enc.setFragmentBuffer(b.stops, offset: 0, index: 5)   // стопы rect'ам; композит слоя кладёт сюда Sampling (.rect)
     var k = Int(seg.transparentStart)
     while k < Int(seg.transparentEnd) {   // таблица текстур — только проходам с квадами
       if frame.transparent[k].kind == .quad { bindTextures(enc); break }
@@ -275,6 +300,7 @@ public final class Renderer: @unchecked Sendable {
         case .rect:
           enc.setRenderPipelineState(rectBlend)
           enc.setVertexBuffer(b.rects, offset: 0, index: 0); enc.setFragmentBuffer(b.rects, offset: 0, index: 0)
+          enc.setFragmentBuffer(b.stops, offset: 0, index: 5)   // после композита слоя там его Sampling
         case .quad:
           enc.setRenderPipelineState(quadBlend)
           enc.setVertexBuffer(b.quads, offset: 0, index: 0); enc.setFragmentBuffer(b.quads, offset: 0, index: 0)

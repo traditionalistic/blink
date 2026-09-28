@@ -69,7 +69,7 @@
 @frozen public struct PaintProps: Equatable, Sendable {
   public var radii: SIMD4<Float>        // tl, tr, br, bl
   public var fill: RGBA
-  public var fill2: RGBA                // конец градиента, если gradientAxis != 0
+  public var fill2: RGBA                // конец градиента, если gradientAxis != 0 (у таблицы — последний стоп)
   public var borderColor: RGBA
   public var shadowColor: RGBA
   public var shadowOffset: SIMD2<Float>
@@ -77,7 +77,8 @@
   public var shadowBlur: Float          // > 0 включает тень
   public var opacity: Float             // умножается на альфу примитивов поддерева (спек §6, v1)
   /// 0 нет, 1 горизонтально, 2 вертикально (fill → fill2); 3 — угловой градиент обводки (решение 2 плана 17):
-  /// borderColor на 3 часах (+x) → fill2 по часовой, как у SwiftUI; заливка — fill как есть.
+  /// borderColor на 3 часах (+x) → fill2 по часовой, как у SwiftUI; заливка — fill как есть; 4 — радиальный заливки
+  /// (решение 4 плана 19): стопы и параметры — в таблице `gradient`; без неё — fill → fill2 до вписанного круга.
   public var gradientAxis: UInt8
   public var clipsChildren: Bool        // clip поддерева по собственному frame и форме radii (скруглённый край — SDF, план 11)
   /// Края, где заливка и подложка тянутся до края экрана, если нода его касается (решение 3 плана 14); [] — нет.
@@ -115,20 +116,35 @@
   /// Дуга (`Circle().trim(from:to:)`, решение 2 плана 17): доли окружности по часовой от 3 часов (+x), как у SwiftUI;
   /// `trimTo − trimFrom < 1` рисует только клин [trimFrom, trimTo]. `trimTo` анимируется (кольцо прогресса),
   /// `trimFrom` — нет. Эти два поля растят stride с 128 до 144 (решение контроллера до исполнения, Global Constraints
-  /// плана 17): size 136 (свободный байт после safeAreaEdges занял centeredStroke), 8 байт хвоста — паддинг.
+  /// плана 17): size 136 (свободный байт после safeAreaEdges занял centeredStroke), 8 байт хвоста — паддинг (5 из них
+  /// заняли `gradient`/`gradientFlags`, решение 4 плана 19: size 141).
   // ponytail: stride 144 (+12.5% к копиям paint в snapshot/declarative/anim, ~3–9% на Mac-BENCH, ≤ 0.01 мс на 2k нод).
   // Апгрейд, если BENCH на устройстве упрётся в бюджет: упаковать в UInt16 fixed-point сразу три поля — trimFrom/trimTo
   // (unorm), hitDuration (мс), backdropSaturation (×1000) — с вычисляемыми Float-свойствами (size 128); цена —
   // квантование trimTo в анимации. Если PaintProps вырастет снова — боковая таблица hit* (10 байт) вне paint.
   public var trimFrom: Float
   public var trimTo: Float
+  /// Градиент таблицы дерева (решение 4 плана 19): id из `RenderTree.internGradient` — индекс заголовка в
+  /// `RenderTree.gradients` + 1; 0 — нет (два цвета — `fill`/`fill2`). Стопы заменяют fill → fill2 (у углового —
+  /// borderColor → fill2), вид — `gradientAxis`; не анимируется. В хвостовом паддинге (stride 144).
+  public var gradient: Int32
+  /// `GradientFlag`: пространство сцены у линейного, круглые концы дуги. В хвостовом паддинге.
+  public var gradientFlags: UInt8
+  /// Биты — те же, что у `RectInstance.style` (DisplayListBuilder кладёт их как есть).
+  public enum GradientFlag {
+    /// Линейный по точке в сцене на весь её размер, а не по рамке ноды (`LinearGradient(space: .scene)`).
+    public static let scene: UInt8 = 8
+    /// Круглые концы дуги (`StrokeStyle(lineCap: .round)`): диски радиуса borderWidth/2 на средней линии кольца.
+    public static let roundCap: UInt8 = 16
+  }
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,
               borderColor: RGBA = .clear, borderWidth: Float = 0,
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
               opacity: Float = 1, clipsChildren: Bool = false, safeAreaEdges: Edge.Set = [], hitID: UInt32 = 0,
               hitMask: GestureMask = [], hitAxis: UInt8 = 0, hitDuration: Float = 0,
               compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1,
-              isCircle: Bool = false, trimFrom: Float = 0, trimTo: Float = 1, centeredStroke: Bool = false) {
+              isCircle: Bool = false, trimFrom: Float = 0, trimTo: Float = 1, centeredStroke: Bool = false,
+              gradient: Int32 = 0, gradientFlags: UInt8 = 0) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
@@ -136,9 +152,10 @@
     self.hitID = hitID; self.hitMask = hitMask; self.hitAxis = hitAxis; self.hitDuration = hitDuration
     self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
     self.backdropSaturation = backdropSaturation; self.isCircle = isCircle; self.trimFrom = trimFrom; self.trimTo = trimTo
+    self.gradient = gradient; self.gradientFlags = gradientFlags
   }
   @inlinable public var hasFill: Bool {
-    fill.a > 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)
+    fill.a > 0 || gradient != 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)
   }
   @inlinable public var hasShadow: Bool { shadowBlur > 0 && shadowColor.a > 0 }
   @inlinable public var isVisible: Bool { hasFill || hasShadow }

@@ -1,15 +1,26 @@
 #include <metal_stdlib>
 using namespace metal;
 
-struct Uniforms { float2 viewport; float scale; float pad; float2 origin; float2 pad2; };
+// scene — размер сцены в points (решение 4 плана 19): у слоя — кадра, не слоя.
+struct Uniforms { float2 viewport; float scale; float pad; float2 origin; float2 scene; };
 
 struct RectInstance {
   float2 origin; float2 size;
   float4 radii;          // tl, tr, br, bl
   float4 color0; float4 color1; float4 borderColor;
-  float borderWidth; float blur; float gradientAxis; float depth;
+  float borderWidth; float blur; uint style; float depth;
   uint transform; uint shape; float trimFrom; float trimTo;
 };
+
+// style (решение 4 плана 19): биты 0–2 — вид градиента (0 нет, 1 по x, 2 по y, 3 угловой рамки, 4 радиальный), бит 3 —
+// линейный в пространстве сцены, бит 4 — круглые концы дуги, биты 8–31 — индекс заголовка в буфере стопов + 1.
+constant uint kGradientKind = 7u;
+constant uint kSceneSpace = 8u;
+constant uint kRoundCap = 16u;
+
+// Запись буфера стопов (решение 4 плана 19): зеркало Swift GradientStop, 32 байта. Заголовок: color — (центр x, центр y
+// в долях рамки, начальный и конечный радиусы в points), location — число стопов; стоп: color premultiplied, location.
+struct GradientStop { float4 color; float location; };
 
 struct QuadInstance {
   float2 origin; float2 size; float2 uv0; float2 uv1;
@@ -79,7 +90,6 @@ static inline float turn_of(float2 p) { return fract(atan2(p.y, p.x) * M_1_PI_F 
 // зазора уже пикселя они почти совпадают, и напротив дуги AA-рампа дала бы «призрак» до 0.5 покрытия. Третья
 // полуплоскость (sm, по биссектрисе дуги) — надмножество узкого клина и подмножество широкого: форму и расстояния у
 // концов не меняет, отрезает только противоположную половину (I1 ревью Task 2 плана 17).
-// ponytail: скругление концов — апгрейд: полукруги радиуса lineWidth/2 в серединах концов кольца.
 static inline float sd_arc(float2 p, float from, float to) {
   float a0 = 2.0 * M_PI_F * from, a1 = 2.0 * M_PI_F * to, am = M_PI_F * (from + to);
   float s0 = dot(p, float2(sin(a0), -cos(a0)));
@@ -106,33 +116,63 @@ static inline float clip_coverage(constant ShapeClip* shapes, uint s, float2 p, 
   return cov;
 }
 
+// Цвет градиента таблицы в доле t (решение 4 плана 19): h — заголовок, за ним стопы; до первого и после последнего —
+// их цвета, между соседними — линейно (premultiplied).
+static inline float4 gradient_at(constant GradientStop* g, uint h, float t) {
+  uint k = h + 1u, last = h + uint(g[h].location);
+  if (t <= g[k].location) return g[k].color;
+  while (k < last && t > g[k + 1u].location) ++k;
+  if (k == last) return g[last].color;
+  return mix(g[k].color, g[k + 1u].color, (t - g[k].location) / max(g[k + 1u].location - g[k].location, 1e-6));
+}
+
+static inline float4 premultiplied(float4 c) { return float4(c.rgb * c.a, c.a); }
+
 fragment float4 rect_fragment(RectVarying in [[stage_in]],
                               constant RectInstance* rects [[buffer(0)]],
                               constant Uniforms& u [[buffer(1)]],
-                              constant ShapeClip* shapes [[buffer(4)]]) {
+                              constant ShapeClip* shapes [[buffer(4)]],
+                              constant GradientStop* stops [[buffer(5)]]) {
   RectInstance r = rects[in.iid];
   float2 halfSize = r.size * 0.5;
-  float d = sd_rounded_box(in.local - halfSize, halfSize, r.radii);
+  float2 p = in.local - halfSize;
+  float d = sd_rounded_box(p, halfSize, r.radii);
   float px = in.px;
 
-  float4 fill = r.color0;
-  float4 border = r.borderColor;
-  if (r.gradientAxis > 2.5) {
-    // Угловой градиент рамки (решение 2 плана 17): от 3 часов по часовой, привязан к форме, а не к дуге (как у
-    // SwiftUI). Заливка остаётся color0 (у обводки — прозрачная).
-    border = mix(r.borderColor, r.color1, turn_of(in.local - halfSize));
-  } else if (r.gradientAxis > 0.5) {
-    float t = r.gradientAxis < 1.5 ? in.local.x / r.size.x : in.local.y / r.size.y;
-    fill = mix(r.color0, r.color1, saturate(t));
+  // Premultiplied до любого смешивания: рамки с заливкой (I2 ревью Task 2 плана 17 — в straight alpha кромка рамки к
+  // прозрачной заливке давала тёмную кайму) и цветов градиента (решение 4 плана 19 — середина к цвету с другой альфой
+  // темнела).
+  float4 fill = premultiplied(r.color0);
+  float4 border = premultiplied(r.borderColor);
+  uint kind = r.style & kGradientKind;
+  if (kind != 0u) {
+    uint table = r.style >> 8;
+    float t;
+    if (kind == 3u) {
+      // Угловой рамки (решение 2 плана 17): от 3 часов по часовой, привязан к форме, а не к дуге (как у SwiftUI).
+      // Заливка остаётся color0 (у обводки — прозрачная).
+      t = turn_of(p);
+    } else if (kind == 4u) {
+      // Радиальный (решение 4 плана 19): центр в долях рамки и радиусы в points — в заголовке таблицы; без таблицы
+      // (императивный paint) — color0 → color1 от центра до вписанного круга.
+      float4 h = table != 0u ? stops[table - 1u].color : float4(0.5, 0.5, 0.0, min(halfSize.x, halfSize.y));
+      t = (length(in.local - h.xy * r.size) - h.z) / max(h.w - h.z, 1e-4);
+    } else {
+      // Линейный: по рамке или по точке в сцене на весь её размер (решение 4 плана 19; точка — как у clip_coverage).
+      bool scene = (r.style & kSceneSpace) != 0u;
+      float2 q = scene ? in.position.xy / u.scale + u.origin : in.local;
+      float2 extent = scene ? u.scene : r.size;
+      t = kind == 1u ? q.x / extent.x : q.y / extent.y;
+    }
+    t = saturate(t);
+    // Таблица: стопы вместо пары цветов, color1.a — opacity (решение 4 плана 19). Два цвета — к color1.
+    float4 c = table != 0u ? gradient_at(stops, table - 1u, t) * r.color1.a
+                           : mix(kind == 3u ? border : fill, premultiplied(r.color1), t);
+    if (kind == 3u) border = c; else fill = c;
   }
   if (kOpaque) {
     return float4(fill.rgb, 1.0);                 // без AA и без blending, см. ponytail в Renderer
   }
-  // Premultiplied до смешивания рамки с заливкой (I2 ревью Task 2 плана 17): в straight alpha кромка рамки к прозрачной
-  // заливке тянула rgb к чёрному и потом ещё раз умножалась на альфу — тёмная кайма по внутреннему краю обводки.
-  // ponytail: цвета градиентов (mix выше) смешиваются в straight alpha — градиент к цвету с другой альфой темнеет в
-  // середине. Апгрейд — premultiply color0/color1/borderColor до mix градиента.
-  fill.rgb *= fill.a; border.rgb *= border.a;
 
   float alpha;
   if (r.blur > 0.0) {
@@ -153,7 +193,16 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
   float from = saturate(r.trimFrom), to = saturate(r.trimTo);
   float span = to - from;
   if (span < 1.0 - px / (4.0 * M_PI_F * min(halfSize.x, halfSize.y))) {   // дуга: у обводки — дуга кольца, у заливки — сектор (ponytail)
-    alpha = span > 0.0 ? alpha * saturate(0.5 - sd_arc(in.local - halfSize, from, to) / px) : 0.0;
+    float arc = span > 0.0 ? saturate(0.5 - sd_arc(p, from, to) / px) : 0.0;
+    // Круглые концы (решение 4 плана 19): диски радиуса borderWidth/2 на средней линии кольца в концах дуги; покрытие —
+    // максимум клина и дисков. Диски лежат в кольце — форма (alpha выше) их не режет.
+    if (span > 0.0 && (r.style & kRoundCap) != 0u && r.borderWidth > 0.0) {
+      float w = r.borderWidth * 0.5, rc = min(halfSize.x, halfSize.y) - w;
+      float a0 = 2.0 * M_PI_F * from, a1 = 2.0 * M_PI_F * to;
+      float cap = min(length(p - rc * float2(cos(a0), sin(a0))), length(p - rc * float2(cos(a1), sin(a1)))) - w;
+      arc = max(arc, saturate(0.5 - cap / px));
+    }
+    alpha *= arc;
   }
   if (r.shape != 0u) alpha *= clip_coverage(shapes, r.shape, in.position.xy / u.scale + u.origin, u.scale);
   return fill * alpha;                            // premultiplied

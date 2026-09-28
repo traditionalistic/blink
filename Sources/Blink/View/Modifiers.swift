@@ -19,9 +19,12 @@ public struct _FrameModifier<Content: View>: PrimitiveView {
 
 public struct _GroupModifier<Content: View>: PrimitiveView {
   let paint: PaintProps
+  /// Многоцветный или радиальный градиент заливки до интернирования (решение 4 плана 19); nil — нет.
+  var gradient: _GradientEntry? = nil
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    r.container(Self.self, kind: .zstack, paint: view.paint, content: view.content)
+    let paint = r.withGradient(view.paint, view.gradient)
+    r.container(Self.self, kind: .zstack, paint: paint, content: view.content)
   }
 }
 
@@ -47,7 +50,7 @@ extension _GroupModifier {
     }
     var merged = paint
     merged.shadowColor = color; merged.shadowBlur = radius; merged.shadowOffset = SIMD2(x, y)
-    let inner = _GroupModifier<Content>(paint: merged, content: content)
+    let inner = _GroupModifier<Content>(paint: merged, gradient: gradient, content: content)
     return _GroupModifier<Self>(paint: PaintProps(), content: inner)
   }
 }
@@ -254,12 +257,19 @@ extension View {
           content: self)
   }
 
-  /// Линейный градиент под содержимым по его рамке (решение 1 плана 17): те же `fill`/`fill2` + `gradientAxis`,
-  /// что рендер уже умеет рисовать (`PaintProps`, RectInstance в Shaders.metal).
+  /// Линейный градиент под содержимым по его рамке (решение 1 плана 17) или по сцене (`space: .scene`, решение 4
+  /// плана 19): два цвета — `fill`/`fill2` + `gradientAxis`, больше — таблица дерева.
   public func background(_ gradient: LinearGradient, cornerRadius: Float = 0) -> _GroupModifier<Self> {
-    .init(paint: PaintProps(fill: gradient.colors[0], fill2: gradient.colors[1], gradientAxis: gradient.axis.rawValue + 1,
-                            radii: SIMD4(repeating: cornerRadius)),
-          content: self)
+    var p = PaintProps(radii: SIMD4(repeating: cornerRadius))
+    let entry = gradient.paint(&p)
+    return .init(paint: p, gradient: entry, content: self)
+  }
+
+  /// Радиальный градиент под содержимым по его рамке (решение 4 плана 19): центр — в долях рамки.
+  public func background(_ gradient: RadialGradient, cornerRadius: Float = 0) -> _GroupModifier<Self> {
+    var p = PaintProps(radii: SIMD4(repeating: cornerRadius))
+    let entry = gradient.paint(&p)
+    return .init(paint: p, gradient: entry, content: self)
   }
 
   /// Тень (как `.shadow(color:radius:x:y:)` у SwiftUI, решение 1 плана 17): своя обёртка `_GroupModifier` с

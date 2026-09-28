@@ -21,9 +21,12 @@ import simd
   public var borderColor: SIMD4<Float> // 64
   public var borderWidth: Float        // 80
   public var blur: Float               // 84  > 0: это тень, ширина размытия
-  /// 0 нет, 1 горизонтально, 2 вертикально (color0 → color1 по заливке); 3 — угловой градиент рамки (решение 2
-  /// плана 17): borderColor на 3 часах (+x) → color1 по часовой, как у SwiftUI.
-  public var gradientAxis: Float       // 88
+  /// Вид градиента и флаги (решение 4 плана 19). Биты 0–2 — вид: 0 нет, 1 горизонтально, 2 вертикально (color0 → color1
+  /// по заливке), 3 — угловой рамки (решение 2 плана 17: borderColor на 3 часах (+x) → color1 по часовой, как у
+  /// SwiftUI), 4 — радиальный заливки (только таблица). Бит 3 — линейный в пространстве сцены (`Uniforms.scene`), бит 4 —
+  /// круглые концы дуги. Биты 8–31 — индекс заголовка градиента в буфере стопов + 1 (id таблицы дерева); 0 — два цвета.
+  /// С таблицей стопы (premultiplied) заменяют пару цветов, а color1 — множитель (1, 1, 1, opacity).
+  public var style: UInt32             // 88
   public var depth: Float              // 92  0 = ближе к зрителю, 1 = дальше
   public var transform: UInt32         // 96  индекс в FrameBatches.transforms (решение 4 плана 8), 0 — тождество
   /// Индекс формы clip'а в FrameBatches.shapes (решение 2 плана 11); 0 — формы нет. Ставит DisplayList.
@@ -35,11 +38,11 @@ import simd
   /// `shape` не параметр: DisplayList.addRect всегда его переопределяет (решение M4 финальной волны плана 11).
   public init(origin: SIMD2<Float>, size: SIMD2<Float>, radii: SIMD4<Float> = .zero,
               color0: SIMD4<Float>, color1: SIMD4<Float>? = nil, borderColor: SIMD4<Float> = .zero,
-              borderWidth: Float = 0, blur: Float = 0, gradientAxis: Float = 0, depth: Float = 0,
+              borderWidth: Float = 0, blur: Float = 0, style: UInt32 = 0, depth: Float = 0,
               transform: UInt32 = 0, trimFrom: Float = 0, trimTo: Float = 1) {
     self.origin = origin; self.size = size; self.radii = radii
     self.color0 = color0; self.color1 = color1 ?? color0; self.borderColor = borderColor
-    self.borderWidth = borderWidth; self.blur = blur; self.gradientAxis = gradientAxis; self.depth = depth
+    self.borderWidth = borderWidth; self.blur = blur; self.style = style; self.depth = depth
     self.transform = transform; self.trimFrom = trimFrom; self.trimTo = trimTo
   }
 }
@@ -91,14 +94,25 @@ import simd
 }
 
 /// 32 байта. viewport — размер цели в points, origin — её левый верхний угол на экране (решение 4 плана 12: слой рисует
-/// свой кусок экрана в свою текстуру в экранных координатах), scale = pixels per point.
+/// свой кусок экрана в свою текстуру в экранных координатах), scale = pixels per point. scene — размер сцены в points
+/// (решение 4 плана 19, градиент сцены): у прохода кадра — его viewport, у слоя — viewport кадра.
 @frozen public struct Uniforms: Sendable {
   public var viewport: SIMD2<Float>       // 0
   public var scale: Float                 // 8
   public var _pad: Float = 0              // 12
   public var origin: SIMD2<Float>         // 16
-  public var _pad2: SIMD2<Float> = .zero  // 24
-  public init(viewport: SIMD2<Float>, scale: Float, origin: SIMD2<Float> = .zero) {
-    self.viewport = viewport; self.scale = scale; self.origin = origin
+  public var scene: SIMD2<Float>          // 24
+  public init(viewport: SIMD2<Float>, scale: Float, origin: SIMD2<Float> = .zero, scene: SIMD2<Float>? = nil) {
+    self.viewport = viewport; self.scale = scale; self.origin = origin; self.scene = scene ?? viewport
   }
+}
+
+/// Запись буфера стопов (решение 4 плана 19, `RenderTree.gradients`): зеркало `GradientStop` в Shaders.metal, 32 байта.
+/// Градиент — заголовок и за ним его стопы: у заголовка color — (центр x, центр y в долях рамки, начальный и конечный
+/// радиусы в points; у линейного и углового — 0), location — число стопов; у стопа color — premultiplied, location —
+/// доля в [0, 1], не убывает.
+@frozen public struct GradientStop: Equatable, Sendable {
+  public var color: SIMD4<Float>          // 0
+  public var location: Float              // 16
+  public init(color: SIMD4<Float>, location: Float) { self.color = color; self.location = location }
 }

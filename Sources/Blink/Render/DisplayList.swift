@@ -63,6 +63,9 @@ public struct DisplayList: Sendable {
   public var nextImageFrame = Double.infinity
   /// Видео этого кадра (id VideoRegistry, решение 4 плана 17): SnapshotSource спрашивает их о новом кадре на каждом vsync.
   public internal(set) var videos: ContiguousArray<UInt32> = []
+  /// Таблица градиентов snapshot'а (решение 4 плана 19): ссылка, шейдеру — буфером стопов.
+  /// `RectInstance.style` — id в ней.
+  public internal(set) var gradients: ContiguousArray<GradientStop> = []
 
   /// Слои кадра (решение 1 плана 12): 0 — сам кадр.
   public private(set) var layers: ContiguousArray<Layer> = [.frame]

@@ -42,6 +42,8 @@ public struct FrameBatches: Sendable {
   public internal(set) var transparent: ContiguousArray<Batch> = []
   public internal(set) var transforms: ContiguousArray<Affine2D> = []
   public internal(set) var shapes: ContiguousArray<ShapeClip> = []
+  /// Таблица градиентов кадра (решение 4 плана 19): ссылка на `DisplayList.gradients`; Renderer — буфером стопов.
+  public internal(set) var gradients: ContiguousArray<GradientStop> = []
   public internal(set) var layers: ContiguousArray<DisplayList.Layer> = []
   /// Живой слой (решение 2 плана 12): непустая рамка, живой родитель, композит не под пустым clip'ом. Слой 0 — всегда.
   public internal(set) var live: ContiguousArray<Bool> = []
@@ -82,8 +84,9 @@ public enum BatchBuilder {
   /// transforms — `DisplayList.transforms`.
   /// С формой clip'а — в прозрачный проход: край формы сглажен blending'ом (решение 2 плана 11).
   /// С дугой (trim, решение 2 плана 17) — тоже: непрозрачный шейдер выходит до маски дуги и залил бы весь rect.
+  /// С таблицей градиента (решение 4 плана 19, `style` ≥ 256) — тоже: непрозрачность стопов здесь не проверить.
   static func isOpaque(_ r: RectInstance, _ transforms: ContiguousArray<Affine2D>) -> Bool {
-    guard r.color0.w >= 1 && (r.gradientAxis == 0 || r.color1.w >= 1)
+    guard r.color0.w >= 1 && (r.style & 7 == 0 || r.color1.w >= 1) && r.style >> 8 == 0
       && r.borderWidth == 0 && r.blur == 0 && r.radii == .zero && r.shape == 0
       && r.trimFrom <= 0 && r.trimTo >= 1 else { return false }
     if r.transform == 0 { return true }
@@ -99,6 +102,7 @@ public enum BatchBuilder {
     out.clips.append(contentsOf: list.clips)
     out.transforms.append(contentsOf: list.transforms)
     out.shapes.append(contentsOf: list.shapes)
+    out.gradients = list.gradients
     out.layers.append(contentsOf: list.layers)
     let n = list.items.count
     let scale = 1 / Float(n + 1)

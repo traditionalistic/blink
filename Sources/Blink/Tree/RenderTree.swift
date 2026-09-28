@@ -157,6 +157,13 @@ public struct RenderTree: Sendable {
   var islandNodes: [UInt32: Int32] = [:]
   var islandSizes: [UInt32: SIMD2<Float>] = [:]
 
+  /// Таблица градиентов (решение 4 плана 19): заголовок и стопы каждого градиента подряд (`GradientStop`); id — индекс
+  /// заголовка + 1 (`PaintProps.gradient`). Snapshot берёт её ссылкой (COW), шейдер — буфером стопов.
+  /// ponytail: таблица только растёт — градиенты ушедших нод не освобождаются. Апгрейд, если поток разных градиентов
+  /// упрётся в память: счёт ссылок по id в setPaint/removeSubtree и сжатие с перенумерацией paint.
+  public internal(set) var gradients: ContiguousArray<GradientStop> = []
+  var gradientIDs: [_GradientEntry: Int32] = [:]
+
   public init() {}
 
   /// Живых нод.
@@ -645,13 +652,30 @@ public struct RenderTree: Sendable {
     markNeedsLayout(i)
   }
 
+  /// id градиента в таблице (решение 4 плана 19): тот же градиент — тот же id; новый — заголовок и стопы (premultiplied)
+  /// в конец. id — биты 8–31 `RectInstance.style`.
+  public mutating func internGradient(_ g: _GradientEntry) -> Int32 {
+    if let id = gradientIDs[g] { return id }
+    precondition(gradients.count + g.stops.count < 1 << 24, "таблица градиентов: id не влезает в 24 бита style")
+    let id = Int32(gradients.count + 1)
+    gradients.append(GradientStop(color: g.radial, location: Float(g.stops.count)))
+    var k = 0
+    while k < g.stops.count {
+      let c = g.stops[k].color
+      gradients.append(GradientStop(color: SIMD4(c.r * c.a, c.g * c.a, c.b * c.a, c.a), location: g.stops[k].location))
+      k += 1
+    }
+    gradientIDs[g] = id
+    return id
+  }
+
   /// Без анимации: как setLayout(_:_:).
   public mutating func setPaint(_ i: Int32, _ p: PaintProps) { setPaint(i, p, animation: nil, time: 0) }
 
   /// Paint не трогает layout-флаги: Scene пересобирает snapshot по paintGeneration. Сравнение, анимация и `time`
   /// (часы tickAnimations, у сцены — `Scene.animationStartTime()`) — как у setLayout; неанимируемые поля
   /// (gradientAxis, clipsChildren, safeAreaEdges, hit*, compositingGroup, backdropBlur, backdropSaturation, isCircle,
-  /// trimFrom, centeredStroke) пишутся сразу (решение 2).
+  /// trimFrom, centeredStroke, gradient, gradientFlags) пишутся сразу (решение 2).
   public mutating func setPaint(_ i: Int32, _ p: PaintProps, animation: Animation?, time: Double) {
     let n = Int(i)
     if animation == nil && !nodes[n].flags.contains(.animating) {
@@ -689,6 +713,8 @@ public struct RenderTree: Sendable {
     present.isCircle = p.isCircle
     present.trimFrom = p.trimFrom
     present.centeredStroke = p.centeredStroke
+    present.gradient = p.gradient
+    present.gradientFlags = p.gradientFlags
     paint[n] = present
     refreshAnimatingFlag(i)
     paintGeneration &+= 1

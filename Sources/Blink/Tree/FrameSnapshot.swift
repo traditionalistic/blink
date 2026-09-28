@@ -238,6 +238,9 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var geometry: ContiguousArray<GeometryItem> = []
   /// Липкие заголовки кадра (решение 3 плана 19): `Op.pushSticky.paint` — индекс сюда.
   public internal(set) var stickies: ContiguousArray<StickyInfo> = []
+  /// Таблица градиентов дерева (решение 4 плана 19, `RenderTree.gradients`): ссылка на её буфер (COW), не копия;
+  /// `PaintProps.gradient` — id в ней.
+  public internal(set) var gradients: ContiguousArray<GradientStop> = []
   /// Скретч SnapshotBuilder (решение 3 плана 19): липкие, отложенные до конца детей своего скролла, — аргументы visit и
   /// рамка ноды. Стек по скроллам; вне build пуст. Без липких не трогается (ни одной аллокации).
   struct PendingSticky: Sendable {
@@ -334,6 +337,7 @@ public enum SnapshotBuilder {
     out.reset()
     out.viewport = viewport
     out.safeArea = safeArea
+    out.gradients = tree.gradients
     visit(tree, root, origin: .zero, opacity: 1, absolute: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
           xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, interactive: true, sticky: -1,
           into: &out)
@@ -538,13 +542,16 @@ public enum SnapshotBuilder {
       if transformedHere { bound = bound == frame ? box : entry.cull.bounds(bound) }
       drawn = bound.intersects(drawClip)
       // У overlay до детей — только тень и заливка (угловой градиент — рамки, он уходит с ней); нечего — op'а нет.
-      if drawn, !overlay || p.hasShadow || p.fill.a > 0 || (p.gradientAxis == 1 || p.gradientAxis == 2) && p.fill2.a > 0 {
+      if drawn, !overlay || p.hasShadow || p.fill.a > 0
+        || p.gradientAxis != 0 && p.gradientAxis != 3 && (p.fill2.a > 0 || p.gradient != 0) {
         out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
                           transform: xform))
         out.paint.append(p)
         if overlay {                                 // рамка — после детей (правка на месте: без копии paint)
           out.paint[out.paint.count - 1].borderWidth = 0
-          if p.gradientAxis == 3 { out.paint[out.paint.count - 1].gradientAxis = 0 }
+          if p.gradientAxis == 3 {
+            out.paint[out.paint.count - 1].gradientAxis = 0; out.paint[out.paint.count - 1].gradient = 0
+          }
         }
         // Радиусы раздутой обводки: ненулевые — на половину линии (скругление смещённого контура), нулевые остаются
         // острыми (miter у SwiftUI). Рамка — внутрь от раздутого края на полную ширину: внутренний край — на месте
@@ -593,7 +600,7 @@ public enum SnapshotBuilder {
     if overlay, drawn {
       var b = p                                      // только рамка: заливка и тень уже нарисованы под детьми
       b.fill = .clear; b.shadowColor = .clear; b.shadowBlur = 0
-      if b.gradientAxis != 3 { b.gradientAxis = 0; b.fill2 = .clear }
+      if b.gradientAxis != 3 { b.gradientAxis = 0; b.fill2 = .clear; b.gradient = 0 }
       if outset > 0 { b.radii += SIMD4<Float>(repeating: 0).replacing(with: outset, where: p.radii .> 0) }
       out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
                         transform: xform))

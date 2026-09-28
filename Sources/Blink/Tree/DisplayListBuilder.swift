@@ -15,6 +15,7 @@ public enum DisplayListBuilder {
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
                            time: Double = 0, scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
+    list.gradients = s.gradients
     // Экран кадра (решение C1 финальной волны плана 12): слои не выходят за него дальше, чем на 3σ. Снимки, собранные
     // руками в тестах, оставляют viewport нулевым — там список остаётся неограниченным (list.screen == .infinite).
     if s.viewport.x > 0 && s.viewport.y > 0 { list.screen = Rect(origin: .zero, size: s.viewport) }
@@ -83,11 +84,13 @@ public enum DisplayListBuilder {
           list.addRect(RectInstance(origin: frame.origin + p.shadowOffset, size: frame.size, radii: p.radii,
                                     color0: p.shadowColor.simd * a, blur: p.shadowBlur, transform: xf))
         }
+        // Таблица (решение 4 плана 19): стопы вместо fill2, color1 — множитель opacity; флаги paint — те же биты style.
         if p.hasFill {
-          list.addRect(RectInstance(origin: frame.origin, size: frame.size, radii: p.radii,
-                                    color0: p.fill.simd * a, color1: p.gradientAxis == 0 ? nil : p.fill2.simd * a,
-                                    borderColor: p.borderColor.simd * a, borderWidth: p.borderWidth,
-                                    gradientAxis: Float(p.gradientAxis), transform: xf, trimFrom: p.trimFrom, trimTo: p.trimTo))
+          let style = UInt32(p.gradientAxis) | UInt32(p.gradientFlags) | UInt32(bitPattern: p.gradient) << 8
+          list.addRect(RectInstance(origin: frame.origin, size: frame.size, radii: p.radii, color0: p.fill.simd * a,
+                                    color1: p.gradient != 0 ? a : p.gradientAxis == 0 ? nil : p.fill2.simd * a,
+                                    borderColor: p.borderColor.simd * a, borderWidth: p.borderWidth, style: style,
+                                    transform: xf, trimFrom: p.trimFrom, trimTo: p.trimTo))
         }
       case .text:
         let run = s.texts[Int(op.paint)]
