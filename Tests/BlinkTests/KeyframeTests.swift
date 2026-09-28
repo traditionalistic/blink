@@ -176,6 +176,32 @@ private let hop = KeyframeTrack(.offsetY) {
   #expect(!s.tree.isAnimating && s.tree.offsets[wrapper(s)] == .zero)
 }
 
+/// Точка индикатора с вечным прыжком под баннером, который вставляется анимированно.
+private struct Typing: View {
+  var show: Bool
+  var body: some View {
+    VStack(spacing: 0) {
+      if show { Rectangle(fill: .white).frame(width: 10, height: 20) }
+      Rectangle(fill: .white).frame(width: 10, height: 10).keyframeAnimator(trigger: 0, repeating: true) { hop }
+    }
+  }
+}
+
+/// FLIP соседа не снимает keyframe-дорожки: обёртка встаёт на новое место сразу, прыжок идёт дальше по кругу.
+@Test @UIActor func layoutAnimationKeepsARepeatingKeyframeLoop() {
+  let clock = Clock()
+  let s = scene(clock)
+  s.setContent(Typing(show: false)); s.commit()
+  clock.now = 0.1; s.commit()
+  withAnimation(.linear(duration: 1)) { s.setContent(Typing(show: true)) }
+  s.commit()
+  let dot = s.tree.children(of: s.tree.children(of: s.root)[0])[1]
+  #expect(s.tree.animations.entry(dot, .offset)?.timeline != nil)
+  var y: [Float] = []
+  for t in [0.25, 1.25] { clock.now = t; s.commit(); y.append(s.tree.offsets[Int(dot)].y) }
+  #expect(abs(y[0] - 50) < 1e-3 && abs(y[1] - 50) < 1e-3)
+}
+
 /// Reduce Motion: смещение — сразу в конечное значение, opacity играет.
 @Test @UIActor func reduceMotionJumpsMovementButPlaysOpacity() {
   let clock = Clock()

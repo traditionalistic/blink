@@ -551,12 +551,14 @@ public struct RenderTree: Sendable {
     return nil
   }
 
-  /// Сдвиг FLIP: presentation смещения — на delta от места, анимация — к модели смещения.
+  /// Сдвиг FLIP: presentation смещения — на delta от места, анимация — к модели смещения. Обёртка `.keyframeAnimator` с
+  /// идущими дорожками смещения (запись с таймлайном, план 20) не едет: встаёт на новое место сразу, дорожки идут дальше
+  /// — иначе сдвиг заменил бы вечный цикл конечной кривой навсегда (перезапуск — только по trigger).
   // ponytail: FLIP делит канал смещения с пользовательским `.offset` и переходами: неанимированная смена `.offset`
   // снимает идущий сдвиг (нода прыгает на место), а FLIP заменяет идущую кривую пользовательского смещения своей
   // (к той же модели). Апгрейд — своё анимируемое свойство сдвига раскладки, которое snapshot складывает с offset.
   private mutating func slide(_ i: Int32, by delta: SIMD2<Float>, animation: Animation, time: Double) {
-    guard delta != .zero else { return }
+    guard delta != .zero, animations.entry(i, .offset)?.timeline == nil else { return }
     let n = Int(i)
     let model = modelOffset(i)   // до сдвига: у неанимирующейся ноды модель — сами offsets
     offsets[n] += delta
