@@ -36,6 +36,8 @@
   }
   /// Сжатый на d с каждой стороны; d < 0 — раздутый.
   @inlinable public func insetBy(_ d: Float) -> Rect { Rect(origin: origin + d, size: size - 2 * d) }
+  /// Сжатый на d.x слева и справа, на d.y сверху и снизу; d < 0 — раздутый.
+  @inlinable public func insetBy(_ d: SIMD2<Float>) -> Rect { Rect(origin: origin + d, size: size - 2 * d) }
 
   /// Полуоткрытый: левая и верхняя граница внутри, правая и нижняя — нет (соседние rect не делят точку).
   @inlinable public func contains(_ p: SIMD2<Float>) -> Bool {

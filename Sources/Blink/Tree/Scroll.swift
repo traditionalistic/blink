@@ -662,7 +662,7 @@ extension RenderTree {
       if live >= 2 { break }
       guard live == 1 else { return }
       switch nodes[Int(only)].kind {
-      case .padding, .frame, .zstack, .hstack, .vstack: break
+      case .padding, .frame, .zstack, .hstack, .vstack, .effect: break
       default: return
       }
       base += Double(frames[Int(only)].origin[m])

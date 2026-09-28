@@ -26,7 +26,7 @@ extension RenderTree {
       size = islandSizes[UInt32(bitPattern: nodes[n].payload)].map { c.constrain($0) } ?? c.biggest
     case .padding: size = layoutPadding(n, c)
     case .frame: size = layoutFrame(n, c)
-    case .zstack: size = layoutZStack(n, c)
+    case .zstack, .effect: size = layoutZStack(n, c)   // эффект слоя (решение 2 плана 20) — обёртка, как .zstack
     case .hstack: size = layoutStack(n, c, main: 0)
     case .vstack: size = layoutStack(n, c, main: 1)
     case .scroll: size = layoutScroll(n, c)
@@ -52,8 +52,8 @@ extension RenderTree {
   }
 
   /// Эффективный flexGrow ребёнка стека (решение 2 плана 16): свой, иначе — единственного живого ребёнка обёртки
-  /// (`.zstack` с одним живым ребёнком, `.padding`, `.frame` без флагов и без своих границ — `.flexGrow`), вниз по
-  /// цепочке. Frame-нода без флагов, но с границами (императивный ConstrainedBox) задаёт размер сама — flex ребёнка
+  /// (`.zstack` или `.effect` с одним живым ребёнком, `.padding`, `.frame` без флагов и без своих границ — `.flexGrow`),
+  /// вниз по цепочке. Frame-нода без флагов, но с границами (императивный ConstrainedBox) задаёт размер сама — flex ребёнка
   /// (скролла) через неё не идёт, как раньше. Payload обёртки (жест, доступность, safe area) не мешает. Без
   /// аллокаций; цепочки короткие.
   /// `main` — main-ось стека-родителя: рамка с заданным `max = ∞` по ней — flex 1 (идиома SwiftUI
@@ -71,7 +71,7 @@ extension RenderTree {
       let g = layoutProps[k].flexGrow
       if g > 0 { return g }
       switch nodes[k].kind {
-      case .zstack, .padding: break
+      case .zstack, .padding, .effect: break
       case .frame:
         let f = layoutProps[k].frameFlags
         if let m = main {

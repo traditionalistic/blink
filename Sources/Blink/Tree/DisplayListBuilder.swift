@@ -6,7 +6,7 @@ public enum DisplayListBuilder {
   /// глифы растеризуются в атлас, декод запрашивается — prefetch строк за краем скролла. Rect'ы режет scissor и,
   /// у скруглённых/повёрнутых clip'ов, форма (SDF в инстансе, план 11).
   /// opacity умножает альфу каждого примитива (спек §6); группы (.pushGroup) и подложки (.backdrop) — слои DisplayList
-  /// (план 12).
+  /// (план 12), эффект слоя — группа с функцией (решение 2 плана 20).
   /// Преобразования (решение 4 плана 8): в начале кадра `list.transforms` — экранные преобразования snapshot'а под
   /// сдвиги скроллов, индекс у инстанса — индекс op'а; текст и картинки культятся по образу.
   /// `time` — время показа кадра (решение 3 плана 17): по нему анимированная картинка выбирает кадр, а
@@ -17,6 +17,8 @@ public enum DisplayListBuilder {
     list.reset()
     list.gradients = s.gradients
     list.gradientsVersion = s.gradientsVersion
+    list.effectFunctions = s.effectFunctions
+    list.time = time
     // Экран кадра (решение C1 финальной волны плана 12): слои не выходят за него дальше, чем на 3σ. Снимки, собранные
     // руками в тестах, оставляют viewport нулевым — там список остаётся неограниченным (list.screen == .infinite).
     if s.viewport.x > 0 && s.viewport.y > 0 { list.screen = Rect(origin: .zero, size: s.viewport) }
@@ -58,11 +60,7 @@ public enum DisplayListBuilder {
       case .pushSticky: list.pushTranslation(SIMD2(0, -s.stickyShift(Int(op.paint), deltas: scrollDeltas)))
       case .popSticky: list.popTranslation()
       case .hit: break
-      case .pushGroup:
-        // σ в экранных points (решение 5 плана 12): × масштаб экранного преобразования √|det|.
-        let m = list.transforms[Int(op.transform)]
-        let k = abs(m.c0.x * m.c1.y - m.c1.x * m.c0.y).squareRoot()
-        list.pushGroup(opacity: op.opacity, blur: s.effects[Int(op.paint)].blur * k)
+      case .pushGroup: pushGroup(s, op, frame, scale, &list)
       case .popGroup:
         list.popGroup(scale: scale)
       case .backdrop:
@@ -193,6 +191,26 @@ public enum DisplayListBuilder {
                                   slot: slot, transform: xf))
       }
     }
+  }
+
+  /// Группа (решение 5 плана 12) или эффект слоя (решение 2 плана 20) op'а; frame — рамка op'а на экране без
+  /// преобразования. Отдельно и не inline: код эффекта в теле цикла по op'ам стоил кадру без групп ≈ 1.5 ns на op
+  /// (`display list + batches 2k` +4 %), а групп на кадр — десятки.
+  @inline(never)
+  private static func pushGroup(_ s: FrameSnapshot, _ op: FrameSnapshot.Op, _ frame: Rect, _ scale: Float,
+                                _ list: inout DisplayList) {
+    let e = s.effects[Int(op.paint)]
+    let m = list.transforms[Int(op.transform)]
+    if e.function != 0 {
+      // Эффект слоя: слой — образ рамки ноды, раздутой на запас выборки (под трансформом — ограничивающий прямоугольник).
+      let wide = frame.insetBy(-e.inset)
+      list.pushEffect(op.transform == 0 ? wide : m.bounds(wide), frame: op.transform == 0 ? frame : m.bounds(frame),
+                      function: e.function, parameters: e.parameters, scale: scale)
+      return
+    }
+    // σ в экранных points (решение 5 плана 12): × масштаб экранного преобразования √|det|.
+    let k = abs(m.c0.x * m.c1.y - m.c1.x * m.c0.y).squareRoot()
+    list.pushGroup(opacity: op.opacity, blur: e.blur * k)
   }
 
   /// Цвет спана или оформления (решение 4 плана 15): 0 — цвет текста (`tint` = paint.fill · opacity, уже готов),

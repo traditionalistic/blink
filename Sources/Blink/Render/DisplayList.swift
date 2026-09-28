@@ -28,6 +28,12 @@ public struct DisplayList: Sendable {
     public var backdrop: Bool
     /// Индекс элемента-композита в `items`; −1 у слоя 0.
     public var item: Int32
+    /// Эффект слоя (решение 2 плана 20): id функции в `effectFunctions` (0 — обычный композит), её параметры и запас —
+    /// от левого верхнего угла `rect` до образа рамки ноды, экранные points. Рамка такого слоя задана заранее
+    /// (`pushEffect`), текстура — ровно она: uv функции [0, 1] ложится на неё.
+    public var effect: Int32 = 0
+    public var parameters: SIMD4<Float> = .zero
+    public var inset: SIMD2<Float> = .zero
     public init(rect: Rect, blur: Float, saturation: Float, parent: Int32, backdrop: Bool, item: Int32) {
       self.rect = rect; self.blur = blur; self.saturation = saturation; self.parent = parent
       self.backdrop = backdrop; self.item = item
@@ -68,6 +74,10 @@ public struct DisplayList: Sendable {
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
   /// Версия таблицы (`RenderTree.gradientsVersion`): по ней Renderer узнаёт ту же таблицу.
   public internal(set) var gradientsVersion: UInt64 = 0
+  /// Имена функций эффектов слоя snapshot'а (решение 2 плана 20): ссылка; `Layer.effect` — id в ней (с 1).
+  public internal(set) var effectFunctions: ContiguousArray<String> = []
+  /// Время показа кадра (`DisplayListBuilder.build(time:)`): функциям эффектов — `BlinkLayerEffect.time`.
+  public internal(set) var time: Double = 0
 
   /// Слои кадра (решение 1 плана 12): 0 — сам кадр.
   public private(set) var layers: ContiguousArray<Layer> = [.frame]
@@ -203,16 +213,45 @@ public struct DisplayList: Sendable {
     shapeStack.append(0)
   }
 
+  /// Эффект слоя (решение 2 плана 20): группа, чья рамка задана заранее — `bounds` (экранный образ рамки ноды, раздутой
+  /// на запас выборки) по целым пикселям scale, не больше maxLayerPixels по стороне; `frame` — образ самой рамки ноды
+  /// (запас `inset` — от угла слоя до него). Композит — квад на всю рамку с opacity 1 и без формы: функция эффекта
+  /// ни tint, ни форму не видит — opacity уже в содержимом (snapshot), форма снаружи продолжается внутри и режет
+  /// содержимое. Scissor внутри — снаружи, раздутый на запас: частицам нужен источник за краем.
+  /// ponytail: слой — вся раздутая рамка, без обрезки clip'ом и экраном (uv функции привязан к рамке): эффект на ноде
+  /// больше экрана тратит текстуру на невидимое. Апгрейд — сообщать функции смещение обрезанного слоя.
+  public mutating func pushEffect(_ bounds: Rect, frame: Rect, function: Int32, parameters: SIMD4<Float>, scale: Float) {
+    let outer = currentClip
+    let index = Int32(layers.count)
+    var r = Self.pixelAligned(bounds, scale: scale)
+    r.size = pointwiseMin(r.size, SIMD2(repeating: Float(Self.maxLayerPixels) / scale))
+    let inset = frame.origin - r.origin
+    var layer = Layer(rect: r, blur: 0, saturation: 1, parent: currentLayer, backdrop: false, item: Int32(items.count))
+    layer.effect = function; layer.parameters = parameters; layer.inset = inset
+    layers.append(layer)
+    items.append(Item(kind: .layer, index: Int32(quads.count), clip: clipStack[clipStack.count - 1], layer: currentLayer))
+    quads.append(QuadInstance(origin: r.origin, size: r.size, tint: SIMD4(1, 1, 1, 1), slot: UInt32(index)))
+    layerBounds.append(.zero)
+    layerOuter.append(outer)
+    layerStack.append(index)
+    clips.append(outer.insetBy(-inset))
+    clipStack.append(Int32(clips.count - 1))
+    shapeStack.append(currentShape)
+  }
+
   /// Конец группы: рамка слоя — содержимое с запасом 3σ под размытие внутри clip'а на pushGroup (с тем же запасом:
   /// содержимое за краем нужно размытию у края), по целым пикселям scale, не больше maxLayerPixels по стороне. Квад-композит
-  /// встаёт на неё и растит рамку родителя. Пустое содержимое — пустая рамка: BatchBuilder такой слой не рисует.
+  /// встаёт на неё и растит рамку родителя. Пустое содержимое — пустая рамка: BatchBuilder такой слой не рисует. У эффекта
+  /// (`pushEffect`) рамка своя, заданная заранее.
   public mutating func popGroup(scale: Float) {
     precondition(layerStack.count > 1, "popGroup without pushGroup")
     let index = Int(layerStack.removeLast())
     clipStack.removeLast()
     shapeStack.removeLast()
     var r = layerBounds[index]
-    if !r.isEmpty {
+    if layers[index].effect != 0 {
+      r = r.isEmpty ? .zero : layers[index].rect
+    } else if !r.isEmpty {
       let pad = 3 * layers[index].blur
       // Слои не выходят за экран дальше, чем на 3σ (решение C1 финальной волны плана 12): без этого группы на корне,
       // где layerOuter == .infinite, не ограничены ничем и могут вылезти за maxLayerPixels в неверную сторону.

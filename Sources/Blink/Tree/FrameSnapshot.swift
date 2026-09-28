@@ -164,10 +164,15 @@ public struct FrameSnapshot: Sendable {
   /// Эффект кадра (решения 5, 6 плана 12): у .pushGroup — blur (σ в points ноды; 0 — только композит), у .backdrop —
   /// радиусы и насыщенность подложки, σ. Рамка ноды — у самого `Op` (`op.frame`), здесь её не дублируем (решение M6
   /// финальной волны плана 12: DisplayListBuilder всегда берёт рамку из op'а, поле было мёртвым). `Op.paint` — индекс сюда.
+  /// Эффект слоя (решение 2 плана 20) — у .pushGroup: функция (id в `effectFunctions`, 0 — нет), параметры и запас выборки
+  /// в points ноды (`inset`): слой — рамка ноды, раздутая на него.
   public struct EffectInfo: Equatable, Sendable {
     public var radii: SIMD4<Float>
     public var blur: Float
     public var saturation: Float
+    public var function: Int32 = 0
+    public var parameters: SIMD4<Float> = .zero
+    public var inset: SIMD2<Float> = .zero
   }
 
   /// Липкий заголовок кадра (решение 3 плана 19). Всё — по y в op-пространстве скролла `scroll` при смещении UIActor:
@@ -243,6 +248,9 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
   /// `RenderTree.gradientsVersion` (решение I1 финальной волны плана 19).
   public internal(set) var gradientsVersion: UInt64 = 0
+  /// Имена функций эффектов слоя (решение 2 плана 20, `RenderTree.effectFunctions`): ссылка (COW); `EffectInfo.function` —
+  /// id в ней (с 1).
+  public internal(set) var effectFunctions: ContiguousArray<String> = []
   /// Скретч SnapshotBuilder (решение 3 плана 19): липкие, отложенные до конца детей своего скролла, — аргументы visit и
   /// рамка ноды. Стек по скроллам; вне build пуст. Без липких не трогается (ни одной аллокации).
   struct PendingSticky: Sendable {
@@ -332,7 +340,7 @@ public enum SnapshotBuilder {
   /// Трансформ ноды (решение 2 плана 8): op'ы ноды и поддерева несут индекс преобразования в `transforms`, frames —
   /// в прежних координатах; culling, clip, accessibility и острова — по ограничивающему прямоугольнику образа.
   /// Группа (решение 5 плана 12) — .pushGroup/.popGroup вокруг поддерева, op'ы внутри — с opacity относительно
-  /// группы; подложка — .backdrop перед группой и rect'ом ноды.
+  /// группы; подложка — .backdrop перед группой и rect'ом ноды. Эффект слоя (решение 2 плана 20) — та же группа с функцией.
   /// Липкий заголовок (решение 3 плана 19) — после остальных детей своего вертикального скролла, в .pushSticky/.popSticky.
   public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, safeArea: Insets = .zero,
                            accessibility: Bool = false, into out: inout FrameSnapshot) {
@@ -341,6 +349,7 @@ public enum SnapshotBuilder {
     out.safeArea = safeArea
     out.gradients = tree.gradients
     out.gradientsVersion = tree.gradientsVersion
+    out.effectFunctions = tree.effectFunctions
     visit(tree, root, origin: .zero, opacity: 1, absolute: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
           xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, interactive: true, sticky: -1,
           into: &out)
@@ -460,8 +469,12 @@ public enum SnapshotBuilder {
     // compositingGroup без размытия реально заводит группу только при a < 1 (решение M5 финальной волны плана 12):
     // при composite-opacity == 1 результат пиксель-в-пиксель совпадает с прямым рисованием (блендов у Blink нет) —
     // офскрин-проход не стоит своей цены, а переключение при анимации к 1/от 1 незаметно (M3/M4 — соседние потолки).
-    let group = (p.compositingGroup && a < 1) || p.blur > 0
-    let inner: Float = group ? 1 : a
+    // Эффект слоя (решение 2 плана 20): группа с функцией (effectGroup), её opacity — у содержимого. Нода .effect несёт
+    // compositingGroup в paint (setEffect) — по нему visit и смотрит на эффект: проверка вида на каждой ноде стоила
+    // ≈ 2 ns (snapshot `declarative 2k` +7 %). fx — индекс эффекта; −2 — тождественный (слоя нет вовсе); −1 — не эффект.
+    let fx = p.compositingGroup ? activeEffect(tree, n) : -1
+    let group = (p.compositingGroup && a < 1 && fx == -1) || p.blur > 0 || fx >= 0
+    let inner: Float = group && fx < 0 ? 1 : a
     // ponytail (M3 финальной волны плана 12): запас 3σ — в points ноды, до масштаба; под scaleEffect > 1 контент в
     // масштабированной полосе у края всё равно культится, хотя после масштаба он растёкся бы размытием в кадр.
     // Апгрейд-путь: масштабировать запас на √|det| entry.cull (тот же множитель, что уже считает DisplayListBuilder
@@ -474,8 +487,9 @@ public enum SnapshotBuilder {
     // содержимое группы (голая тонировка), а при a == 1 группы нет — и он захватывает настоящий фон. Затухание панели с
     // материалом через `.compositingGroup().opacity(x)` в конце анимации к 1 переключает подложку рывком. Апгрейд-путь:
     // держать группу, пока opacity анимируется, или захватывать подложку группы из цели родителя.
-    let drawClip = group ? clip.insetBy(-3 * p.blur) : clip
-    if group {
+    let drawClip = fx >= 0 ? effectGroup(tree, fx, node: i, frame: frame, xform: xform, clip: clip, into: &out)
+      : group ? clip.insetBy(-3 * p.blur) : clip
+    if group && fx < 0 {
       out.ops.append(Op(kind: .pushGroup, node: i, paint: Int32(out.effects.count), opacity: a, frame: frame, transform: xform))
       out.effects.append(FrameSnapshot.EffectInfo(radii: .zero, blur: p.blur, saturation: 1))
     }
@@ -609,6 +623,31 @@ public enum SnapshotBuilder {
                         transform: xform))
       out.paint.append(b)
     }
+  }
+
+  /// Эффект слоя ноды n с compositingGroup (решение 2 плана 20): индекс в `tree.effects`; −1 — нода не .effect (обычная
+  /// группа); −2 — эффект тождественный (встроенное растворение при progress ≤ 0, `identityAtZero`): слой не заводится.
+  /// Отдельно и не inline — visit горячий, а эффекты редки.
+  @inline(never)
+  private static func activeEffect(_ tree: RenderTree, _ n: Int) -> Int {
+    guard tree.nodes[n].kind == .effect else { return -1 }
+    let k = tree.nodes[n].payload
+    guard k != RenderTree.none else { return -2 }
+    let e = tree.effects[Int(k)]
+    return e.identityAtZero && e.parameters.x <= 0 ? -2 : Int(k)
+  }
+
+  /// Группа эффекта слоя (решение 2 плана 20): .pushGroup с функцией, параметрами и запасом в `effects` → clip поддерева,
+  /// раздутый на запас выборки: частицы долетают в кадр из-за его края. Композит — opacity 1: у фрагментной функции
+  /// эффекта нет tint'а, opacity — у содержимого (visit отдаёт детям свою `a`).
+  @inline(never)
+  private static func effectGroup(_ tree: RenderTree, _ fx: Int, node i: Int32, frame: Rect, xform: Int32, clip: Rect,
+                                  into out: inout FrameSnapshot) -> Rect {
+    let e = tree.effects[fx]
+    out.ops.append(Op(kind: .pushGroup, node: i, paint: Int32(out.effects.count), opacity: 1, frame: frame, transform: xform))
+    out.effects.append(FrameSnapshot.EffectInfo(radii: .zero, blur: 0, saturation: 1, function: e.function,
+                                                parameters: e.parameters, inset: e.maxSampleOffset))
+    return clip.insetBy(-e.maxSampleOffset)
   }
 
   /// Hit-op на каждый кусок ссылки текста (`ShapedText.links` — в координатах блока глифов, его верх-лево — origin) с id её

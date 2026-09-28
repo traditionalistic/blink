@@ -9,6 +9,9 @@ import Synchronization
   case scroll                  // стек по своей оси с прокруткой, payload → scrolls (Scroll.swift)
   case list                    // строки List: единственный ребёнок .scroll, payload → lists
   case island                  // лист: UIView поверх Metal (решение 7 плана 7), payload → id острова
+  /// Эффект слоя (решение 2 плана 20): один ребёнок, раскладка как у .zstack, payload → effects. Последним: rawValue
+  /// прежних случаев не сдвигаются.
+  case effect
 }
 
 /// Dirty-состояние ноды. Инвариант: помечена нода ⇒ помечен каждый её предок — на нём стоит ранний выход
@@ -58,7 +61,8 @@ import Synchronization
   public var nextSibling: Int32 = RenderTree.none
   /// Данные ноды вне SoA-массивов: .text → индекс в tree.texts, .image → ImageID с флагом fit (Task 4/6), .scroll/.list →
   /// scrolls/lists, .zstack → accessibility модификатора (решение 1 плана 7), .island → id острова
-  /// (`Int32(bitPattern:)`), .padding → safeAreas (запись safe area, решение 2 плана 14); иначе none.
+  /// (`Int32(bitPattern:)`), .padding → safeAreas (запись safe area, решение 2 плана 14), .effect → effects (решение 2
+  /// плана 20); иначе none.
   public var payload: Int32 = RenderTree.none
   public init(kind: NodeKind, flags: NodeFlags = .needsLayout) { self.kind = kind; self.flags = flags }
 }
@@ -149,6 +153,23 @@ public struct RenderTree: Sendable {
   /// Side-массив записей safe area (SafeArea.swift, решение 2 плана 14): нода .padding ссылается через Node.payload.
   public internal(set) var safeAreas: ContiguousArray<SafeAreaPayload> = []
   var freeSafeAreas: ContiguousArray<Int32> = []
+
+  /// Эффект слоя ноды .effect (решение 2 плана 20): функция — id в `effectFunctions` (с 1), параметры — presentation
+  /// (анимируются, `AnimatableProperty.effect`), запас выборки в points ноды.
+  public struct EffectPayload: Equatable, Sendable {
+    public var function: Int32 = 0
+    public var parameters: SIMD4<Float> = .zero
+    public var maxSampleOffset: SIMD2<Float> = .zero
+    /// `LayerEffect.identityAtZero`: при `parameters.x ≤ 0` snapshot слоя не заводит.
+    public var identityAtZero = false
+  }
+  /// Side-массив эффектов (решение 2 плана 20): нода .effect ссылается через Node.payload.
+  public internal(set) var effects: ContiguousArray<EffectPayload> = []
+  var freeEffects: ContiguousArray<Int32> = []
+  /// Имена функций эффектов (решение 2 плана 20): id — индекс + 1. Snapshot берёт таблицу ссылкой (COW), Renderer по имени
+  /// находит pipeline. ponytail: только растёт — имена ушедших эффектов живут, пока живо дерево (их единицы).
+  public internal(set) var effectFunctions: ContiguousArray<String> = []
+  var effectFunctionIDs: [String: Int32] = [:]
 
   /// Острова по id (решение 3 плана 16): нода листа (ведёт setIsland) и размер от sizeThatFits (setIslandSize). Ключ — id,
   /// а не нода: host знает только id. Словари, а не side-массив по payload: payload острова — сам id (его читают
@@ -596,6 +617,9 @@ public struct RenderTree: Sendable {
         freeSafeAreas.append(payload)
       case .island:
         dropIsland(payload)
+      case .effect:
+        effects[Int(payload)] = EffectPayload()
+        freeEffects.append(payload)
       default: break
       }
     }
@@ -763,6 +787,52 @@ public struct RenderTree: Sendable {
     }
     refreshAnimatingFlag(i)
     paintGeneration &+= 1
+  }
+
+  /// Эффект слоя ноды .effect (решение 2 плана 20): функция (id в `effectFunctions`) и запас — сразу, параметры — как
+  /// смещение у setOffset: без анимации сразу, с ней — от presentation к модели (`AnimatableProperty.effect`). У свежей
+  /// ноды выделяет слот в effects. Пишет только если изменилось; меняет snapshot (paintGeneration), не layout.
+  public mutating func setEffect(_ i: Int32, _ e: LayerEffect, animation: Animation?, time: Double) {
+    let n = Int(i)
+    precondition(nodes[n].kind == .effect, "setEffect на ноде \(nodes[n].kind)")
+    if nodes[n].payload == RenderTree.none {
+      if let s = freeEffects.popLast() { nodes[n].payload = s }
+      else { effects.append(EffectPayload()); nodes[n].payload = Int32(effects.count - 1) }
+      paint[n].compositingGroup = true   // признак эффекта для SnapshotBuilder.visit (см. там)
+    }
+    let k = Int(nodes[n].payload)
+    let old = effects[k].function
+    let function = old > 0 && effectFunctions[Int(old) - 1] == e.function ? old : internEffectFunction(e.function)
+    if function != old || effects[k].maxSampleOffset != e.maxSampleOffset || effects[k].identityAtZero != e.identityAtZero {
+      effects[k].function = function
+      effects[k].maxSampleOffset = e.maxSampleOffset
+      effects[k].identityAtZero = e.identityAtZero
+      paintGeneration &+= 1
+    }
+    if animation == nil && !nodes[n].flags.contains(.animating) {
+      guard effects[k].parameters != e.parameters else { return }
+      effects[k].parameters = e.parameters
+      paintGeneration &+= 1
+      return
+    }
+    guard (animations.target(i, .effect) ?? effects[k].parameters) != e.parameters else { return }
+    if let animation, animations.start(i, .effect, current: effects[k].parameters, to: e.parameters, animation: animation,
+                                       time: time) {
+      nodes[n].flags.insert(.animating)
+    } else {
+      animations.cancel(i, .effect)
+      effects[k].parameters = e.parameters
+    }
+    refreshAnimatingFlag(i)
+    paintGeneration &+= 1
+  }
+
+  /// id имени функции эффекта (решение 2 плана 20): то же имя — тот же id, новое — в конец таблицы.
+  mutating func internEffectFunction(_ name: String) -> Int32 {
+    if let id = effectFunctionIDs[name] { return id }
+    effectFunctions.append(name)
+    effectFunctionIDs[name] = Int32(effectFunctions.count)
+    return Int32(effectFunctions.count)
   }
 
   /// Без анимации: как setLayout(_:_:).

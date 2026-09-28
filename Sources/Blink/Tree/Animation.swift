@@ -324,7 +324,8 @@ struct KeyframeTimeline: Equatable, Sendable {
 
 /// Что анимируется (спек §9, решение 2): поля PaintProps, LayoutProps, смещение ноды, её трансформ (`.transform` —
 /// масштаб и поворот, решение 6 плана 8), сдвиг трансформа в долях frame (`.translation`, решение 1 плана 9)
-/// размытие поддерева (`.blur`, решение 5 плана 12) и конец дуги (`.trimTo`, решение 2 плана 17). Значение —
+/// размытие поддерева (`.blur`, решение 5 плана 12), конец дуги (`.trimTo`, решение 2 плана 17) и параметры эффекта слоя
+/// (`.effect`, решение 2 плана 20). Значение —
 /// SIMD4<Float>, неиспользуемые компоненты — 0.
 @frozen public enum AnimatableProperty: UInt8, CaseIterable, Hashable, Sendable {
   case fill, fill2, borderColor, shadowColor, radii, shadowOffset, borderWidth, shadowBlur, opacity
@@ -334,9 +335,11 @@ struct KeyframeTimeline: Equatable, Sendable {
   case blur
   /// Конец дуги (решение 2 плана 17, кольцо прогресса) — paint, последним по той же причине.
   case trimTo
+  /// Параметры эффекта слоя (решение 2 плана 20, `RenderTree.effects`) — не paint и не layout (как offset), последним.
+  case effect
 
   /// Число случаев — для индексных циклов: синтезированный allCases — вычисляемое свойство, аллоцирует массив.
-  public static let count: UInt8 = 20
+  public static let count: UInt8 = 21
   public static let paintCases: [AnimatableProperty] = [.fill, .fill2, .borderColor, .shadowColor, .radii, .shadowOffset,
                                                         .borderWidth, .shadowBlur, .opacity, .blur, .trimTo]
   public static let layoutCases: [AnimatableProperty] = [.minSize, .maxSize, .padding, .spacing, .alignment, .flexGrow]

@@ -261,6 +261,50 @@ fragment float4 layer_fragment(QuadVarying in [[stage_in]],
   return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
 }
 
+// Эффект слоя (решение 2 плана 20): вход фрагментной функции эффекта — layout QuadVarying (имена полей те же: по ним Metal
+// связывает её с quad_vertex), параметры — зеркало Swift BlinkLayerEffect, 64 байта, buffer 6: size — рамка слоя, inset —
+// от её угла до рамки ноды (points экрана), time — время показа кадра. Функции приложения объявляют свои копии (pad можно
+// опустить). uv [0, 1] — по рамке слоя, текстура layer — ровно она; результат — premultiplied.
+struct BlinkLayerVarying { float4 position [[position]]; float2 uv; uint iid [[flat]]; };
+struct BlinkLayerEffect { float4 parameters; float2 size; float2 inset; float time; float3 pad; };
+
+// Хэш ячейки в [0, 1): целочисленный — у sin-хэша на GPU полосы и потеря точности.
+static inline float cell_hash(int2 c, uint seed) {
+  uint h = uint(c.x) * 0x8da6b343u ^ uint(c.y) * 0xd8163841u ^ seed * 0xcb1ab31fu;
+  h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+  return float(h) * (1.0 / 4294967296.0);
+}
+
+// Вне текстуры — прозрачно: частица, чей источник за краем слоя, пуста.
+constexpr sampler effect_sampler(filter::linear, address::clamp_to_zero);
+
+// Растворение «Танос» (решение 2 плана 20): parameters.x — progress 0…1, .y — seed. Ячейки 2.5 pt от угла рамки ноды; у
+// каждой порог 0.6·h и направление вверх-вправо (20°…70° над горизонталью). Ячейка, чей порог позади progress, — частица:
+// жизнь t = (progress − порог) / 0.4, сдвиг растёт как t² до запаса (min inset), яркость гаснет как 1 − t. Сбор по
+// выходной ячейке: пиксель берёт содержимое из точки на сдвиг ниже-левее — один сэмпл на пиксель. progress 0 — сэмпл на
+// месте (как без эффекта), 1 — у всех ячеек t = 1, прозрачно.
+// ponytail: частица — кусок содержимого под выходной ячейкой, а не прослеженная исходная (точное рассеяние — поиск
+// источника по конусу направлений, в N раз дороже). Калибровка на глаз: ячейка 2.5 pt, доля порогов 0.6, разброс углов.
+fragment float4 blink_dissolve(BlinkLayerVarying in [[stage_in]], texture2d<float> layer [[texture(0)]],
+                               constant BlinkLayerEffect& e [[buffer(6)]]) {
+  float2 p = in.uv * e.size;                                  // точка слоя, points
+  int2 cell = int2(floor((p - e.inset) / 2.5));
+  uint seed = as_type<uint>(e.parameters.y);
+  float t = saturate((e.parameters.x - cell_hash(cell, seed) * 0.6) / 0.4);
+  if (t >= 1.0) return float4(0.0);
+  float a = (20.0 + 50.0 * cell_hash(cell + int2(7919, 104729), seed)) * (M_PI_F / 180.0);
+  float2 src = p - float2(cos(a), -sin(a)) * (min(e.inset.x, e.inset.y) * t * t);
+  return layer.sample(effect_sampler, src / e.size) * (1.0 - t);
+}
+
+// Тестовая функция эффекта (решение 2 плана 20): инверсия rgb при той же альфе (premultiplied: a − rgb). Ищется по имени
+// тем же путём, что функции приложения: тест композита через функцию.
+fragment float4 blink_test_invert(BlinkLayerVarying in [[stage_in]], texture2d<float> layer [[texture(0)]],
+                                  constant BlinkLayerEffect& e [[buffer(6)]]) {
+  float4 c = layer.sample(effect_sampler, in.uv);
+  return float4(c.a - c.rgb, c.a);
+}
+
 struct FSVarying { float4 position [[position]]; float2 uv; };
 
 // Треугольник на весь viewport (решение 4 плана 12): uv (0, 0) — левый верхний угол цели.

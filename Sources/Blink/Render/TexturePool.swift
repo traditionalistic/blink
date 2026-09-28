@@ -3,8 +3,8 @@ import Metal
 /// Offscreen-текстуры слоёв кадра (решение 4 плана 12). Только render thread. Текстура занята до конца encode кадра
 /// (`endFrame`) и в следующем кадре снова свободна: GPU-зависимости между кадрами Metal отслеживает сам (hazard tracking
 /// текстур по умолчанию), в отличие от shared-буферов, которые пишет CPU (RingBuffer); командный буфер держит свои
-/// ресурсы, так что освобождение из пула безопасно. Стороны кратны 64 px: слой, меняющий размер под анимацией, не
-/// аллоцирует каждый кадр; выдаётся наименьшая подходящая. Не нужная idleFrames кадров — освобождается.
+/// ресурсы, так что освобождение из пула безопасно. Стороны кратны 64 px (кроме точных — `exact`): слой, меняющий размер
+/// под анимацией, не аллоцирует каждый кадр; выдаётся наименьшая подходящая. Не нужная idleFrames кадров — освобождается.
 final class TexturePool {
   struct Target {
     let color: MTLTexture
@@ -33,21 +33,25 @@ final class TexturePool {
   static func bucket(_ v: Int) -> Int { max(64, (v + 63) / 64 * 64) }
 
   /// Свободная текстура не меньше width×height (bgra8, renderTarget + shaderRead, private); depth — с depth-текстурой
-  /// той же стороны (memoryless на Apple GPU) для проходов с rect'ами.
-  func acquire(width: Int, height: Int, depth: Bool) -> Target {
+  /// той же стороны (memoryless на Apple GPU) для проходов с rect'ами. exact — ровно width×height, без округления до 64:
+  /// функция эффекта слоя (решение 2 плана 20) читает текстуру по uv [0, 1] целиком.
+  /// ponytail: точная текстура — своя на каждый размер: эффект под анимацией размера или масштаба аллоцирует текстуру на
+  /// кадр (до maxEntries, выселение по idleFrames). Апгрейд — текстура с запасом и карта uv в `BlinkLayerEffect`.
+  func acquire(width: Int, height: Int, depth: Bool, exact: Bool = false) -> Target {
     var best = -1
     var i = 0
     while i < entries.count {
       let c = entries[i].color
-      if !entries[i].busy, c.width >= width, c.height >= height,
+      if !entries[i].busy, exact ? c.width == width && c.height == height : c.width >= width && c.height >= height,
          best < 0 || c.width * c.height < entries[best].color.width * entries[best].color.height {
         best = i
       }
       i += 1
     }
     if best < 0 {
-      let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Renderer.colorFormat, width: Self.bucket(width),
-                                                       height: Self.bucket(height), mipmapped: false)
+      let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Renderer.colorFormat,
+                                                       width: exact ? width : Self.bucket(width),
+                                                       height: exact ? height : Self.bucket(height), mipmapped: false)
       d.usage = [.renderTarget, .shaderRead]
       d.storageMode = .private
       entries.append(Entry(color: device.makeTexture(descriptor: d)!, depth: nil, busy: false, lastUsed: frame))

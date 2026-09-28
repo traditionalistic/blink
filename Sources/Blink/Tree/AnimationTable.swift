@@ -22,7 +22,7 @@ public struct AnimationTable: Sendable {
   public var count: Int { entries.count }
   public var isEmpty: Bool { entries.isEmpty }
 
-  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 20); у ноды — старшие 27 бит UInt32.
+  // ponytail: node << 5 оставляет под property 5 бит (нужно 5, count == 21); у ноды — старшие 27 бит UInt32.
   // Индекс ноды ≥ 2^27 обрежется и столкнётся с чужим ключом. Апгрейд-путь: UInt64(bitPattern: node) << 5 | rawValue.
   private static func key(_ node: Int32, _ p: AnimatableProperty) -> UInt32 {
     UInt32(bitPattern: node) << 5 | UInt32(p.rawValue)
@@ -40,12 +40,12 @@ public struct AnimationTable: Sendable {
     return entries[Int(i)]
   }
 
-  /// Осталась ли у ноды хоть одна анимация (до 20 поисков, ранний выход на первом совпадении). Её вызывающий —
+  /// Осталась ли у ноды хоть одна анимация (до 21 поиска, ранний выход на первом совпадении). Её вызывающий —
   /// refreshAnimatingFlag: в конце каждого медленного сеттера (setLayout/setPaint/setOffset — там, где нода уже
   /// анимируется или анимация стартует/отменяется) и при каждой снятой на tick'е записи — решить, снимать ли
   /// NodeFlags.animating.
-  // ponytail: у ноды без записей — все 20 поисков в словаре, конец дуги (`.trimTo`) проверяется последним. Массовое оседание
-  // 4000 записей стоит ≈ 0.8 мс. Апгрейд-путь — битовая маска свойств на ноду вместо поисков.
+  // ponytail: у ноды без записей — все 21 поиск в словаре, параметры эффекта (`.effect`) проверяются последними. Массовое
+  // оседание 4000 записей стоит ≈ 0.8 мс. Апгрейд-путь — битовая маска свойств на ноду вместо поисков.
   func hasAny(_ node: Int32) -> Bool {
     var r: UInt8 = 0
     while r < AnimatableProperty.count {
@@ -208,6 +208,8 @@ extension RenderTree {
       return SIMD4(o.x, o.y, 0, 0)
     case .transform, .translation:
       return p.get(transforms[Int(i)])
+    case .effect:
+      return effects[Int(nodes[Int(i)].payload)].parameters
     default:
       return p.isLayout ? p.get(layoutProps[Int(i)]) : p.get(paint[Int(i)])
     }
@@ -222,10 +224,17 @@ extension RenderTree {
       transforms[n].rotation = v.z
     case .translation:
       transforms[n].translation = SIMD2(v.x, v.y)
+    case .effect:
+      writeEffect(n, v)
     default:
       if p.isLayout { p.set(&layoutProps[n], v) } else { p.set(&paint[n], v) }
     }
   }
+
+  /// Параметры эффекта слоя (решение 2 плана 20). Отдельно и не inline: запись в effects в теле write стоила tick'у
+  /// `anim 2k transform` +8 %.
+  @inline(never)
+  private mutating func writeEffect(_ n: Int, _ v: SIMD4<Float>) { effects[Int(nodes[n].payload)].parameters = v }
 
   /// Флаг animating снимается, когда у ноды не осталось записей.
   mutating func refreshAnimatingFlag(_ i: Int32) {

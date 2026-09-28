@@ -1,4 +1,5 @@
 import Metal
+import os   // Logger: интерполяция OSLogMessage требует импорта в файле вызова
 import simd
 
 /// Текстура слоя кадра (решение 4 плана 12): занятая часть — size пикселей от левого верхнего угла.
@@ -34,6 +35,18 @@ struct Sampling {
     let used = SIMD2(Float(t.size.x), Float(t.size.y))
     self.init(origin: .zero, size: used / full, lo: 0.5 / full, hi: (used - 0.5) / full)
   }
+}
+
+/// Параметры эффекта слоя его фрагментной функции (решение 2 плана 20): зеркало `BlinkLayerEffect` в Shaders.metal и в
+/// функциях приложения (там `pad` можно не объявлять), 64 байта — fragment buffer 6. size — рамка слоя, inset — от её угла
+/// до рамки ноды, экранные points; time — время показа кадра, с, по модулю часа (Float: абсолютное время устройства за
+/// дни работы теряет точность до десятков мс).
+struct BlinkLayerEffect {
+  var parameters: SIMD4<Float>
+  var size: SIMD2<Float>
+  var inset: SIMD2<Float>
+  var time: Float
+  var pad: SIMD3<Float> = .zero
 }
 
 /// Только render thread. Держит pipelines, depth state, ring-буферы, пул текстур слоёв.
@@ -74,6 +87,12 @@ public final class Renderer: @unchecked Sendable {
   private var depthTexture: MTLTexture?
   /// Один дескриптор на весь срок жизни: per-frame MTLRenderPassDescriptor() — это аллокация в горячем цикле.
   private let pass = MTLRenderPassDescriptor()
+  /// Pipeline'ы эффектов слоя по имени функции (решение 2 плана 20): quad_vertex + функция из библиотеки Blink, иначе из
+  /// библиотеки приложения; nil — функции нет нигде (композит обычный, предупреждение в лог — один раз на имя). Ключ —
+  /// имя, а не id: id — индекс таблицы своего дерева, а Renderer может рисовать сцены разных деревьев.
+  private var effectPipelines: [String: MTLRenderPipelineState?] = [:]
+  /// Библиотека приложения (`makeDefaultLibrary()`), загружается при первом имени, которого нет у Blink; nil — её нет.
+  private var appLibrary: MTLLibrary??
 
   private struct FrameBuffers {
     let rects: MTLBuffer
@@ -93,19 +112,7 @@ public final class Renderer: @unchecked Sendable {
       consts.setConstantValue(&flag, type: .bool, index: 0)
       let v = try lib.makeFunction(name: vertex, constantValues: consts)
       let f = try lib.makeFunction(name: fragment, constantValues: consts)
-      let desc = MTLRenderPipelineDescriptor()
-      desc.label = label
-      desc.vertexFunction = v
-      desc.fragmentFunction = f
-      desc.depthAttachmentPixelFormat = Renderer.depthFormat
-      let ca = desc.colorAttachments[0]!
-      ca.pixelFormat = Renderer.colorFormat
-      ca.isBlendingEnabled = !opaque
-      ca.sourceRGBBlendFactor = .one            // premultiplied
-      ca.sourceAlphaBlendFactor = .one
-      ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
-      ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-      return try d.makeRenderPipelineState(descriptor: desc)
+      return try d.makeRenderPipelineState(descriptor: Renderer.descriptor(label, vertex: v, fragment: f, opaque: opaque))
     }
     // ponytail: opaque pass без AA и blending, чтобы TBDR отбрасывал скрытые фрагменты.
     // Края непиксельных rect жёсткие. AA для opaque вернём, если это станет заметно.
@@ -147,6 +154,48 @@ public final class Renderer: @unchecked Sendable {
     pass.depthAttachment.storeAction = .dontCare
     pass.depthAttachment.clearDepth = 1
     fsPass.colorAttachments[0].loadAction = .dontCare; fsPass.colorAttachments[0].storeAction = .store
+  }
+
+  /// Pipeline в цель кадра или слоя: depth, premultiplied blending (opaque — без него).
+  private static func descriptor(_ label: String, vertex: MTLFunction, fragment: MTLFunction,
+                                 opaque: Bool) -> MTLRenderPipelineDescriptor {
+    let desc = MTLRenderPipelineDescriptor()
+    desc.label = label
+    desc.vertexFunction = vertex
+    desc.fragmentFunction = fragment
+    desc.depthAttachmentPixelFormat = Renderer.depthFormat
+    let ca = desc.colorAttachments[0]!
+    ca.pixelFormat = Renderer.colorFormat
+    ca.isBlendingEnabled = !opaque
+    ca.sourceRGBBlendFactor = .one            // premultiplied
+    ca.sourceAlphaBlendFactor = .one
+    ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
+    ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    return desc
+  }
+
+  /// Pipeline эффекта слоя с функцией name (решение 2 плана 20) — из кэша; впервые — сборка: функция из библиотеки
+  /// Blink, иначе приложения. Нет её (или сборка упала) — nil навсегда и одно предупреждение в лог.
+  /// ponytail: сборка — синхронно на render thread в кадре первого эффекта с этой функцией (без кэша шейдеров Metal — до
+  /// десятков мс, рывок первого кадра). Апгрейд — асинхронная сборка с обычным композитом, пока pipeline не готов.
+  private func effectPipeline(_ name: String) -> MTLRenderPipelineState? {
+    if let p = effectPipelines[name] { return p }
+    let lib = context.library
+    var f = lib.makeFunction(name: name)
+    if f == nil {
+      if appLibrary == nil { appLibrary = .some(context.device.makeDefaultLibrary()) }
+      f = appLibrary??.makeFunction(name: name)
+    }
+    var p: MTLRenderPipelineState? = nil
+    if let f, let v = lib.makeFunction(name: "quad_vertex") {
+      p = try? context.device.makeRenderPipelineState(descriptor: Renderer.descriptor("layer.effect", vertex: v, fragment: f,
+                                                                                         opaque: false))
+    }
+    if p == nil {
+      Signposts.diagnostics.error("layerEffect: функции \(name, privacy: .public) нет в библиотеках — обычный композит")
+    }
+    effectPipelines[name] = .some(p)
+    return p
   }
 
   private func depthTexture(for target: MTLTexture) -> MTLTexture {
@@ -220,7 +269,7 @@ public final class Renderer: @unchecked Sendable {
       let rect = frame.layers[layer].rect
       if layerTextures[layer] == nil {
         let px = SIMD2(Int((rect.size.x * u.scale).rounded()), Int((rect.size.y * u.scale).rounded()))
-        let t = pool.acquire(width: px.x, height: px.y, depth: true)
+        let t = pool.acquire(width: px.x, height: px.y, depth: true, exact: frame.layers[layer].effect != 0)
         layerTextures[layer] = LayerTexture(texture: t.color, depth: t.depth, size: px)
       }
       let t = layerTextures[layer]!
@@ -302,6 +351,18 @@ public final class Renderer: @unchecked Sendable {
         case .layer:
           enc.setRenderPipelineState(layerBlend)
           enc.setVertexBuffer(b.quads, offset: 0, index: 0); enc.setFragmentBuffer(b.quads, offset: 0, index: 0)
+        }
+      }
+      if batch.kind == .layer {
+        // Эффект слоя (решение 2 плана 20): его функция вместо layer_fragment, параметры — в буфер 6. Следующий батч
+        // ставит свой pipeline заново (current = nil). Функции нет — остаётся обычный композит.
+        let l = frame.layers[Int(frame.quads[Int(batch.start)].slot)]
+        if l.effect != 0, let p = effectPipeline(frame.effectFunctions[Int(l.effect) - 1]) {
+          var e = BlinkLayerEffect(parameters: l.parameters, size: l.rect.size, inset: l.inset,
+                                   time: Float(frame.time.truncatingRemainder(dividingBy: 3600)))
+          enc.setFragmentBytes(&e, length: MemoryLayout<BlinkLayerEffect>.stride, index: 6)
+          enc.setRenderPipelineState(p)
+          current = nil
         }
       }
       setClip(batch.clip)

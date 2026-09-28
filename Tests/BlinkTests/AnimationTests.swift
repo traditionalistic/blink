@@ -96,7 +96,8 @@ private func v(_ x: Float) -> SIMD4<Float> { SIMD4(x, 0, 0, 0) }
   let comps: [AnimatableProperty: Int] = [.fill: 4, .fill2: 4, .borderColor: 4, .shadowColor: 4, .radii: 4, .shadowOffset: 2,
                                           .borderWidth: 1, .shadowBlur: 1, .opacity: 1, .minSize: 2, .maxSize: 2, .padding: 4,
                                           .spacing: 1, .alignment: 2, .flexGrow: 1, .blur: 1, .trimTo: 1]
-  #expect(AnimatableProperty.paintCases.count + AnimatableProperty.layoutCases.count + 3 == Int(AnimatableProperty.count))
+  // Вне paint и layout: offset, transform, translation, effect (решение 2 плана 20).
+  #expect(AnimatableProperty.paintCases.count + AnimatableProperty.layoutCases.count + 4 == Int(AnimatableProperty.count))
   let x = SIMD4<Float>(1, 2, 3, 4)
   for (prop, n) in comps {
     var want = SIMD4<Float>.zero
