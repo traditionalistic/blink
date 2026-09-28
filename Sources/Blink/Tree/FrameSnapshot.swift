@@ -241,6 +241,8 @@ public struct FrameSnapshot: Sendable {
   /// Таблица градиентов дерева (решение 4 плана 19, `RenderTree.gradients`): ссылка на её буфер (COW), не копия;
   /// `PaintProps.gradient` — id в ней.
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
+  /// `RenderTree.gradientsVersion` (решение I1 финальной волны плана 19).
+  public internal(set) var gradientsVersion: UInt64 = 0
   /// Скретч SnapshotBuilder (решение 3 плана 19): липкие, отложенные до конца детей своего скролла, — аргументы visit и
   /// рамка ноды. Стек по скроллам; вне build пуст. Без липких не трогается (ни одной аллокации).
   struct PendingSticky: Sendable {
@@ -338,6 +340,7 @@ public enum SnapshotBuilder {
     out.viewport = viewport
     out.safeArea = safeArea
     out.gradients = tree.gradients
+    out.gradientsVersion = tree.gradientsVersion
     visit(tree, root, origin: .zero, opacity: 1, absolute: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
           xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, interactive: true, sticky: -1,
           into: &out)

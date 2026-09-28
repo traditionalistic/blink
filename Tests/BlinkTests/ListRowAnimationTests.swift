@@ -149,8 +149,9 @@ private struct Feed<R: View>: View {
   #expect(rows(s).allSatisfy { dy(s, $0) == 0 } && !s.tree.isAnimating)
 }
 
-/// Прижатый к низу у низа, удаление видимой строки: доводка −h, окно сползает на строку вверх (base − lead −20) — призрак
-/// стоит на месте в координатах UIScrollView (frame +20) и гаснет, съезжая со строками выше; строки ниже стоят.
+/// Прижатый к низу у низа, удаление видимой строки: доводка −h, окно сползает на строку вверх (base − lead −20).
+/// Призрак гаснет на месте экрана (спек §9.1, решение I3 финальной волны плана 19): frame сдвинут на доводку (y 680 в
+/// UIScrollView — экран 0, как был), без езды; строки выше съезжают под него, строки ниже стоят.
 @Test @UIActor func removalWhilePinnedAtTheBottomKeepsTheGhostInPlace() throws {
   let clock = Clock()
   let s = scene(clock)
@@ -163,10 +164,42 @@ private struct Feed<R: View>: View {
   s.commit()
   #expect(s.tree.scroll(scroll).offset.y == 680 && s.tree.list(list).first == 29)
   let g = try #require(ghosts(s).first)
-  #expect(s.tree.frames[Int(g)].origin.y == 120 && dy(s, g) == -20)                  // y 700 в UIScrollView, как был
+  #expect(s.tree.frames[Int(g)].origin.y == 100 && dy(s, g) == 0)
   for (k, n) in rows(s).enumerated() {
     #expect(dy(s, n) == (29 + k < 35 ? -20 : 0), "строка \(29 + k)")
   }
+  clock.now = 0.5; s.commit()                                                        // гаснет, не съезжая
+  #expect(s.tree.frames[Int(g)].origin.y == 100 && dy(s, g) == 0 && abs(opacity(s, g) - 0.5) < 1e-4)
+}
+
+/// Лента со строкой-заголовком 0 (красная, липкая), прижата к низу.
+private struct Dated: View {
+  var ids: [Int]
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 20) { i in
+      Rectangle(fill: i == 0 ? RGBA(r: 1, g: 0, b: 0) : .white).frame(height: 20)
+    }.stickyHeaders { $0 == 0 }.defaultScrollAnchor(.bottom)
+  }
+}
+
+/// Липкий × FLIP (решение M5 финальной волны плана 19): прижатая к низу лента у низа с прилипшим заголовком, дописка под
+/// анимацией — строки въезжают снизу, а заголовок стоит у верха: сдвиг FLIP — внутри его `top`, сдвиг липкого гасит его.
+@Test @UIActor func stuckHeaderStaysPutDuringAnAnimatedAppend() {
+  let clock = Clock()
+  let s = scene(clock)
+  func header() -> [Float] {
+    var list = DisplayList()
+    DisplayListBuilder.build(s.source.snapshot, into: &list)
+    return list.rects.filter { $0.color0 == RGBA(r: 1, g: 0, b: 0).simd }.map(\.origin.y)
+  }
+  s.setContent(Dated(ids: Array(0..<20))); settle(s)
+  #expect(s.tree.scroll(nodes(s).scroll).offset.y == 300 && header() == [0])
+  withAnimation(.linear(duration: 1)) { s.setContent(Dated(ids: Array(0..<21))) }
+  s.commit()
+  #expect(s.tree.scroll(nodes(s).scroll).offset.y == 320 && rows(s).last.map { dy(s, $0) } == 20)
+  #expect(header() == [0])
+  clock.now = 0.5; s.commit()
+  #expect(rows(s).last.map { dy(s, $0) } == 10 && header() == [0])
 }
 
 /// Удаление выше якоря: доводка смещения на −h. Строки выше съезжают вниз, строки ниже на экране стоят — их сдвиг по

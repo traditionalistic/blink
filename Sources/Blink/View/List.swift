@@ -97,7 +97,8 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
 
   /// Липкие заголовки (решение 3 плана 19): строки, для которых header — true, прилипают к верху видимой части под
   /// барами, пока их обычное место выше; следующая выталкивает предыдущую. Текущий заголовок — последняя строка-заголовок
-  /// не ниже строки у верха видимой части — List строит всегда, и вне окна строк. Звать прямо на List.
+  /// не ниже строки у верха видимой части — List строит всегда, и вне окна строк. Звать прямо на List. Заголовок без
+  /// своей цели пропускает касания к строкам под ним — добавьте `.contentShape()` (решение I2 финальной волны плана 19).
   public func stickyHeaders(where header: @escaping (Data.Element) -> Bool) -> List {
     var l = self
     l.isHeader = header
@@ -287,15 +288,22 @@ extension Reconciler {
     let data = box.view.data, key = box.view.id
     let n = data.count, old = box.ids, m = old.count
     let flip = tree.nodes[Int(box.list)].flags.contains(.laidOut) ? animation : nil
-    if m == n && flip == nil {
+    if m == n {
       if n == 0 { return nil }
-      if data[data.startIndex][keyPath: key] == old[0],
-         data[data.index(data.startIndex, offsetBy: n - 1)][keyPath: key] == old[n - 1] { return nil }
+      if flip == nil {
+        if data[data.startIndex][keyPath: key] == old[0],
+           data[data.index(data.startIndex, offsetBy: n - 1)][keyPath: key] == old[n - 1] { return nil }
+      } else {
+        // Под анимацией — целиком, но без массива id (решение M4 финальной волны плана 19): пересборка тела с теми же
+        // данными не аллоцирует.
+        var d = data.startIndex, j = 0
+        while j < n && data[d][keyPath: key] == old[j] { d = data.index(after: d); j += 1 }
+        if j == n { return nil }
+      }
     }
     var ids = ContiguousArray<ID>()
     ids.reserveCapacity(n)
     for d in data { ids.append(d[keyPath: key]) }
-    if flip != nil && ids == old { return nil }
     box.ids = ids
     if let flip, !store.environments[Int(env)].accessibilityReduceMotion {
       tree.recordLayoutAnimation(box.list, animation: flip, time: time)      // origin'ы строк — до смены высот и origin

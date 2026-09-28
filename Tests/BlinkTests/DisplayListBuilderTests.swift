@@ -193,3 +193,22 @@ private func textOpWithDecorations(_ shaped: ShapedText, opacity: Float = 1) -> 
   #expect(src.nextFrame(into: &frame, context: FrameContext(targetTime: 0)) == true)
   #expect(src.clearColor == .white)
 }
+
+/// Id градиента вне таблицы снимка (решение M2 финальной волны плана 19): императивный `PaintProps.gradient`, чей
+/// заголовок со всеми стопами не лежит в таблице (за концом, на стопе, таблица короче), — путь двух цветов: style без
+/// индекса таблицы, color1 — fill2. Иначе шейдер читал бы за концом буфера.
+@Test func gradientIDOutsideTheTableFallsBackToTwoColors() {
+  var t = RenderTree()
+  let id = t.internGradient(_GradientEntry(stops: Gradient(colors: [.white, .black, .white]).stops, radial: .zero))
+  func rect(_ gradient: Int32, table: ContiguousArray<GradientStop>? = nil) -> RectInstance {
+    var s = snapshot(PaintProps(fill: .white, fill2: .black, gradientAxis: 1, gradient: gradient))
+    s.gradients = table ?? t.gradients   // заголовок 0, стопы 1–3
+    var list = DisplayList()
+    DisplayListBuilder.build(s, into: &list)
+    return list.rects[0]
+  }
+  #expect(id == 1 && rect(1).style >> 8 == 1 && rect(1).color1 == SIMD4(1, 1, 1, 1))
+  for bad in [rect(3), rect(5), rect(99), rect(-1), rect(1, table: ContiguousArray(t.gradients.dropLast()))] {
+    #expect(bad.style == 1 && bad.color1 == RGBA.black.simd)
+  }
+}

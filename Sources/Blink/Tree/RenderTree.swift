@@ -1,3 +1,5 @@
+import Synchronization
+
 @frozen public enum NodeKind: UInt8, Sendable {
   case free                    // слот во freeList
   case rect, spacer            // листья
@@ -159,10 +161,18 @@ public struct RenderTree: Sendable {
 
   /// Таблица градиентов (решение 4 плана 19): заголовок и стопы каждого градиента подряд (`GradientStop`); id — индекс
   /// заголовка + 1 (`PaintProps.gradient`). Snapshot берёт её ссылкой (COW), шейдер — буфером стопов.
-  /// ponytail: таблица только растёт — градиенты ушедших нод не освобождаются. Апгрейд, если поток разных градиентов
-  /// упрётся в память: счёт ссылок по id в setPaint/removeSubtree и сжатие с перенумерацией paint.
+  /// ponytail: таблица только растёт — каждый различный градиент живёт, пока живо дерево, градиенты ушедших нод не
+  /// освобождаются, а новая запись под snapshot'ом копирует таблицу (COW) и даёт новый буфер стопов на render thread.
+  /// Не для стопов/радиусов, меняющихся на каждом кадре (shimmer) — для этого двухцветный градиент (анимируется, в
+  /// таблицу не идёт). Апгрейд, если поток разных градиентов упрётся в память: счёт ссылок по id в
+  /// setPaint/removeSubtree и сжатие с перенумерацией paint.
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
   var gradientIDs: [_GradientEntry: Int32] = [:]
+  /// Версия таблицы (решение I1 финальной волны плана 19): новая на каждую новую запись и уникальна на процесс — та же
+  /// версия значит ту же таблицу (таблица только растёт) и у разных деревьев; Renderer сравнивает её, а не байты.
+  /// 0 — пустая таблица.
+  public internal(set) var gradientsVersion: UInt64 = 0
+  private static let gradientVersions = Atomic<UInt64>(0)
 
   public init() {}
 
@@ -442,7 +452,7 @@ public struct RenderTree: Sendable {
     }
   }
 
-  /// Строки List (решение 1 плана 19): каждый разложенный ребёнок — и призрак, ему тоже ехать — с origin.y в координатах
+  /// Строки List (решение 1 плана 19): каждый разложенный ребёнок с origin.y в координатах
   /// UIScrollView (`base + frame.y − lead`: frames строк отсчитаны от base окна, который едет при прокрутке), и запись
   /// списка с поправкой смещения его скролла.
   // ponytail: origin.y — Float в координатах UIScrollView: у 100k строк (y до 4.4M) шаг 0.5 pt, сдвиг строки может
@@ -483,10 +493,12 @@ public struct RenderTree: Sendable {
     listFlips.removeAll(keepingCapacity: true)
   }
 
-  /// FLIP строк List (решение 1 плана 19): L — доводка смещения скролла за commit (приращение поправки shift); ребёнок
-  /// с записью (и призрак) едет с (usOld − usNew) + L. Без записи (новые строки, пришедшие в окно) — со сдвигом
+  /// FLIP строк List (решение 1 плана 19): L — доводка смещения скролла за commit (приращение поправки shift); живой
+  /// ребёнок с записью едет с (usOld − usNew) + L. Без записи (новые строки, пришедшие в окно) — со сдвигом
   /// ближайшего записанного живого соседа (предыдущего, иначе следующего), нет такого — стоит: L бывает и прыжком, а не
   /// доводкой (данные заменены у прокрученного списка — список встаёт к краю), и новая строка летела бы через экран.
+  /// Призрак гаснет на месте экрана (спек §9.1, решение I3 финальной волны плана 19): его frame сдвигается на L, без
+  /// езды — layout держит его в координатах UIScrollView (ghostAnchor), смещение сдвинулось на L.
   // ponytail: запись ребёнка ищется перебором всех записей прохода — O(окно × записи); индекс записей по ноде, если окна
   // вырастут до сотен строк.
   // ponytail: L едет смещением каждой строки окна (десятки анимаций за вставку); апгрейд — анимируемый сдвиг anchor
@@ -502,9 +514,14 @@ public struct RenderTree: Sendable {
     var c = nodes[i].firstChild
     while c != RenderTree.none {
       let k = Int(c)
+      if nodes[k].flags.contains(.ghost) {
+        frames[k].origin.y += lift
+        c = nodes[k].nextSibling
+        continue
+      }
       var delta = listDelta(c, f.list, anchor: anchor, lift: lift)
       if delta != nil {
-        if !nodes[k].flags.contains(.ghost) { near = delta }
+        near = delta
       } else {
         if near == nil && !ahead {
           ahead = true
@@ -666,6 +683,7 @@ public struct RenderTree: Sendable {
       k += 1
     }
     gradientIDs[g] = id
+    gradientsVersion = RenderTree.gradientVersions.add(1, ordering: .relaxed).newValue
     return id
   }
 

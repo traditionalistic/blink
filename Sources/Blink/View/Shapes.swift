@@ -132,6 +132,9 @@ public struct RoundedRectangle: ShapeView, Equatable {
 
 /// Стопы градиента (решение 4 плана 19), как `Gradient` у SwiftUI: цвета на долях [0, 1] по неубыванию. До первого
 /// стопа и после последнего — их цвета, между соседними — линейно (premultiplied, без тёмной середины к прозрачному).
+/// Больше двух цветов или стопы не на концах — запись таблицы дерева: каждый различный градиент живёт, пока живо дерево;
+/// не для стопов/радиусов, меняющихся на каждом кадре (shimmer, `@State`-доля) — для этого двухцветный градиент
+/// (анимируется, в таблицу не идёт; решение I1 финальной волны плана 19).
 public struct Gradient: Hashable, Sendable {
   public struct Stop: Hashable, Sendable {
     public var color: RGBA
@@ -198,7 +201,8 @@ public struct StrokeStyle: Equatable, Sendable {
 
 /// Линейный градиент по горизонтали или вертикали (решения 1 плана 17, 4 плана 19): по рамке ноды или по сцене
 /// (`space`). Два цвета на концах — `PaintProps.fill`/`fill2` + `gradientAxis` (анимируются); больше или стопы не на
-/// концах — таблица дерева (не анимируются, встают сразу).
+/// концах — таблица дерева (не анимируются, встают сразу; каждый различный живёт, пока живо дерево — не для стопов,
+/// меняющихся на каждом кадре: для этого двухцветный, см. `Gradient`).
 public struct LinearGradient: Equatable, Sendable {
   /// `let`, не `var` (round 1 ревью плана 17): инвариант стопов проверяет только `init`.
   public let gradient: Gradient
@@ -230,7 +234,8 @@ public struct AngularGradient: Equatable, Sendable {
 
 /// Радиальный градиент (решение 4 плана 19), как у SwiftUI: доля t = (расстояние от центра − startRadius) /
 /// (endRadius − startRadius), зажатая в [0, 1]; центр — в долях рамки, радиусы — в points. Всегда таблица (не
-/// анимируется). Заливка фигуры и `.background`.
+/// анимируется): каждый различный живёт, пока живо дерево — не для центра/радиусов/стопов, меняющихся на каждом кадре
+/// (пульс — `.scaleEffect` над постоянным градиентом; см. `Gradient`). Заливка фигуры и `.background`.
 public struct RadialGradient: Equatable, Sendable {
   public let gradient: Gradient
   public let center: UnitPoint

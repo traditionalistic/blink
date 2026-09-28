@@ -16,6 +16,7 @@ public enum DisplayListBuilder {
                            time: Double = 0, scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
     list.gradients = s.gradients
+    list.gradientsVersion = s.gradientsVersion
     // Экран кадра (решение C1 финальной волны плана 12): слои не выходят за него дальше, чем на 3σ. Снимки, собранные
     // руками в тестах, оставляют viewport нулевым — там список остаётся неограниченным (list.screen == .infinite).
     if s.viewport.x > 0 && s.viewport.y > 0 { list.screen = Rect(origin: .zero, size: s.viewport) }
@@ -86,9 +87,10 @@ public enum DisplayListBuilder {
         }
         // Таблица (решение 4 плана 19): стопы вместо fill2, color1 — множитель opacity; флаги paint — те же биты style.
         if p.hasFill {
-          let style = UInt32(p.gradientAxis) | UInt32(p.gradientFlags) | UInt32(bitPattern: p.gradient) << 8
+          let table = gradientInTable(p.gradient, s.gradients)
+          let style = UInt32(p.gradientAxis) | UInt32(p.gradientFlags) | (table ? UInt32(bitPattern: p.gradient) << 8 : 0)
           list.addRect(RectInstance(origin: frame.origin, size: frame.size, radii: p.radii, color0: p.fill.simd * a,
-                                    color1: p.gradient != 0 ? a : p.gradientAxis == 0 ? nil : p.fill2.simd * a,
+                                    color1: table ? a : p.gradientAxis == 0 ? nil : p.fill2.simd * a,
                                     borderColor: p.borderColor.simd * a, borderWidth: p.borderWidth, style: style,
                                     transform: xf, trimFrom: p.trimFrom, trimTo: p.trimTo))
         }
@@ -198,6 +200,16 @@ public enum DisplayListBuilder {
   @inline(__always)
   private static func color(_ k: UInt16, _ tint: SIMD4<Float>, _ palette: ContiguousArray<RGBA>, _ a: SIMD4<Float>) -> SIMD4<Float> {
     k == 0 ? tint : palette[Int(k)].simd * a
+  }
+
+  /// Id таблицы, который шейдер может читать (решение M2 финальной волны плана 19): заголовок `id − 1` в таблице и все
+  /// его стопы (location заголовка — их число, ≥ 1) до её конца. `PaintProps.gradient` публичный — императивный id вне
+  /// таблицы снимка (или на стопе) иначе увёл бы `gradient_at` за конец буфера. Сравнения во Float: NaN — false.
+  @inline(__always)
+  private static func gradientInTable(_ id: Int32, _ g: ContiguousArray<GradientStop>) -> Bool {
+    guard id > 0 && Int(id) <= g.count else { return false }
+    let n = g[Int(id) - 1].location
+    return n >= 1 && Float(id - 1) + n < Float(g.count)
   }
 
   /// Размещение глифов текста при эпохе атласа: субпиксельная треть — от дробной части x, bbox — из атласа.

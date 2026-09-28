@@ -126,7 +126,8 @@
   public var trimTo: Float
   /// Градиент таблицы дерева (решение 4 плана 19): id из `RenderTree.internGradient` — индекс заголовка в
   /// `RenderTree.gradients` + 1; 0 — нет (два цвета — `fill`/`fill2`). Стопы заменяют fill → fill2 (у углового —
-  /// borderColor → fill2), вид — `gradientAxis`; не анимируется. В хвостовом паддинге (stride 144).
+  /// borderColor → fill2), вид — `gradientAxis`; не анимируется. Id вне таблицы снимка — два цвета (DisplayListBuilder,
+  /// решение M2 финальной волны плана 19). В хвостовом паддинге (stride 144).
   public var gradient: Int32
   /// `GradientFlag`: пространство сцены у линейного, круглые концы дуги. В хвостовом паддинге.
   public var gradientFlags: UInt8

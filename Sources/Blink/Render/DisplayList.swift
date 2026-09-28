@@ -66,6 +66,8 @@ public struct DisplayList: Sendable {
   /// Таблица градиентов snapshot'а (решение 4 плана 19): ссылка, шейдеру — буфером стопов.
   /// `RectInstance.style` — id в ней.
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
+  /// Версия таблицы (`RenderTree.gradientsVersion`): по ней Renderer узнаёт ту же таблицу.
+  public internal(set) var gradientsVersion: UInt64 = 0
 
   /// Слои кадра (решение 1 плана 12): 0 — сам кадр.
   public private(set) var layers: ContiguousArray<Layer> = [.frame]

@@ -296,6 +296,7 @@ private struct DateHeader: View, Equatable {
         .foregroundColor(palette.text)
         .padding(Insets(top: 4, leading: 10, bottom: 4, trailing: 10))
         .background(palette.incoming, cornerRadius: 11)
+        .contentShape()   // прилипшая плашка — заслон: иначе тап/меню/свайп ушли бы пузырю под ней (I2 финала плана 19)
         .accessibilityAddTraits(.header)
         .accessibilityIdentifier("chat-date")   // цель Maestro (chat.yaml)
       Spacer()

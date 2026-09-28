@@ -72,6 +72,8 @@
   /// К смещению y в координатах `ScrollGeometry.contentOffset` (решение 2 плана 19): у List — от верха строки 0, у
   /// ScrollView — как у UIScrollView; зажато в допустимое. Без анимации — сразу, инерция останавливается; с анимацией —
   /// UIScrollView едет. Якорь List — по новому смещению, как после пальца. Не вертикальный скролл — ничего.
+  /// Зажим — по раскладке до commit'а (решение M3 финальной волны плана 19): дописали строки и сразу `scrollTo(y:)` —
+  /// зажмёт по старому контенту; «к низу» — `scrollTo(edge: .bottom)`.
   public func scrollTo(y: Double, animated: Bool = false) { scrollTo(.vertical, y, animated: animated) }
 
   /// К смещению x (решение 2 плана 19) — как scrollTo(y:), у горизонтального ScrollView.

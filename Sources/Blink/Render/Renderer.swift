@@ -61,7 +61,7 @@ public final class Renderer: @unchecked Sendable {
   /// Буфер стопов градиентов (решение 4 плана 19) и его таблица: новый — только когда таблица кадра сменилась
   /// (`gradientStops`). Не кольцо: прежний держат командные буферы в полёте (retained references), пока не отработают.
   private var stops: MTLBuffer
-  private var stopsCount = 0
+  private var stopsVersion: UInt64 = 0
   public let textures: TextureTable
   /// Внутри — несинхронизированные словари (кэш глифов, состояния картинок), которые мутирует `nextFrame`
   /// поставщика кадров: ресурсы одного Renderer'а ведёт не больше одного FrameSource одновременно.
@@ -168,7 +168,7 @@ public final class Renderer: @unchecked Sendable {
                      target: MTLTexture, clear: RGBA) {
     let buffers = FrameBuffers(rects: rects.write(frame.rects), quads: quads.write(frame.quads),
                                transforms: affines.write(frame.transforms), shapes: shapes.write(frame.shapes),
-                               stops: gradientStops(frame.gradients))
+                               stops: gradientStops(frame.gradients, version: frame.gradientsVersion))
     layerTextures.removeAll(keepingCapacity: true)
     var i = 0
     while i < frame.layers.count { layerTextures.append(nil); i += 1 }
@@ -192,21 +192,16 @@ public final class Renderer: @unchecked Sendable {
     pool.endFrame()
   }
 
-  /// Буфер стопов таблицы g (решение 4 плана 19). Тот же, если в нём та же таблица: сравнение по длине и байтам —
-  /// одинаковой длины бывают таблицы разных деревьев (сцена сменилась, тесты с общим Renderer'ом); таблица мала.
-  /// Иначе — новый буфер (аллокация только при смене таблицы).
-  // ponytail: сравнение — O(таблицы) на кадр (сотни градиентов — единицы мкс). Апгрейд, если таблицы вырастут: номер
-  // поколения таблицы (дерево + счётчик) в snapshot и сравнение по нему.
-  private func gradientStops(_ g: ContiguousArray<GradientStop>) -> MTLBuffer {
-    let bytes = g.count * MemoryLayout<GradientStop>.stride
-    guard bytes > 0 else { return stops }   // таблица пуста — шейдер стопы не читает
-    return g.withUnsafeBytes { src in
-      let base = src.baseAddress!
-      guard g.count != stopsCount || memcmp(stops.contents(), base, bytes) != 0 else { return stops }
-      stops = context.device.makeBuffer(bytes: base, length: bytes, options: .storageModeShared)!
-      stopsCount = g.count
-      return stops
+  /// Буфер стопов таблицы g (решение 4 плана 19). Тот же, если в нём та же таблица: сравнение по версии
+  /// (`RenderTree.gradientsVersion`, уникальна на процесс — таблицы разных деревьев одной длины не спутаются; решение I1
+  /// финальной волны плана 19). Иначе — новый буфер (аллокация только при смене таблицы).
+  private func gradientStops(_ g: ContiguousArray<GradientStop>, version: UInt64) -> MTLBuffer {
+    guard !g.isEmpty, version != stopsVersion else { return stops }   // пуста — шейдер стопы не читает
+    stops = g.withUnsafeBytes {
+      context.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)!
     }
+    stopsVersion = version
+    return stops
   }
 
   /// Проход сегмента (решение 2 плана 12): цель — кадр (слой 0) или текстура слоя; uniforms — кусок экрана цели.

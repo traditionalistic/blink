@@ -85,6 +85,41 @@ private func ys(_ snap: FrameSnapshot, _ c: RGBA, deltas: ContiguousArray<SIMD2<
   #expect(HitTester.hit(snap, deltas: [SIMD2(0, 160)], at: SIMD2(50, 25), mask: .tap) == 1)
 }
 
+private struct TapUnderHeader: View {
+  let shaped: Bool
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 0) {
+        Rectangle(fill: .white).frame(width: 100, height: 100)
+        if shaped {
+          Rectangle(fill: red).frame(width: 100, height: 20).contentShape().stickyHeader()
+        } else {
+          Rectangle(fill: red).frame(width: 100, height: 20).stickyHeader()
+        }
+        Rectangle(fill: .white).frame(width: 100, height: 1000).onTapGesture {}
+      }
+    }
+  }
+}
+
+/// Прилипший заголовок над строкой с тапом (решение I2 финальной волны плана 19): без своей цели он касаний не держит —
+/// тап в (50, 10) уходит строке под ним; с `.contentShape()` — заслон, цели нет. Прокрутка не заслонена (`isCovered`
+/// смотрит только op'ы после popScroll).
+@Test @UIActor func stuckHeaderOccludesTheRowUnderItOnlyWithContentShape() {
+  for shaped in [false, true] {
+    let scene = Scene(viewport: SIMD2(100, 200))
+    scene.setContent(TapUnderHeader(shaped: shaped))
+    scene.commit()
+    let s = scene.tree.scrolls.first { $0.node != RenderTree.none }!
+    scene.scrollOffsets.set(s.id, SIMD2(0, 150))
+    scene.commit()
+    let snap = scene.source.snapshot
+    #expect(ys(snap, red) == [0])
+    #expect((HitTester.hit(snap, at: SIMD2(50, 10), mask: .tap) == nil) == shaped)
+    #expect(HitTester.hit(snap, at: SIMD2(50, 30), mask: .tap) != nil)
+  }
+}
+
 /// Липкие поддеревья — после остальных детей скролла, внутри pushScroll/popScroll, каждое в pushSticky/popSticky.
 @Test func stickyHeadersAreDrawnAfterTheRows() {
   #expect(headers(offset: 150).ops.map(\.kind) == [
