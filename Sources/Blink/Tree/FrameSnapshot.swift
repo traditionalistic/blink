@@ -56,6 +56,9 @@ public struct FrameSnapshot: Sendable {
     /// Отступ над нулём координат UIScrollView (решение 2 плана 13): у List — высота строк над origin, верхний отступ
     /// контента и место под коротким прижатым к низу контентом; у ScrollView — верхний отступ (contentInset.top).
     public var leading: Double = 0
+    /// Высота строк List над origin (у ScrollView — 0): координаты ScrollGeometry — координаты UIScrollView плюс lead по оси
+    /// (решение 2 плана 19, доводка на main).
+    public var lead: Double = 0
     /// Отступы контента по вертикали (решение 4 плана 14): x — сверху, y — снизу (contentInset.bottom, индикатор).
     public var margins: SIMD2<Float> = .zero
     /// Накопленная поправка смещения (решение 3 плана 13): ScrollOffsets прибавляет к смещению main'а то, что main ещё
@@ -733,9 +736,10 @@ public enum SnapshotBuilder {
     let list = first != RenderTree.none && tree.nodes[Int(first)].kind == .list ? first : RenderTree.none
     var anchor = SIMD2<Double>.zero
     var leading = Double(sp.margins.x)                            // верхний отступ контента (решение 4 плана 14)
+    var lead = 0.0
     if list != RenderTree.none {
       let l = tree.lists[Int(tree.nodes[Int(list)].payload)]
-      let lead = l.lead
+      lead = l.lead
       anchor[m] = l.base - lead                                   // координаты UIScrollView: ноль — верх origin
       // Отступ под коротким прижатым к низу контентом (решение 3 плана 13): UIScrollView доезжает до смещения < 0.
       // Экран — видимая часть под барами (решение 4 плана 14).
@@ -764,7 +768,7 @@ public enum SnapshotBuilder {
     out.scrolls.append(FrameSnapshot.ScrollInfo(id: sp.id, axis: sp.axis, parent: parent, frame: frame, origin: origin,
                                                 contentSize: sp.contentSize, anchor: anchor, offset: sp.offset,
                                                 rightToLeft: tree.nodes[Int(i)].flags.contains(.rightToLeft), leading: leading,
-                                                margins: sp.margins,
+                                                lead: lead, margins: sp.margins,
                                                 shift: sp.shift, request: sp.request, target: sp.target, jump: sp.jump,
                                                 refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch,
                                                 interactive: interactive, paging: sp.paging, indicators: sp.indicators,

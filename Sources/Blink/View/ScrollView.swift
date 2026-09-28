@@ -9,7 +9,7 @@ public struct ScrollView<Content: View>: PrimitiveView {
   var controller: ScrollController? = nil
   var watches: [_ScrollWatch] = []
   var refresh: (@UIActor () async -> Void)? = nil
-  var targetBehavior: ScrollTargetBehavior = .none
+  var targetBehavior: (any ScrollTargetBehavior)? = nil
   var indicatorVisibility: ScrollIndicatorVisibility = .automatic
   var disabled = false
 
@@ -40,11 +40,17 @@ public struct ScrollView<Content: View>: PrimitiveView {
     return s
   }
 
-  /// Как `.scrollTargetBehavior(.paging)` у SwiftUI (решение 5 плана 16): зеркало UIScrollView становится
-  /// постраничным — страница по размеру самого ScrollView (`isPagingEnabled`), без понятия `scrollTargetLayout`: для
-  /// «одна карточка — одна страница» карточка должна быть шириной/высотой с сам ScrollView, как в просмотре фото демо.
-  /// Звать прямо на ScrollView.
-  public func scrollTargetBehavior(_ behavior: ScrollTargetBehavior) -> ScrollView {
+  /// Как `.onScrollPhaseChange` у SwiftUI (решение 2 плана 19): action(old, new) — после commit'а, в котором фаза
+  /// сменилась (первая — точка отсчёта). Звать прямо на ScrollView.
+  public func onScrollPhaseChange(_ action: @escaping @UIActor (ScrollPhase, ScrollPhase) -> Void) -> ScrollView {
+    onScrollGeometryChange(for: ScrollPhase.self, of: { $0.phase }, action: action)
+  }
+
+  /// Как `.scrollTargetBehavior(_:)` у SwiftUI (решение 2 плана 19): куда доедет ScrollView, отпущенный пальцем.
+  /// `.paging` (решение 5 плана 16) — страница по размеру самого ScrollView (`isPagingEnabled`), без понятия
+  /// `scrollTargetLayout`: для «одна карточка — одна страница» карточка должна быть шириной/высотой с сам ScrollView, как
+  /// в просмотре фото демо. `.viewAligned` — к началу ребёнка контента; свой тип — своя цель. Звать прямо на ScrollView.
+  public func scrollTargetBehavior(_ behavior: some ScrollTargetBehavior) -> ScrollView {
     var s = self
     s.targetBehavior = behavior
     return s
@@ -77,7 +83,7 @@ public struct ScrollView<Content: View>: PrimitiveView {
       c.bind(scene: r.owner as? Scene, scrollID: r.tree.scroll(n).id, owner: nil, row: nil)
     }
     box.configure(&r, scroll: n, watches: view.watches, refresh: view.refresh,
-                  paging: view.targetBehavior == .paging, indicators: view.indicatorVisibility, disabled: view.disabled)
+                  behavior: view.targetBehavior, indicators: view.indicatorVisibility, disabled: view.disabled)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
     r.children(of: e) { $0.child(view.content) }

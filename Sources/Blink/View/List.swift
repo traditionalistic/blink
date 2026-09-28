@@ -11,7 +11,7 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   var controller: ScrollController? = nil
   var watches: [_ScrollWatch] = []
   var refresh: (@UIActor () async -> Void)? = nil
-  var targetBehavior: ScrollTargetBehavior = .none
+  var targetBehavior: (any ScrollTargetBehavior)? = nil
   var indicatorVisibility: ScrollIndicatorVisibility = .automatic
   var disabled = false
 
@@ -61,12 +61,18 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
     return l
   }
 
-  /// Как `.scrollTargetBehavior(.paging)` у SwiftUI (решение 5 плана 16): зеркало UIScrollView становится
-  /// постраничным. У List это `isPagingEnabled` на всё зеркало: страница — высота своего видимого окна (viewport), а
-  /// не строка — своего понятия `scrollTargetLayout`/якоря на элемент List не заводит (ревью задачи 4 плана 16, Important
-  /// 1). Кому нужен постраничный список «одна строка — одна страница», тому нужны строки высотой с viewport целиком.
-  /// Звать прямо на List.
-  public func scrollTargetBehavior(_ behavior: ScrollTargetBehavior) -> List {
+  /// Как `.onScrollPhaseChange` у SwiftUI (решение 2 плана 19): action(old, new) — после commit'а, в котором фаза
+  /// сменилась (первая — точка отсчёта). Звать прямо на List.
+  public func onScrollPhaseChange(_ action: @escaping @UIActor (ScrollPhase, ScrollPhase) -> Void) -> List {
+    onScrollGeometryChange(for: ScrollPhase.self, of: { $0.phase }, action: action)
+  }
+
+  /// Как `.scrollTargetBehavior(_:)` у SwiftUI (решение 2 плана 19): куда доедет список, отпущенный пальцем. `.paging`
+  /// (решение 5 плана 16) — `isPagingEnabled` на всё зеркало: страница — высота своего видимого окна (viewport), а не
+  /// строка — своего понятия `scrollTargetLayout`/якоря на элемент List не заводит (ревью задачи 4 плана 16, Important
+  /// 1); кому нужен постраничный список «одна строка — одна страница», тому нужны строки высотой с viewport целиком.
+  /// `.viewAligned` у List ничего не делает; свой тип — цель в координатах от верха строки 0. Звать прямо на List.
+  public func scrollTargetBehavior(_ behavior: some ScrollTargetBehavior) -> List {
     var l = self
     l.targetBehavior = behavior
     return l
@@ -165,7 +171,7 @@ extension Reconciler {
       }
     }
     box.configure(&self, scroll: scroll, watches: v.watches, refresh: v.refresh,
-                  paging: v.targetBehavior == .paging, indicators: v.indicatorVisibility, disabled: v.disabled)
+                  behavior: v.targetBehavior, indicators: v.indicatorVisibility, disabled: v.disabled)
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)

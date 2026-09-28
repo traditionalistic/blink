@@ -50,6 +50,14 @@ import Synchronization
 
   /// Версия ScrollOffsets, уже перенесённая в дерево.
   private var syncedScrollVersion: UInt64 = 0
+  /// Реестр доводки скроллов по id (решение 2 плана 19): UIActor пишет при смене поведения и точек `.viewAligned`, main
+  /// читает в scrollViewWillEndDragging. Записи нет — обычная инерция или пейджинг (он — флаг зеркала).
+  nonisolated let scrollTargets = Mutex<[UInt32: ScrollTargetEntry]>([:])
+  /// Точки `.viewAligned`, уже записанные в реестр, по id скролла: после layout — сверка с рамками детей.
+  private var alignedStops: [UInt32: ContiguousArray<Double>] = [:]
+  /// `.viewAligned` включили — точки сверяются и без нового layout.
+  private var alignedStale = false
+  private var stopsScratch = ContiguousArray<Double>()
   /// Геометрия скроллов, о которой уже сообщили наблюдателю зеркала (решение 9 плана 5, решение 6 плана 7).
   private var notifiedScrolls = ContiguousArray<FrameSnapshot.ScrollInfo>()
   private nonisolated let mirrorObserver = Mutex<(@Sendable () -> Void)?>(nil)
@@ -323,10 +331,13 @@ import Synchronization
     while i < tree.scrolls.count {
       let s = tree.scrolls[i]
       i += 1
+      guard s.node != RenderTree.none, let main = scrollOffsets.offsetAndPhase(s.id, shift: s.shift) else { continue }
+      // Фаза (решение 2 плана 19) — независимо от смещения: палец взял скролл, ещё не сдвинув его.
+      if main.phase != s.phase { tree.setScrollPhase(s.node, main.phase) }
       // Сдвиг пользователя — только от 0.01 pt: смещение main'а плюс не применённая поправка расходится с деревом на ulp,
       // когда main применил её к contentOffset, — это не сдвиг, и якорь пересчитывать нельзя.
-      guard s.node != RenderTree.none, let o = scrollOffsets.offset(s.id, shift: s.shift),
-            abs(o.x - s.offset.x) >= 0.01 || abs(o.y - s.offset.y) >= 0.01 else { continue }
+      let o = main.offset
+      guard abs(o.x - s.offset.x) >= 0.01 || abs(o.y - s.offset.y) >= 0.01 else { continue }
       tree.setScrollOffset(s.node, o)
       // Пользователь сдвинул скролл — якорь List считается заново от нового смещения (решение 3 плана 13).
       let c = tree.nodes[Int(s.node)].firstChild
@@ -425,6 +436,9 @@ import Synchronization
       // Не сошлось за 4 прохода (окна List и safe area) — дособерём следующим commit'ом.
       if pass == 4 { schedule(); break }
     }
+    // Точки `.viewAligned` (решение 2 плана 19) — по свежим рамкам детей.
+    if (laidOut || alignedStale) && !alignedStops.isEmpty { updateAlignedStops() }
+    alignedStale = false
     // Анимация раскладки (решение 5 плана 9): после последнего layout сдвинувшиеся дети едут со старых мест.
     if tree.hasLayoutAnimations { tree.applyLayoutAnimations() }
     // Применённые транзакции снимает сам проход (withTransaction); здесь — страховка для недошедших. Чистим здесь,
@@ -537,6 +551,26 @@ import Synchronization
       guard l.node != RenderTree.none, tree.nodes[Int(l.node)].parent != RenderTree.none else { continue }
       _ = tree.settleList(l.node)
       if l.pendingRow >= 0 { tree.reaimListRequest(l.node) }
+    }
+  }
+
+  /// Доводка скролла id (решение 2 плана 19) — в реестр; nil — записи нет. Зовёт ScrollBox, только когда поведение
+  /// сменилось; точки `.viewAligned` досчитает ближайший commit.
+  func setScrollTarget(_ id: UInt32, _ b: (any ScrollTargetBehavior)?) {
+    if b is ViewAlignedScrollTargetBehavior { alignedStops[id] = []; alignedStale = true } else { alignedStops[id] = nil }
+    scrollTargets.withLock { $0[id] = b.map { ScrollTargetEntry(behavior: $0) } }
+  }
+
+  /// После layout (решение 2 плана 19): точки `.viewAligned` по рамкам детей; сменились — в реестр. Без смены — без записи
+  /// и без аллокаций. ponytail: смена точек копирует словарь посреди обхода (одна аллокация на смену раскладки).
+  private func updateAlignedStops() {
+    for (id, old) in alignedStops {
+      guard let s = tree.scrollNode(id: id) else { continue }
+      tree.scrollStops(s, into: &stopsScratch)
+      guard stopsScratch != old else { continue }
+      let stops = stopsScratch
+      alignedStops[id] = stops
+      scrollTargets.withLock { $0[id]?.stops = stops }
     }
   }
 

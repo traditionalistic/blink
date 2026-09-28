@@ -1,9 +1,116 @@
 /// Ось прокрутки; rawValue — индекс main-оси в SIMD2 (как `main` в layoutStack).
 @frozen public enum Axis: UInt8, Sendable { case horizontal = 0, vertical = 1 }
 
-/// Поведение прокрутки к цели (решение 5 плана 16): у SwiftUI есть `.viewAligned` и `.paging` — Blink поддерживает
-/// только пейджинг (`UIScrollView.isPagingEnabled`); без модификатора — обычная инерционная прокрутка.
-public enum ScrollTargetBehavior: Sendable, Equatable { case none, paging }
+/// Фаза скролла (решение 2 плана 19), как у SwiftUI: палец держит скролл, инерция после пальца, наша анимированная
+/// прокрутка (`ScrollController` с анимацией), покой. Пишет main (делегат UIScrollView) в ScrollOffsets.
+public enum ScrollPhase: Sendable, Equatable {
+  case idle, interacting, decelerating, animating
+  public var isScrolling: Bool { self != .idle }
+}
+
+/// Куда доедет скролл, отпущенный пальцем (решение 2 плана 19), как у SwiftUI. main зовёт updateTarget синхронно в
+/// scrollViewWillEndDragging: это чистая функция цели и контекста — без состояния, без UIActor, быстрая (UIKit ждёт её
+/// ответа). Цель потом зажимается в допустимое смещение. Встроенные — `.paging` и `.viewAligned`.
+public protocol ScrollTargetBehavior: Sendable {
+  func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext)
+}
+
+/// Цель доводки: смещение в координатах `ScrollGeometry.contentOffset` (у List — от верха строки 0, у ScrollView — как у
+/// UIScrollView).
+public struct ScrollTarget: Sendable, Equatable {
+  public var offset: SIMD2<Double>
+  public init(offset: SIMD2<Double>) { self.offset = offset }
+}
+
+/// Что знает доводка (решение 2 плана 19), в координатах `ScrollGeometry`: цель UIKit, скорость пальца (pt/с, знак — как у
+/// смещения), размеры контента и контейнера, отступы контента (x — сверху, y — снизу) и ось.
+public struct ScrollTargetBehaviorContext: Sendable {
+  public var originalTarget: ScrollTarget
+  public var velocity: SIMD2<Double>
+  public var contentSize: SIMD2<Double>
+  public var containerSize: SIMD2<Double>
+  public var contentInsets: SIMD2<Double>
+  public var axis: Axis
+  /// Точки `.viewAligned`: начала детей контента по оси (у List — пусто).
+  var stops: ContiguousArray<Double> = []
+}
+
+/// `.paging` (решение 5 плана 16): страницы — `UIScrollView.isPagingEnabled` зеркала, страница — размер самого скролла;
+/// updateTarget ничего не делает.
+public struct PagingScrollTargetBehavior: ScrollTargetBehavior, Equatable {
+  public init() {}
+  public func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) {}
+}
+
+/// `.viewAligned` (решение 2 плана 19): у верха видимой части (под верхним отступом) встаёт начало ребёнка контента —
+/// по скорости следующее в её сторону, без скорости ближайшее; в сторону скорости начал нет — цель UIKit. Только у
+/// ScrollView (дети самого скролла — его стек). ponytail: у List ничего не делает — строк за окном UIActor не знает;
+/// апгрейд — точки из RowHeights (prefix) на main.
+public struct ViewAlignedScrollTargetBehavior: ScrollTargetBehavior, Equatable {
+  public init() {}
+  public func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) {
+    let m = Int(context.axis.rawValue)
+    let inset = context.axis == .vertical ? context.contentInsets.x : 0
+    let p = target.offset[m] + inset, v = context.velocity[m]
+    var best: Double?
+    for s in context.stops {
+      if v > 0 { if s >= p, s < (best ?? .infinity) { best = s } }
+      else if v < 0 { if s <= p, s > (best ?? -.infinity) { best = s } }
+      else if abs(s - p) < abs((best ?? .infinity) - p) { best = s }
+    }
+    if let best { target.offset[m] = best - inset }
+  }
+}
+
+extension ScrollTargetBehavior where Self == PagingScrollTargetBehavior {
+  public static var paging: Self { .init() }
+}
+
+extension ScrollTargetBehavior where Self == ViewAlignedScrollTargetBehavior {
+  public static var viewAligned: Self { .init() }
+}
+
+/// Запись реестра доводки `Scene.scrollTargets` (решение 2 плана 19): поведение скролла и точки `.viewAligned`.
+struct ScrollTargetEntry: Sendable {
+  var behavior: any ScrollTargetBehavior
+  var stops: ContiguousArray<Double> = []
+
+  /// Та же ли доводка: Equatable-поведения — по значению, прочие — никогда. ponytail: не-Equatable своё поведение
+  /// переписывает реестр на каждой настройке скролла (замок и запись, без аллокаций); апгрейд — сделать его Equatable.
+  static func same(_ a: (any ScrollTargetBehavior)?, _ b: (any ScrollTargetBehavior)?) -> Bool {
+    guard let a, let b else { return a == nil && b == nil }
+    guard let e = a as? any Equatable else { return false }
+    return equal(e, b)
+  }
+
+  private static func equal<E: Equatable>(_ a: E, _ b: any ScrollTargetBehavior) -> Bool { (b as? E) == a }
+}
+
+/// Доводка на main (решение 2 плана 19): scrollViewWillEndDragging зовёт синхронно. Чистая функция записи реестра,
+/// скролла кадра, цели UIKit proposed (координаты UIScrollView) и скорости (pt/с): переводит в координаты
+/// ScrollGeometry (у List — плюс lead), зовёт поведение, переводит обратно и зажимает по оси в допустимое смещение
+/// UIScrollView (с отступами контента). Поперёк оси — цель UIKit.
+enum ScrollTargetResolver {
+  static func resolve(_ entry: ScrollTargetEntry, _ info: FrameSnapshot.ScrollInfo, proposed: SIMD2<Double>,
+                      velocity: SIMD2<Double>) -> SIMD2<Double> {
+    let m = Int(info.axis.rawValue)
+    let vertical = info.axis == .vertical
+    var lead = SIMD2<Double>.zero
+    lead[m] = info.lead
+    let original = ScrollTarget(offset: proposed + lead)
+    let context = ScrollTargetBehaviorContext(originalTarget: original, velocity: velocity,
+                                              contentSize: SIMD2<Double>(info.contentSize) + lead,
+                                              containerSize: SIMD2<Double>(info.frame.size),
+                                              contentInsets: SIMD2<Double>(info.margins), axis: info.axis, stops: entry.stops)
+    var target = original
+    entry.behavior.updateTarget(&target, context: context)
+    let lo = vertical ? -info.leading : 0
+    let hi = max(lo, Double(info.contentSize[m]) + (vertical ? Double(info.margins.y) : 0) - Double(info.frame.size[m]))
+    var out = proposed
+    out[m] = min(max(target.offset[m] - lead[m], lo), hi)
+    return out
+  }
+}
 
 /// Видимость индикаторов прокрутки (решение 5 плана 16): `.automatic` — поведение UIKit по умолчанию (видимые).
 public enum ScrollIndicatorVisibility: Sendable, Equatable { case automatic, visible, hidden }
@@ -34,10 +141,12 @@ public struct ScrollGeometry: Equatable, Sendable {
   public var visibleRows: Range<Int>
   /// Отступы контента (бары, safe area; решение 4 плана 14): x — сверху, y — снизу, как contentInset UIScrollView.
   public var contentInsets: SIMD2<Double>
+  /// Фаза прокрутки (решение 2 плана 19).
+  public var phase: ScrollPhase
   public init(contentOffset: SIMD2<Double>, contentSize: SIMD2<Double>, containerSize: SIMD2<Double>, visibleRows: Range<Int>,
-              contentInsets: SIMD2<Double> = .zero) {
+              contentInsets: SIMD2<Double> = .zero, phase: ScrollPhase = .idle) {
     self.contentOffset = contentOffset; self.contentSize = contentSize; self.containerSize = containerSize
-    self.visibleRows = visibleRows; self.contentInsets = contentInsets
+    self.visibleRows = visibleRows; self.contentInsets = contentInsets; self.phase = phase
   }
   /// Сколько контента ниже видимой части над нижним отступом (по вертикали).
   public var distanceToBottom: Double { contentSize.y + contentInsets.y - containerSize.y - contentOffset.y }
@@ -79,6 +188,8 @@ public struct ScrollPayload: Sendable {
   public internal(set) var paging = false
   public internal(set) var indicators: ScrollIndicatorVisibility = .automatic
   public internal(set) var disabled = false
+  /// Фаза прокрутки (решение 2 плана 19): Scene переносит её из ScrollOffsets в начале commit.
+  public internal(set) var phase: ScrollPhase = .idle
 }
 
 /// Side-массив .list-нод (решение 5). Дети ноды — строки first..<first+built по порядку; их frames отсчитаны от
@@ -486,10 +597,49 @@ extension RenderTree {
         rows = l.heights.index(at: max(0, top))..<(l.heights.index(at: max(0, bottom - 0.001)) + 1)
       }
       return ScrollGeometry(contentOffset: SIMD2(sp.offset.x, y), contentSize: SIMD2(container.x, l.heights.total),
-                            containerSize: container, visibleRows: rows, contentInsets: insets)
+                            containerSize: container, visibleRows: rows, contentInsets: insets, phase: sp.phase)
     }
     return ScrollGeometry(contentOffset: sp.offset, contentSize: SIMD2(Double(sp.contentSize.x), Double(sp.contentSize.y)),
-                          containerSize: container, visibleRows: 0..<0, contentInsets: insets)
+                          containerSize: container, visibleRows: 0..<0, contentInsets: insets, phase: sp.phase)
+  }
+
+  /// Фаза скролла s (решение 2 плана 19): наблюдатели её видят — отсюда paintGeneration (commit опубликует).
+  public mutating func setScrollPhase(_ s: Int32, _ phase: ScrollPhase) {
+    let p = Int(nodes[Int(s)].payload)
+    guard scrolls[p].phase != phase else { return }
+    scrolls[p].phase = phase
+    paintGeneration &+= 1
+  }
+
+  /// Допустимое смещение скролла s по его оси в координатах `ScrollGeometry.contentOffset` (решение 2 плана 19): у List —
+  /// как у доводки к якорю (короткая прижатая к низу — у низа), у ScrollView — как у UIScrollView с отступами контента.
+  public func scrollLimits(_ s: Int32) -> ClosedRange<Double> {
+    let c = nodes[Int(s)].firstChild
+    if c != RenderTree.none, nodes[Int(c)].kind == .list {
+      let l = list(c)
+      let (extent, top) = listViewport(c)
+      let total = l.heights.total
+      let lo = l.bottomAnchored ? min(0, total - extent) : 0
+      return (lo - top)...(max(lo, total - extent) - top)
+    }
+    let sp = scroll(s)
+    let m = Int(sp.axis.rawValue)
+    let vertical = sp.axis == .vertical
+    let top = vertical ? Double(sp.margins.x) : 0, bottom = vertical ? Double(sp.margins.y) : 0
+    return -top...max(-top, Double(sp.contentSize[m]) - Double(frames[Int(s)].size[m]) + bottom)
+  }
+
+  /// Точки `.viewAligned` (решение 2 плана 19): начала детей скролла s по его оси в координатах контента (скролл сам —
+  /// стек), без призраков. У List — пусто. Без аллокаций, если у `out` хватает capacity.
+  func scrollStops(_ s: Int32, into out: inout ContiguousArray<Double>) {
+    out.removeAll(keepingCapacity: true)
+    let m = Int(scroll(s).axis.rawValue)
+    var c = nodes[Int(s)].firstChild
+    guard c == RenderTree.none || nodes[Int(c)].kind != .list else { return }
+    while c != RenderTree.none {
+      if !nodes[Int(c)].flags.contains(.ghost) { out.append(Double(frames[Int(c)].origin[m])) }
+      c = nodes[Int(c)].nextSibling
+    }
   }
 
   public mutating func setScrollRefreshable(_ s: Int32, _ on: Bool) {

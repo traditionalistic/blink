@@ -655,4 +655,56 @@ private struct PagedWithBars: View {
     sv.isPagingEnabled && sv.contentInset.top == 20 && sv.contentInset.bottom == 30 && sv.contentOffset.y == -20
   })
 }
+
+/// Решение 2 плана 19: делегат UIScrollView пишет фазу в ScrollOffsets (UIActor видит её в дереве): палец —
+/// interacting, отпустил с инерцией — decelerating, без неё или инерция кончилась — idle; конец нашей анимированной
+/// прокрутки снимает animating.
+@MainActor
+@Test func delegateWritesTheScrollPhase() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Feed(count: 60)) }
+  defer { loop.stop() }
+  let sv = try #require(view.scrollViews.values.first)
+  let phase = { scene.scrollOffsets.phase(sv.id) }
+  view.scrollViewWillBeginDragging(sv)
+  #expect(phase() == .interacting)
+  #expect(await eventually { scene.tree.scroll(scene.tree.children(of: scene.root)[0]).phase == .interacting })
+  view.scrollViewDidEndDragging(sv, willDecelerate: true)
+  #expect(phase() == .decelerating)
+  view.scrollViewDidEndDecelerating(sv)
+  #expect(phase() == .idle)
+  view.scrollViewWillBeginDragging(sv)
+  view.scrollViewDidEndDragging(sv, willDecelerate: false)
+  #expect(phase() == .idle)
+  scene.scrollOffsets.setPhase(sv.id, .animating)
+  view.scrollViewDidEndScrollingAnimation(sv)
+  #expect(phase() == .idle)
+  #expect(await eventually { scene.tree.scroll(scene.tree.children(of: scene.root)[0]).phase == .idle })
+}
+
+/// Доводка: цель — скорость в pt/с (UIKit даёт pt/мс).
+private struct ByVelocity: ScrollTargetBehavior {
+  func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) { target.offset.y = context.velocity.y }
+}
+
+private struct Flung: View {
+  var body: some View { ScrollView { Rectangle(fill: .white).frame(height: 1000) }.scrollTargetBehavior(ByVelocity()) }
+}
+
+/// Решение 2 плана 19: scrollViewWillEndDragging меняет targetContentOffset по поведению скролла; `.paging` — как
+/// раньше: цель UIKit не трогается, страницы — `isPagingEnabled`.
+@MainActor
+@Test func willEndDraggingMovesTheTargetByTheBehavior() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Flung()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  var t = CGPoint(x: 0, y: 120)
+  view.scrollViewWillEndDragging(sv, withVelocity: CGPoint(x: 0, y: 0.3), targetContentOffset: &t)
+  #expect(t == CGPoint(x: 0, y: 300))
+  let (paged, pagedScene, pagedLoop) = try await host { $0.setContent(HPaged()) }
+  defer { pagedLoop.stop(); withExtendedLifetime(pagedScene) {} }
+  let psv = try #require(paged.scrollViews.values.first)
+  var p = CGPoint(x: 37, y: 0)
+  paged.scrollViewWillEndDragging(psv, withVelocity: CGPoint(x: 1, y: 0), targetContentOffset: &p)
+  #expect(p == CGPoint(x: 37, y: 0))                                   // страницы — isPagingEnabled (тест выше)
+}
 #endif

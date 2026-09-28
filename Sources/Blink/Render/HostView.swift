@@ -504,6 +504,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       if jumped { v.setContentOffset(p, animated: false) } else if p != before { v.contentOffset = p }
       v.mirroring = false
       report(v, scene)
+      // Прыжок остановил инерцию и нашу анимацию, а их концов UIKit не шлёт (решение 2 плана 19): фаза — покой, если палец
+      // не держит скролл.
+      if jumped && !v.isDragging { setPhase(v, .idle, scene) }
       // Запрос, выпущенный до зеркала (onAppear → scrollTo(animated:)): ехать не от чего — доводка к строке сразу.
       if fresh && info.request != 0 { scene.scrollAnimationEnded(v.id) }
       // Анимированная прокрутка (решение 4 плана 13): новый запрос — едем к его цели. Палец держит скролл — не едем
@@ -547,7 +550,12 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     v.requestAnimating = false
     v.setContentOffset(t, animated: true)
     if abs(t.x - v.contentOffset.x) < 0.5 && abs(t.y - v.contentOffset.y) < 0.5 { scene.scrollAnimationEnded(v.id) }  // без окна — доехал синхронно, доводка сразу
-    else { v.requestAnimating = true }
+    else { v.requestAnimating = true; setPhase(v, .animating, scene) }
+  }
+
+  /// Фаза скролла (решение 2 плана 19) → ScrollOffsets; сменилась — commit на UIActor (наблюдатели фазы).
+  private func setPhase(_ v: BlinkScrollView, _ phase: ScrollPhase, _ scene: Scene) {
+    if scene.scrollOffsets.setPhase(v.id, phase) { scene.scrollDidChange() }
   }
 
   /// Смещение UIScrollView с применённой им поправкой → ScrollOffsets; запись изменилась — commit на UIActor.
@@ -565,10 +573,35 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     guard let v = v as? BlinkScrollView else { return }
     v.requestAnimating = false   // палец перехватил прокрутку — доводки не будет…
     scene?.scrollDragBegan(v.id) // …и строки «в ожидании» тоже: свежее зеркало к ней не прыгнет
+    if let scene { setPhase(v, .interacting, scene) }
+  }
+
+  /// Доводка (решение 2 плана 19): цель UIKit — по поведению скролла из реестра сцены, синхронно (UIKit ждёт). Записи
+  /// нет (обычная инерция, пейджинг) или скролла нет в кадре — цель UIKit. UIKit даёт скорость в pt/мс, поведение — pt/с.
+  public func scrollViewWillEndDragging(_ v: UIScrollView, withVelocity velocity: CGPoint,
+                                        targetContentOffset t: UnsafeMutablePointer<CGPoint>) {
+    guard let v = v as? BlinkScrollView, let scene, let entry = scene.scrollTargets.withLock({ $0[v.id] }),
+          let info = scene.source.scrolls.first(where: { $0.id == v.id }) else { return }
+    let r = ScrollTargetResolver.resolve(entry, info, proposed: SIMD2(Double(t.pointee.x), Double(t.pointee.y)),
+                                         velocity: SIMD2(Double(velocity.x), Double(velocity.y)) * 1000)
+    t.pointee = CGPoint(x: r.x, y: r.y)
+  }
+
+  public func scrollViewDidEndDragging(_ v: UIScrollView, willDecelerate: Bool) {
+    guard let v = v as? BlinkScrollView, let scene else { return }
+    setPhase(v, willDecelerate ? .decelerating : .idle, scene)
+  }
+
+  /// Только из инерции: палец или наша анимация, её прервавшие, уже сменили фазу — поздний конец её не перебивает.
+  public func scrollViewDidEndDecelerating(_ v: UIScrollView) {
+    guard let v = v as? BlinkScrollView, let scene, scene.scrollOffsets.phase(v.id) == .decelerating else { return }
+    setPhase(v, .idle, scene)
   }
 
   public func scrollViewDidEndScrollingAnimation(_ v: UIScrollView) {
-    guard let v = v as? BlinkScrollView, v.requestAnimating, let scene else { return }
+    guard let v = v as? BlinkScrollView, let scene else { return }
+    if scene.scrollOffsets.phase(v.id) == .animating { setPhase(v, .idle, scene) }
+    guard v.requestAnimating else { return }
     v.requestAnimating = false
     scene.scrollAnimationEnded(v.id)
   }

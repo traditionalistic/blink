@@ -58,6 +58,10 @@ public struct _ScrollWatch {
   var observers: ContiguousArray<AnyScrollObserver> = []
   var refreshID: UInt32 = 0
   weak var hooks: SceneHooks?
+  /// Доводка в реестре сцены (решение 2 плана 19) и id её скролла; nil — записи нет.
+  private var target: (any ScrollTargetBehavior)?
+  private var targetID: UInt32 = 0
+  private weak var scene: Scene?
 
   var watchedScroll: Int32 { scroll }
 
@@ -71,9 +75,11 @@ public struct _ScrollWatch {
 
   /// Настройки скролла s из значения view: наблюдатели по позиции, refresh — в реестр по id скролла, флаги — в payload
   /// (решение 5 плана 16: пейджинг, индикаторы, выключение). Число наблюдателей прежнее — обновляются на месте, без
-  /// нового массива (пересборка окна List на каждом сдвиге).
+  /// нового массива (пересборка окна List на каждом сдвиге). Доводка (решение 2 плана 19): `.paging` — флаг зеркала,
+  /// прочая — в реестр сцены, только когда сменилась.
   func configure(_ r: inout Reconciler, scroll s: Int32, watches: [_ScrollWatch], refresh: (@UIActor () async -> Void)?,
-                 paging: Bool = false, indicators: ScrollIndicatorVisibility = .automatic, disabled: Bool = false) {
+                 behavior: (any ScrollTargetBehavior)? = nil, indicators: ScrollIndicatorVisibility = .automatic,
+                 disabled: Bool = false) {
     scroll = s
     hooks = r.hooks
     if watches.count == observers.count {
@@ -98,13 +104,22 @@ public struct _ScrollWatch {
       refreshID = 0
     }
     r.tree.setScrollRefreshable(s, refresh != nil)
+    let paging = behavior is PagingScrollTargetBehavior
     r.tree.setScrollPaging(s, paging)
+    let target = paging ? nil : behavior
+    if !ScrollTargetEntry.same(target, self.target), let scene = r.owner as? Scene {
+      self.target = target
+      targetID = target == nil ? 0 : id
+      self.scene = scene
+      scene.setScrollTarget(id, target)
+    }
     r.tree.setScrollIndicators(s, indicators)
     r.tree.setScrollDisabled(s, disabled)
   }
 
   override func willFree() {
     hooks?.watchers[ObjectIdentifier(self)] = nil
+    if targetID != 0 { scene?.setScrollTarget(targetID, nil) }
     guard refreshID != 0 else { return }
     hooks?.refreshers[refreshID] = nil
     hooks?.refreshTasks.removeValue(forKey: refreshID)?.cancel()   // идущий refresh удалённого скролла — отменён

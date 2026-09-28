@@ -68,6 +68,21 @@
     }
     scene.scrollEdge(s, edge, animated: animated)
   }
+
+  /// К смещению y в координатах `ScrollGeometry.contentOffset` (решение 2 плана 19): у List — от верха строки 0, у
+  /// ScrollView — как у UIScrollView; зажато в допустимое. Без анимации — сразу, инерция останавливается; с анимацией —
+  /// UIScrollView едет. Якорь List — по новому смещению, как после пальца. Не вертикальный скролл — ничего.
+  public func scrollTo(y: Double, animated: Bool = false) { scrollTo(.vertical, y, animated: animated) }
+
+  /// К смещению x (решение 2 плана 19) — как scrollTo(y:), у горизонтального ScrollView.
+  public func scrollTo(x: Double, animated: Bool = false) { scrollTo(.horizontal, x, animated: animated) }
+
+  private func scrollTo(_ axis: Axis, _ v: Double, animated: Bool) {
+    guard let scene else { return }
+    precondition(!scene.committing, "scrollTo во время реконсиляции: дерево выменяно в Reconciler")
+    guard let s = scene.tree.scrollNode(id: scrollID), scene.tree.scroll(s).axis == axis else { return }
+    scene.scrollOffset(s, to: v, animated: animated)
+  }
 }
 
 extension Scene {
@@ -118,6 +133,28 @@ extension Scene {
     case .trailing: t.x = rtl ? 0 : end
     }
     if animated { tree.requestScroll(s, to: t) } else { tree.shiftScroll(s, to: t) }
+    setNeedsCommit()
+  }
+
+  /// Прокрутка скролла s к смещению v по его оси в координатах ScrollGeometry (решение 2 плана 19), зажатому в допустимое.
+  /// Строка «в ожидании» прежней прокрутки List снимается. Без анимации — поправкой и прыжком, якорь List — по новому
+  /// смещению; с анимацией — запрос main'у, якорь по ходу — по смещению, как после пальца.
+  func scrollOffset(_ s: Int32, to v: Double, animated: Bool) {
+    precondition(!committing, "прокрутка во время реконсиляции: дерево выменяно в Reconciler")
+    syncScrolls()
+    let c = tree.nodes[Int(s)].firstChild
+    let list = c != RenderTree.none && tree.nodes[Int(c)].kind == .list ? c : RenderTree.none
+    let limits = tree.scrollLimits(s)
+    var t = tree.scroll(s).offset
+    let m = Int(tree.scroll(s).axis.rawValue)
+    t[m] = min(max(v, limits.lowerBound), limits.upperBound) - (list != RenderTree.none ? tree.list(list).lead : 0)
+    if list != RenderTree.none { tree.setListPending(list, row: -1, anchorY: 0) }
+    if animated {
+      tree.requestScroll(s, to: t)
+    } else {
+      tree.shiftScroll(s, to: t)
+      if list != RenderTree.none { tree.updateListAnchor(list) }
+    }
     setNeedsCommit()
   }
 

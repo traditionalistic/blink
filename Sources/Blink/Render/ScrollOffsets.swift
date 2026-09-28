@@ -4,11 +4,13 @@ import Synchronization
 /// в начале кадра, UIActor — в начале commit. Ключ — ScrollPayload.id. `version` растёт на каждой записи, меняющей
 /// таблицу: по ней render thread перерисовывает кадр без нового snapshot'а (спек §3: скролл не ждёт UIActor).
 /// К смещению main пишет поправку UIActor, которую уже применил (решение 3 плана 13); эффективное смещение под
-/// snapshot или дерево с поправкой `shift` — смещение main'а плюс ещё не применённое `shift − запись.shift`.
+/// snapshot или дерево с поправкой `shift` — смещение main'а плюс ещё не применённое `shift − запись.shift`. Рядом —
+/// фаза прокрутки (решение 2 плана 19): её тоже пишет main, UIActor переносит в дерево.
 public final class ScrollOffsets: Sendable {
-  private struct Entry: Equatable {
+  private struct Entry {
     var offset: SIMD2<Double>
     var shift: SIMD2<Double>
+    var phase = ScrollPhase.idle
   }
   private struct State {
     var byID: [UInt32: Entry] = [:]
@@ -22,13 +24,27 @@ public final class ScrollOffsets: Sendable {
   @discardableResult
   public func set(_ id: UInt32, _ o: SIMD2<Double>, shift: SIMD2<Double> = .zero) -> Bool {
     state.withLock { s in
-      let e = Entry(offset: o, shift: shift)
-      guard s.byID[id] != e else { return false }
-      s.byID[id] = e
+      let old = s.byID[id]
+      guard old?.offset != o || old?.shift != shift else { return false }
+      s.byID[id] = Entry(offset: o, shift: shift, phase: old?.phase ?? .idle)
       s.version &+= 1
       return true
     }
   }
+
+  /// Main: фаза прокрутки скролла (решение 2 плана 19). Записи смещения ещё нет (main не завёл UIScrollView) — ничего.
+  /// true — фаза сменилась.
+  @discardableResult
+  public func setPhase(_ id: UInt32, _ phase: ScrollPhase) -> Bool {
+    state.withLock { s in
+      guard let old = s.byID[id]?.phase, old != phase else { return false }
+      s.byID[id]?.phase = phase
+      s.version &+= 1
+      return true
+    }
+  }
+
+  public func phase(_ id: UInt32) -> ScrollPhase? { state.withLock { $0.byID[id]?.phase } }
 
   /// Скролл удалён из дерева (Scene по RenderTree.freedScrollIDs).
   public func remove(_ id: UInt32) {
@@ -45,6 +61,11 @@ public final class ScrollOffsets: Sendable {
   /// Смещение под поправку `shift` (дерево UIActor'а, snapshot): плюс то, чего main ещё не применил.
   public func offset(_ id: UInt32, shift: SIMD2<Double>) -> SIMD2<Double>? {
     state.withLock { s in s.byID[id].map { $0.offset + (shift - $0.shift) } }
+  }
+
+  /// Смещение под поправку и фаза под одним замком (Scene.syncScrolls).
+  func offsetAndPhase(_ id: UInt32, shift: SIMD2<Double>) -> (offset: SIMD2<Double>, phase: ScrollPhase)? {
+    state.withLock { s in s.byID[id].map { ($0.offset + (shift - $0.shift), $0.phase) } }
   }
 
   /// Сдвиг op-пространства (эффективное смещение − anchor) на каждый скролл snapshot'а, под одним замком. Скролла нет в

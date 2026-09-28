@@ -270,3 +270,56 @@ private struct Far: View {
   for _ in 0..<100 where s.tree.list(list).pendingRow >= 0 { try await Task.sleep(for: .milliseconds(10)) }
   #expect(s.tree.list(list).pendingRow == -1)
 }
+
+private struct Rows: View {
+  let ids: [Int]
+  let c: ScrollController
+  var body: some View {
+    List(ids, id: \.self, estimatedRowHeight: 20) { _ in Rectangle(fill: .white).frame(height: 20) }.scrollController(c)
+  }
+}
+
+/// Решение 2 плана 19: scrollTo(y:) у List — в координатах ScrollGeometry (от верха строки 0, строки над origin тоже),
+/// зажато в допустимое. Без анимации — смещение, прыжок и якорь по новому смещению (как после пальца); с анимацией —
+/// запрос к цели в координатах UIScrollView, строка «в ожидании» прежней прокрутки снята.
+@Test @UIActor func scrollToYOnAListWorksInGeometryCoordinates() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Rows(ids: Array(0..<100), c: c)); settle(s)
+  s.setContent(Rows(ids: Array(-50..<100), c: c)); settle(s)          // 50 строк сверху — в отступ над origin
+  let (scroll, list) = nodes(s)
+  #expect(s.tree.list(list).lead == 1000)
+  c.scrollTo(y: 1230); settle(s)
+  let l = s.tree.list(list)
+  #expect(s.tree.scroll(scroll).offset.y == 230 && s.tree.scrollGeometry(scroll).contentOffset.y == 1230)
+  #expect(l.edge == 0 && l.anchorRow == 61 && l.anchorDelta == 10)
+  #expect(s.source.snapshot.scrolls[0].jump == 1 && s.source.snapshot.scrolls[0].offset.y == 230)
+  c.scrollTo(y: 1e6); settle(s)
+  #expect(s.tree.scrollGeometry(scroll).contentOffset.y == 2900)        // 150 × 20 − 100
+  c.scrollTo(id: 10, animated: true); s.commit()                        // строка «в ожидании»…
+  c.scrollTo(y: 400, animated: true); s.commit()                        // …снята прокруткой к смещению
+  let info = s.source.snapshot.scrolls[0]
+  #expect(info.request == 2 && info.target.y == -600 && s.tree.list(list).pendingRow == -1)
+}
+
+/// Решение 2 плана 19: scrollTo(y:)/scrollTo(x:) у ScrollView — как у UIScrollView, зажато в допустимое; не та ось —
+/// ничего.
+@Test @UIActor func scrollToOffsetClampsAndIgnoresTheOtherAxis() {
+  let c = ScrollController()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Page(c: c)); settle(s)                                   // 40 × 50: предел 1900
+  let scroll = s.tree.children(of: s.root)[0]
+  c.scrollTo(y: 5000); settle(s)
+  #expect(s.tree.scroll(scroll).offset.y == 1900 && s.source.snapshot.scrolls[0].jump == 1)
+  c.scrollTo(y: -300, animated: true); s.commit()
+  #expect(s.source.snapshot.scrolls[0].request == 1 && s.source.snapshot.scrolls[0].target.y == 0)
+  c.scrollTo(x: 50); settle(s)
+  #expect(s.source.snapshot.scrolls[0].jump == 1 && s.tree.scroll(scroll).offset == SIMD2(0, 1900))
+  let h = ScrollController()
+  let strip = Scene(viewport: SIMD2(100, 100))
+  strip.setContent(Strip(c: h)); settle(strip)                          // 10 × 50: предел 400
+  h.scrollTo(x: 120); settle(strip)
+  #expect(strip.tree.scroll(strip.tree.children(of: strip.root)[0]).offset.x == 120)
+  h.scrollTo(y: 10); settle(strip)
+  #expect(strip.source.snapshot.scrolls[0].jump == 1)
+}
