@@ -14,6 +14,7 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   var targetBehavior: (any ScrollTargetBehavior)? = nil
   var indicatorVisibility: ScrollIndicatorVisibility = .automatic
   var disabled = false
+  var isHeader: ((Data.Element) -> Bool)? = nil
 
   public init(_ data: Data, id: KeyPath<Data.Element, ID>, estimatedRowHeight: Float = 44,
               @ViewBuilder row: @escaping (Data.Element) -> Content) {
@@ -94,6 +95,15 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
     return l
   }
 
+  /// Липкие заголовки (решение 3 плана 19): строки, для которых header — true, прилипают к верху видимой части под
+  /// барами, пока их обычное место выше; следующая выталкивает предыдущую. Текущий заголовок — последняя строка-заголовок
+  /// не ниже строки у верха видимой части — List строит всегда, и вне окна строк. Звать прямо на List.
+  public func stickyHeaders(where header: @escaping (Data.Element) -> Bool) -> List {
+    var l = self
+    l.isHeader = header
+    return l
+  }
+
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, _) = r.match(Self.self, node: .scroll) { ListBox(view) }
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: ListBox<Data, ID, Content>.self)
@@ -105,12 +115,15 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
 /// Обёртка строки: ровно одна нода на строку (.zstack, прижата к левому верхнему углу) — layout .list меряет и ставит
 /// строки по нодам-детям, а view строки может дать и ноль, и несколько нод. Переход строки (решение 1 плана 19) едет на
 /// этой ноде: `inserted` — id строки вставлен этим анимированным проходом; уход — Reconciler.freeNodes по listGhosts.
+/// `sticky` — строка-заголовок `stickyHeaders(where:)` (решение 3 плана 19): флаг sticky на этой ноде.
 public struct _ListRow<Content: View>: PrimitiveView {
   let content: Content
   let inserted: Bool
+  let sticky: Bool
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, created) = r.match(Self.self, node: .zstack) { nil }
     let n = r.store.elements[Int(e)].node
+    r.tree.setSticky(n, view.sticky)
     r.place(n)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
@@ -122,6 +135,27 @@ public struct _ListRow<Content: View>: PrimitiveView {
       r.applyTransition(n, TransitionState(anchor: t.insertion.anchor), animation: animation)
     }
     r.finish(e)
+  }
+}
+
+/// Данные ForEach строк List со `stickyHeaders(where:)`: строки окна и перед ними — текущий липкий заголовок выше окна
+/// (решение 3 плана 19). Один тип с заголовком и без: смена типа данных ForEach пересоздала бы все строки.
+/// ponytail: ListBox.rebuild — метод дженерик-класса, ForEach в нём обходит данные неспециализированным кодом: элемент
+/// ListWindow (как и Slice) стоит 3 malloc против 1 у SubSequence данных — +2 на строку окна при каждой пересборке окна.
+/// Апгрейд — специализированный замыканием из List._reconcile путь пересборки (тогда 0 на строку у обоих).
+struct ListWindow<Base: RandomAccessCollection>: RandomAccessCollection {
+  let base: Base
+  let sticky: Base.Index?
+  let first: Base.Index
+  let endIndex: Int
+  var startIndex: Int { 0 }
+  init(_ base: Base, sticky: Base.Index?, rows: Range<Base.Index>) {
+    self.base = base; self.sticky = sticky; first = rows.lowerBound
+    endIndex = (sticky == nil ? 0 : 1) + base.distance(from: rows.lowerBound, to: rows.upperBound)
+  }
+  subscript(i: Int) -> Base.Element {
+    guard let sticky else { return base[base.index(first, offsetBy: i)] }
+    return i == 0 ? base[sticky] : base[base.index(first, offsetBy: i - 1)]
   }
 }
 
@@ -175,19 +209,51 @@ extension Reconciler {
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)
-    let row = v.row, key = v.id, inserted = changes?.inserted
+    // Текущий липкий заголовок (решение 3 плана 19): последняя строка-заголовок не ниже строки у верха видимой части; выше
+    // окна — строится первой. Верен, пока верх — от него до следующего заголовка окна (stickyRows).
+    // ponytail: поиск назад — O(длина секции) вызовов header на смену окна, до первого заголовка — O(строки у верха).
+    // Апгрейд — кэш заголовков по версии данных.
+    var sticky: D.Index? = nil
+    var stickyRow = -1, stickyRows = 0..<Int32.max
+    if let isHeader = v.isHeader, !rows.isEmpty {
+      let top = min(tree.listTopRow(box.list), rows.upperBound - 1)
+      let at = v.data.index(v.data.startIndex, offsetBy: top)
+      var r = top, i = at
+      while r >= 0 && !isHeader(v.data[i]) {
+        r -= 1
+        if r >= 0 { i = v.data.index(before: i) }
+      }
+      var next = top + 1, j = at
+      while next < rows.upperBound {
+        j = v.data.index(after: j)
+        if isHeader(v.data[j]) { break }
+        next += 1
+      }
+      stickyRows = Int32(max(r, 0))..<(next < rows.upperBound ? Int32(next) : .max)
+      if r >= 0 && r < rows.lowerBound { sticky = i; stickyRow = r }
+    }
+    let row = v.row, key = v.id, inserted = changes?.inserted, isHeader = v.isHeader
     let ghosts = listGhosts.count
     if let removed = changes?.removed, !removed.isEmpty { collectListGhosts(e, removed) }
     let saved = (parentNode, prevNode)
     parentNode = box.list; prevNode = RenderTree.none
+    // Без `stickyHeaders(where:)` — прежний срез данных: ListWindow в неспециализированном ListBox.rebuild дороже (+2
+    // malloc на строку окна). Смена наличия заголовков пересоздаёт строки, как смена типа view.
     children(of: e) { r in
-      r.child(ForEach(v.data[lo..<hi], id: key) {
-        _ListRow(content: row($0), inserted: inserted?.contains($0[keyPath: key]) == true)
-      })
+      if let isHeader {
+        r.child(ForEach(ListWindow(v.data, sticky: sticky, rows: lo..<hi), id: key) {
+          _ListRow(content: row($0), inserted: inserted?.contains($0[keyPath: key]) == true, sticky: isHeader($0))
+        })
+      } else {
+        r.child(ForEach(v.data[lo..<hi], id: key) {
+          _ListRow(content: row($0), inserted: inserted?.contains($0[keyPath: key]) == true, sticky: false)
+        })
+      }
     }
     (parentNode, prevNode) = saved
     if listGhosts.count > ghosts { listGhosts.removeLast(listGhosts.count - ghosts) }
-    tree.setListWindow(box.list, first: rows.lowerBound, built: rows.count, owner: e)
+    tree.setListWindow(box.list, first: rows.lowerBound, built: rows.count, owner: e, sticky: stickyRow,
+                       stickyRows: stickyRows)
     finish(e)
   }
 

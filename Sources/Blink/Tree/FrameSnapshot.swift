@@ -3,6 +3,8 @@
 public struct FrameSnapshot: Sendable {
   @frozen public enum OpKind: UInt8, Sendable {
     case rect, pushClip, popClip, text, image, pushScroll, popScroll, hit, pushGroup, popGroup, backdrop
+    /// Липкое поддерево (решение 3 плана 19): между ними op'ы сдвинуты вниз на `stickyShift` записи `paint`.
+    case pushSticky, popSticky
   }
 
   /// Текстовый op: шейпинг (разделяемый класс) и цвет. Глифы в квады превращает render thread (DisplayListBuilder).
@@ -21,7 +23,7 @@ public struct FrameSnapshot: Sendable {
     public var node: Int32
     /// .rect: индекс в paint; .text: индекс в texts; .image: payload ноды (ImageID | fit); .pushScroll/.popScroll:
     /// индекс в scrolls; .hit: индекс в hits; .pushClip — индекс в clipShapes или −1 (решение 4 плана 11); иначе -1.
-    /// .pushGroup/.backdrop — индекс в effects (решения 5, 6 плана 12).
+    /// .pushGroup/.backdrop — индекс в effects (решения 5, 6 плана 12); .pushSticky/.popSticky — индекс в stickies.
     public var paint: Int32
     public var opacity: Float     // произведение opacity по пути от корня
     public var frame: Rect        // абсолютный frame; для clip — область scissor
@@ -168,6 +170,19 @@ public struct FrameSnapshot: Sendable {
     public var saturation: Float
   }
 
+  /// Липкий заголовок кадра (решение 3 плана 19). Всё — по y в op-пространстве скролла `scroll` при смещении UIActor:
+  /// `top` — верх обычного места заголовка, `viewportTop` — верх видимой части под барами (рамка скролла + `margins.x`),
+  /// `limit` — наибольший сдвиг: верх следующего липкого того же скролла минус своя высота минус top (не меньше 0; у
+  /// последнего — +∞). Сдвиг вниз при сдвигах скроллов на момент кадра —
+  /// `clamp(viewportTop − top + (delta_scroll − delta_UIActor).y, 0, limit)` (`FrameSnapshot.stickyShift`): под смещением
+  /// UIActor — `clamp(viewportTop − top, 0, limit)`.
+  public struct StickyInfo: Equatable, Sendable {
+    public var scroll: Int32
+    public var top: Float
+    public var viewportTop: Float
+    public var limit: Float
+  }
+
   /// Рамка наблюдаемой ноды (решение 7 плана 14): в координатах сцены под смещениями UIActor.
   public struct GeometryItem: Equatable, Sendable {
     public var node: Int32
@@ -191,6 +206,8 @@ public struct FrameSnapshot: Sendable {
     /// clip-op (`Op.transform`), когда запись ноды на уровне скролла clip'а; clip ноды из вложенного скролла несёт саму
     /// запись. 0 — нет (цепочка не выходит за свой скролл).
     public var outer: Int32
+    /// Индекс в `stickies` липкого заголовка скролла `scroll`, внутри которого нода (решение 3 плана 19); −1 — нет.
+    public var sticky: Int32 = -1
     public static let root = Transform(local: .identity, parent: 0, scroll: -1, cull: .identity, outer: 0)
   }
 
@@ -219,6 +236,19 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var transforms: ContiguousArray<Transform> = [.root]
   /// Рамки нод с `.onGeometryChange` (решение 7 плана 14): узел и его рамка в координатах сцены.
   public internal(set) var geometry: ContiguousArray<GeometryItem> = []
+  /// Липкие заголовки кадра (решение 3 плана 19): `Op.pushSticky.paint` — индекс сюда.
+  public internal(set) var stickies: ContiguousArray<StickyInfo> = []
+  /// Скретч SnapshotBuilder (решение 3 плана 19): липкие, отложенные до конца детей своего скролла, — аргументы visit и
+  /// рамка ноды. Стек по скроллам; вне build пуст. Без липких не трогается (ни одной аллокации).
+  struct PendingSticky: Sendable {
+    var node: Int32
+    var frame: Rect
+    var origin: SIMD2<Float>
+    var opacity: Float, absolute: Float
+    var xform: Int32, access: Int32
+    var muted: Bool, interactive: Bool
+  }
+  var pendingStickies: ContiguousArray<PendingSticky> = []
 
   public init() {}
 
@@ -235,6 +265,7 @@ public struct FrameSnapshot: Sendable {
     transforms.removeAll(keepingCapacity: true)
     transforms.append(.root)
     geometry.removeAll(keepingCapacity: true)
+    stickies.removeAll(keepingCapacity: true)
   }
 }
 
@@ -258,13 +289,25 @@ extension FrameSnapshot {
     var k = 1
     while k < transforms.count {
       let e = transforms[k]
-      let c = e.scroll < 0 ? SIMD2<Float>.zero : shifts[Int(e.scroll)]
+      var c = e.scroll < 0 ? SIMD2<Float>.zero : shifts[Int(e.scroll)]
+      if e.sticky >= 0 { c.y -= stickyShift(Int(e.sticky), deltas: deltas) }   // липкий сдвигает вниз: экран = op − c
       var g = e.local
       g.t += e.local.linear(c) - c                        // T(−c) ∘ local ∘ T(c)
       let screen = out[Int(e.parent)].concatenating(g)
       out.append(screen)
       k += 1
     }
+  }
+}
+
+extension FrameSnapshot {
+  /// Сдвиг вниз липкого `k` (решение 3 плана 19) при сдвигах скроллов deltas (ScrollOffsets.deltas; пусто — под offset
+  /// UIActor): `clamp(viewportTop − top + (delta − delta_UIActor).y, 0, limit)` — см. `StickyInfo`.
+  func stickyShift(_ k: Int, deltas: ContiguousArray<SIMD2<Float>>) -> Float {
+    let st = stickies[k]
+    let s = Int(st.scroll)
+    let d = s < deltas.count ? deltas[s].y - scrolls[s].delta(scrolls[s].offset).y : 0
+    return min(max(st.viewportTop - st.top + d, 0), st.limit)
   }
 }
 
@@ -285,24 +328,28 @@ public enum SnapshotBuilder {
   /// в прежних координатах; culling, clip, accessibility и острова — по ограничивающему прямоугольнику образа.
   /// Группа (решение 5 плана 12) — .pushGroup/.popGroup вокруг поддерева, op'ы внутри — с opacity относительно
   /// группы; подложка — .backdrop перед группой и rect'ом ноды.
+  /// Липкий заголовок (решение 3 плана 19) — после остальных детей своего вертикального скролла, в .pushSticky/.popSticky.
   public static func build(_ tree: RenderTree, root: Int32, viewport: SIMD2<Float>, safeArea: Insets = .zero,
                            accessibility: Bool = false, into out: inout FrameSnapshot) {
     out.reset()
     out.viewport = viewport
     out.safeArea = safeArea
     visit(tree, root, origin: .zero, opacity: 1, absolute: 1, clip: Rect(origin: .zero, size: viewport), scroll: -1,
-          xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, interactive: true, into: &out)
+          xform: 0, access: accessibility ? -1 : noAccess, muted: false, live: true, interactive: true, sticky: -1,
+          into: &out)
   }
 
   /// `access` у visit: −1 — записи accessibility свободны (элемент верхнего уровня), ≥ 0 — индекс владельца (части),
   /// noAccess — не писать (accessibility выключена или поддерево скрыто). `muted` — поддерево ноды со своей подписью
   /// (решение 2 плана 7): подписи внутри не нужны, тексты не пишутся. `interactive` — поддерево принимает касания
-  /// (решение 8 плана 14): под `.allowsHitTesting(false)` ни hit-op'ов, острова и скроллы без касаний.
+  /// (решение 8 плана 14): под `.allowsHitTesting(false)` ни hit-op'ов, острова и скроллы без касаний. `sticky` — индекс
+  /// в `stickies` липкого заголовка скролла `scroll`, внутри которого поддерево (решение 3 плана 19); −1 — нет: липкая
+  /// нода откладывается до конца детей скролла (visitStickies), внутри липкого — обычная.
   private static let noAccess: Int32 = -2
 
   private static func visit(_ tree: RenderTree, _ i: Int32, origin: SIMD2<Float>, opacity: Float, absolute: Float,
                             clip: Rect, scroll: Int32, xform: Int32, access: Int32, muted: Bool, live: Bool,
-                            interactive: Bool, into out: inout FrameSnapshot) {
+                            interactive: Bool, sticky: Int32, into out: inout FrameSnapshot) {
     let n = Int(i)
     let p = tree.paint[n]
     // opacity — в пространстве объемлющей группы (решение 5 плана 12: opacity группы — у её композита), absolute — от
@@ -312,6 +359,14 @@ public enum SnapshotBuilder {
     if total <= 0 { return }
     // Смещение ноды (решение 3 плана 6): сдвигает её frame и через origin детей — всё поддерево; layout его не видит.
     let frame = tree.frames[n].offset(by: origin + tree.offsets[n])
+    // Липкий заголовок (решение 3 плана 19) ближайшего вертикального скролла — после остальных детей скролла.
+    if sticky < 0, scroll >= 0, live, tree.nodes[n].flags.contains(.sticky), !tree.nodes[n].flags.contains(.ghost),
+       out.scrolls[Int(scroll)].axis == .vertical {
+      out.pendingStickies.append(FrameSnapshot.PendingSticky(node: i, frame: frame, origin: origin, opacity: opacity,
+                                                             absolute: absolute, xform: xform, access: access,
+                                                             muted: muted, interactive: interactive))
+      return
+    }
     // Призрак (решение 2 плана 9): рисуется, но без целей жестов, accessibility и островов — вместе с поддеревом.
     let live = live && !tree.nodes[n].flags.contains(.ghost)
     let interactive = interactive && !tree.nodes[n].flags.contains(.noHits)
@@ -325,7 +380,8 @@ public enum SnapshotBuilder {
       let sameScroll = xform != 0 && parent.scroll == scroll
       let cull = sameScroll ? parent.cull.concatenating(local) : local
       let outer = sameScroll ? parent.outer : xform
-      out.transforms.append(FrameSnapshot.Transform(local: local, parent: xform, scroll: scroll, cull: cull, outer: outer))
+      out.transforms.append(FrameSnapshot.Transform(local: local, parent: xform, scroll: scroll, cull: cull, outer: outer,
+                                                    sticky: sticky))
       xform = Int32(out.transforms.count - 1)
     }
     // Culling — в op-пространстве текущего скролла: предки из внешних скроллов на него не влияют (решение 3).
@@ -343,6 +399,7 @@ public enum SnapshotBuilder {
       var f = box
       var k = scroll
       while k >= 0 { f.origin -= out.scrolls[Int(k)].delta(out.scrolls[Int(k)].offset); k = out.scrolls[Int(k)].parent }
+      if sticky >= 0 { f.origin.y += out.stickyShift(Int(sticky), deltas: []) }
       out.geometry.append(FrameSnapshot.GeometryItem(node: i, frame: f))
     }
     var hitIndex = -1
@@ -500,7 +557,7 @@ public enum SnapshotBuilder {
     if tree.nodes[n].kind == .scroll {
       visitScroll(tree, i, frame: frame, box: box, transformedHere: transformedHere, opacity: inner, absolute: total,
                   clip: drawClip, parent: scroll, xform: xform, clipXform: clipXform, access: access, muted: muted, live: live,
-                  interactive: interactive, into: &out)
+                  interactive: interactive, sticky: sticky, into: &out)
       return
     }
     var childClip = drawClip
@@ -527,7 +584,7 @@ public enum SnapshotBuilder {
     var c = tree.nodes[n].firstChild
     while c != RenderTree.none {
       visit(tree, c, origin: frame.origin, opacity: inner, absolute: total, clip: childClip, scroll: scroll, xform: xform,
-            access: access, muted: muted, live: live, interactive: interactive, into: &out)
+            access: access, muted: muted, live: live, interactive: interactive, sticky: sticky, into: &out)
       c = tree.nodes[Int(c)].nextSibling
     }
     if clipped {
@@ -716,7 +773,8 @@ public enum SnapshotBuilder {
   /// thread/hit-test'е (screenTransforms), как у clip'ов clipsChildren.
   private static func visitScroll(_ tree: RenderTree, _ i: Int32, frame: Rect, box: Rect, transformedHere: Bool,
                                   opacity a: Float, absolute: Float, clip: Rect, parent: Int32, xform: Int32, clipXform: Int32,
-                                  access: Int32, muted: Bool, live: Bool, interactive: Bool, into out: inout FrameSnapshot) {
+                                  access: Int32, muted: Bool, live: Bool, interactive: Bool, sticky: Int32,
+                                  into out: inout FrameSnapshot) {
     let n = Int(i)
     // Повёрнутый/трансформированный ScrollView/List (решение M1 финальной волны плана 11): viewport режется не
     // только scissor'ом по bbox образа, но и формой (ClipShapeInfo, радиусы 0, полный xform) — overscan-строки в
@@ -754,7 +812,7 @@ public enum SnapshotBuilder {
       var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
       while c != RenderTree.none {
         visit(tree, c, origin: shifted, opacity: a, absolute: absolute, clip: viewport, scroll: parent, xform: xform,
-              access: access, muted: muted, live: false, interactive: interactive, into: &out)
+              access: access, muted: muted, live: false, interactive: interactive, sticky: sticky, into: &out)
         c = tree.nodes[Int(c)].nextSibling
       }
       out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
@@ -785,15 +843,48 @@ public enum SnapshotBuilder {
     let pad = frame.size[m] * ScrollTuning.snapshotOverscan
     visible.origin[m] -= pad
     visible.size[m] += 2 * pad
+    let mark = out.pendingStickies.count
     var c = list != RenderTree.none ? tree.nodes[Int(list)].firstChild : first
     while c != RenderTree.none {
       visit(tree, c, origin: frame.origin, opacity: a, absolute: absolute, clip: visible, scroll: index, xform: xform,
-            access: access, muted: muted, live: live, interactive: interactive, into: &out)
+            access: access, muted: muted, live: live, interactive: interactive, sticky: -1, into: &out)
       c = tree.nodes[Int(c)].nextSibling
+    }
+    if out.pendingStickies.count > mark {
+      // Верх видимой части под барами в op-пространстве скролла при смещении UIActor (решение 3 плана 19).
+      let top = frame.origin.y + sp.margins.x + Float(sp.offset.y - anchor.y)
+      visitStickies(tree, from: mark, scroll: index, viewportTop: top, visible: visible, into: &out)
     }
     out.ops.append(Op(kind: .popScroll, node: i, paint: index, opacity: a, frame: frame))
     out.ops.append(Op(kind: .popClip, node: i, paint: -1, opacity: a, frame: viewport, transform: clipXform))
     if record >= 0 { out.accessibility[record].end = Int32(out.accessibility.count) }
+  }
+
+  /// Липкие заголовки скролла `scroll` (решение 3 плана 19), отложенные его детьми, — `pendingStickies[from...]` в порядке
+  /// документа, после остальных детей. Предел — до верха следующего (минус своя высота), у последнего — +∞. Culling — по
+  /// секции [top, верх следующего), а не по обычному месту: прилипший заголовок нужен, пока видна его секция; поддерево —
+  /// под clip'ом culling'а, сдвинутым на сдвиг под смещением UIActor. Отдельно и не inline: липкие редки.
+  @inline(never)
+  private static func visitStickies(_ tree: RenderTree, from mark: Int, scroll: Int32, viewportTop: Float, visible: Rect,
+                                    into out: inout FrameSnapshot) {
+    var j = mark
+    while j < out.pendingStickies.count {
+      let p = out.pendingStickies[j]
+      let next = j + 1 < out.pendingStickies.count ? out.pendingStickies[j + 1].frame.origin.y : .infinity
+      j += 1
+      let top = p.frame.origin.y
+      guard top < visible.maxY, next > visible.origin.y else { continue }
+      let k = Int32(out.stickies.count)
+      out.stickies.append(FrameSnapshot.StickyInfo(scroll: scroll, top: top, viewportTop: viewportTop,
+                                                   limit: max(0, next - p.frame.size.y - top)))
+      let shift = out.stickyShift(Int(k), deltas: [])
+      out.ops.append(Op(kind: .pushSticky, node: p.node, paint: k, opacity: p.opacity, frame: p.frame))
+      visit(tree, p.node, origin: p.origin, opacity: p.opacity, absolute: p.absolute,
+            clip: visible.offset(by: SIMD2(0, -shift)), scroll: scroll, xform: p.xform, access: p.access, muted: p.muted,
+            live: true, interactive: p.interactive, sticky: k, into: &out)
+      out.ops.append(Op(kind: .popSticky, node: p.node, paint: k, opacity: p.opacity, frame: p.frame))
+    }
+    out.pendingStickies.removeLast(out.pendingStickies.count - mark)
   }
 
   private typealias Op = FrameSnapshot.Op

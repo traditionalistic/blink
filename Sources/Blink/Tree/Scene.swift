@@ -533,7 +533,9 @@ import Synchronization
       i += 1
       guard l.node != RenderTree.none, l.owner != ElementStore.none else { continue }
       let want = tree.listRange(l.node)
-      if want.lowerBound != Int(l.first) || want.count != Int(l.built) {
+      // Верх видимой части ушёл за строки, при которых верен текущий липкий заголовок (решение 3 плана 19).
+      let sticky = l.stickyRows != 0..<Int32.max && !l.stickyRows.contains(Int32(tree.listTopRow(l.node)))
+      if want.lowerBound != Int(l.first) || want.count != Int(l.built) || sticky {
         elements.markNeedsBuild(l.owner)
         marked = true
       }

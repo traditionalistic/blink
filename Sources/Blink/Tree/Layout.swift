@@ -320,6 +320,15 @@ extension RenderTree {
     var row = first
     var y: Float = 0
     var child = live(nodes[n].firstChild)
+    // Липкий заголовок выше окна (решение 3 плана 19) — первый живой ребёнок: мерится, как строка, и встаёт на своё место
+    // в контенте, prefix(stickyRow) − base, когда base известен.
+    let stickyRow = Int(lists[p].stickyRow)
+    var sticky = RenderTree.none
+    if stickyRow >= 0 && stickyRow < first && child != RenderTree.none {
+      sticky = child
+      lists[p].heights.set(stickyRow, layoutNode(child, rc).y)
+      child = live(nodes[Int(child)].nextSibling)
+    }
     while child != RenderTree.none {
       let k = Int(child)
       let s = layoutNode(child, rc)
@@ -331,6 +340,9 @@ extension RenderTree {
     }
     assert(row - first == Int(lists[p].built), "у .list \(n) \(row - first) детей, а окно — \(lists[p].built) строк")
     lists[p].base = lists[p].heights.prefix(first)
+    if sticky != RenderTree.none {
+      frames[Int(sticky)].origin = SIMD2(0, Float(lists[p].heights.prefix(stickyRow) - lists[p].base))
+    }
     let lead = lists[p].lead
     // Призраки строк (решение 1 плана 19) layout пропускает, их frames — от base окна: сменилось base − lead — сдвинуть
     // их на разницу, на месте в координатах UIScrollView.

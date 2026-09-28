@@ -233,6 +233,13 @@ public struct ListPayload: Sendable {
   /// Якорь снят с позиции вне допустимого (резинка за край, pull-to-refresh): доводка его не зажимает. Иначе цель зажата
   /// в допустимое — удалённые или ужавшиеся строки ниже якоря не оставляют пустоту за концом контента.
   public internal(set) var anchorFree = false
+  /// Текущий липкий заголовок вне окна (решение 3 плана 19): строка, построенная первым ребёнком .list перед строками
+  /// окна; −1 — нет.
+  public internal(set) var stickyRow: Int32 = -1
+  /// Строки у верха видимой части, при которых выбор текущего заголовка (решение 3 плана 19) верен: от него (или 0 —
+  /// заголовков выше нет) до следующего заголовка окна (Int32.max — в окне ниже нет: уход за окно пересоберёт само окно).
+  /// Верх ушёл за них — Scene пересобирает окно. `0..<Int32.max` — проверки нет (и у List без `stickyHeaders(where:)`).
+  public internal(set) var stickyRows: Range<Int32> = 0..<Int32.max
   /// Высота строк над origin — отступ над нулём координат UIScrollView.
   public var lead: Double { heights.prefix(Int(origin)) }
 }
@@ -402,13 +409,18 @@ extension RenderTree {
     markNeedsLayout(i)
   }
 
-  /// Окно построенных строк: дети ноды — строки first..<first+built по порядку. Смена окна → needsLayout (base).
-  public mutating func setListWindow(_ i: Int32, first: Int, built: Int, owner: Int32 = -1) {
+  /// Окно построенных строк: дети ноды — строки first..<first+built по порядку, перед ними — строка sticky (решение 3
+  /// плана 19; −1 — нет), когда она выше окна. stickyRows — см. `ListPayload.stickyRows`. Смена окна → needsLayout (base).
+  public mutating func setListWindow(_ i: Int32, first: Int, built: Int, owner: Int32 = -1, sticky: Int = -1,
+                                     stickyRows: Range<Int32> = 0..<Int32.max) {
     let p = Int(nodes[Int(i)].payload)
     lists[p].owner = owner
-    guard lists[p].first != Int32(first) || lists[p].built != Int32(built) else { return }
+    lists[p].stickyRows = stickyRows
+    guard lists[p].first != Int32(first) || lists[p].built != Int32(built) || lists[p].stickyRow != Int32(sticky)
+    else { return }
     lists[p].first = Int32(first)
     lists[p].built = Int32(built)
+    lists[p].stickyRow = Int32(sticky)
     markNeedsLayout(i)
   }
 
@@ -700,6 +712,13 @@ extension RenderTree {
     let p = Int(nodes[Int(s)].payload)
     scrolls[p].refreshEpoch &+= 1
     paintGeneration &+= 1
+  }
+
+  /// Строка у верха видимой части под барами (решение 3 плана 19) — `ScrollGeometry.visibleRows.lowerBound`.
+  func listTopRow(_ i: Int32) -> Int {
+    let l = lists[Int(nodes[Int(i)].payload)]
+    let sp = scrolls[Int(nodes[Int(nodes[Int(i)].parent)].payload)]
+    return l.heights.index(at: max(0, sp.offset.y + l.lead + Double(sp.margins.x)))
   }
 
   /// Строки, которые должны быть построены (решение 5): под смещением скролла-родителя [offset − before,

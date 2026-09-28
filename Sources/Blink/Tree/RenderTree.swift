@@ -16,8 +16,8 @@
 /// `layout(root:constraints:)` на не-корне снимает флаги только в своём поддереве: предки остаются помеченными,
 /// и следующий layout от корня пройдёт по ним — инвариант этим не ломается.
 @frozen public struct NodeFlags: OptionSet, Sendable {
-  public var rawValue: UInt8
-  public init(rawValue: UInt8) { self.rawValue = rawValue }
+  public var rawValue: UInt16
+  public init(rawValue: UInt16) { self.rawValue = rawValue }
   public static let needsLayout        = NodeFlags(rawValue: 1)
   public static let hasDirtyDescendant = NodeFlags(rawValue: 2)
   public static let laidOut            = NodeFlags(rawValue: 4)   // layoutCache и frames валидны
@@ -38,10 +38,14 @@
   public static let watchesGeometry    = NodeFlags(rawValue: 64)
   /// `.allowsHitTesting(false)` (решение 8 плана 14): поддерево без hit-op'ов, острова и скроллы без касаний.
   public static let noHits             = NodeFlags(rawValue: 128)
+  /// Липкий заголовок (решение 3 плана 19): в ближайшем вертикальном скролле snapshot обходит поддерево после остальных
+  /// детей скролла и сдвигает к верху видимой части под барами (`FrameSnapshot.StickyInfo`); в другом месте — обычная нода.
+  public static let sticky             = NodeFlags(rawValue: 256)
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 
-/// 28 байт. Дети — двусвязный список по индексам: lastChild даёт O(1) append, prevSibling — O(1) detach.
+/// 28 байт (flags — UInt16 в паре байт за kind). Дети — двусвязный список по индексам: lastChild даёт O(1) append,
+/// prevSibling — O(1) detach.
 @frozen public struct Node: Equatable, Sendable {
   public var kind: NodeKind
   public var flags: NodeFlags
@@ -328,6 +332,13 @@ public struct RenderTree: Sendable {
   public mutating func setHitTesting(_ i: Int32, _ enabled: Bool) {
     guard nodes[Int(i)].flags.contains(.noHits) == enabled else { return }
     if enabled { nodes[Int(i)].flags.remove(.noHits) } else { nodes[Int(i)].flags.insert(.noHits) }
+    paintGeneration &+= 1
+  }
+
+  /// `.stickyHeader()` и строка-заголовок List (решение 3 плана 19): флаг sticky. Сменился — пересборка snapshot'а.
+  public mutating func setSticky(_ i: Int32, _ on: Bool) {
+    guard nodes[Int(i)].flags.contains(.sticky) != on else { return }
+    if on { nodes[Int(i)].flags.insert(.sticky) } else { nodes[Int(i)].flags.remove(.sticky) }
     paintGeneration &+= 1
   }
 

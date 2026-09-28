@@ -44,8 +44,11 @@ public enum HitTester {
         x.shifts.append(t)
         let k = Int(op.paint)
         t += k < deltas.count ? deltas[k] : s.scrolls[k].delta(s.scrolls[k].offset)
-      case .popScroll:
+      case .popScroll, .popSticky:
         t = x.shifts.removeLast()
+      case .pushSticky:
+        x.shifts.append(t)
+        t.y -= s.stickyShift(Int(op.paint), deltas: deltas)
       case .hit:
         guard clip.contains(p) else { break }
         if op.transform == 0 {

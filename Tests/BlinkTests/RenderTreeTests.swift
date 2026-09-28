@@ -172,5 +172,5 @@ private func linksConsistent(_ t: RenderTree, _ parent: Int32) -> Bool {
   t.removeSubtree(b)
   #expect(t.children(of: root) == [c] && linksConsistent(t, root))
   #expect(t.nodes[Int(b)].prevSibling == RenderTree.none && t.nodes[Int(b)].payload == RenderTree.none)
-  #expect(MemoryLayout<Node>.size == 28)
+  #expect(MemoryLayout<Node>.size == 28 && MemoryLayout<Node>.stride == 28)
 }

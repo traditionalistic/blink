@@ -53,6 +53,8 @@ public enum DisplayListBuilder {
         let k = Int(op.paint)
         list.pushTranslation(k < scrollDeltas.count ? scrollDeltas[k] : s.scrolls[k].delta(s.scrolls[k].offset))
       case .popScroll: list.popTranslation()
+      case .pushSticky: list.pushTranslation(SIMD2(0, -s.stickyShift(Int(op.paint), deltas: scrollDeltas)))
+      case .popSticky: list.popTranslation()
       case .hit: break
       case .pushGroup:
         // σ в экранных points (решение 5 плана 12): × масштаб экранного преобразования √|det|.

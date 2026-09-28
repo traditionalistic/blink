@@ -91,3 +91,30 @@ public struct ScrollView<Content: View>: PrimitiveView {
     r.finish(e)
   }
 }
+
+/// `.stickyHeader()` (решение 3 плана 19): нода .zstack с флагом sticky — как обёртка `.offset`.
+public struct _StickyModifier<Content: View>: PrimitiveView {
+  let content: Content
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, _) = r.match(Self.self, node: .zstack) { nil }
+    let n = r.store.elements[Int(e)].node
+    r.tree.setSticky(n, true)
+    r.place(n)
+    let saved = (r.parentNode, r.prevNode)
+    r.parentNode = n; r.prevNode = RenderTree.none
+    r.children(of: e) { $0.child(view.content) }
+    (r.parentNode, r.prevNode) = saved
+    r.finish(e)
+  }
+}
+
+extension View {
+  /// Липкий заголовок (решение 3 плана 19): в вертикальном ScrollView/List прилипает к верху видимой части под барами,
+  /// пока его обычное место выше; следующий липкий того же скролла выталкивает его (низ — к верху следующего). Рисуется
+  /// поверх остальных детей скролла. Вне вертикального скролла и внутри другого липкого — обычная обёртка.
+  /// ponytail: заголовок уходит из-под `.clipped()`/`.compositingGroup()` предков внутри скролла (рисуется после всех
+  /// детей скролла); скролл и острова (UIView) внутри липкого стоят на обычном месте — зеркало UIScrollView и UIView не
+  /// прилипают; VoiceOver читает заголовок после строк, рамка элемента — обычное место. Апгрейд — сдвиг липкого в
+  /// ScrollInfo/IslandItem вложенных и отдельный проход accessibility.
+  public func stickyHeader() -> _StickyModifier<Self> { .init(content: self) }
+}
