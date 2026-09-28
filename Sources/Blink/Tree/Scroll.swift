@@ -92,6 +92,9 @@ public struct ListPayload: Sendable {
   /// -1 — дерево собрано императивно, окно ведёт вызывающий.
   public internal(set) var owner: Int32 = -1
   public internal(set) var base: Double = 0             // content-y верха окна, пишет layout
+  /// `base − lead` прошлого layout (решение 1 плана 19): сменился — frames призраков строк сдвигаются на разницу, и они
+  /// стоят на месте в координатах UIScrollView.
+  public internal(set) var ghostAnchor: Double = 0
   /// Строка, чей верх — ноль координат UIScrollView (решение 2 плана 13): строки выше лежат в отступе над контентом
   /// (lead, contentInset.top), и вставки и замеры выше неё не двигают смещение.
   public internal(set) var origin: Int32 = 0

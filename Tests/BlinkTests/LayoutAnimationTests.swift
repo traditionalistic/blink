@@ -227,8 +227,8 @@ private struct OffsetRows: View {
   #expect(drawn(s) == [0, 20] && !s.tree.isAnimating)
 }
 
-/// Строки List под `.animation(_:value:)`: вставка сверху сдвигает строки, но FLIP их не трогает — frames строк
-/// отсчитаны от base окна.
+/// Строки List под `.animation(_:value:)` (решение 1 плана 19): FLIP окна — в координатах UIScrollView плюс доводка
+/// смещения скролла.
 private struct AnimatedList: View {
   var items: [Int]
   var body: some View {
@@ -237,11 +237,16 @@ private struct AnimatedList: View {
   }
 }
 
-@Test @UIActor func listRowsDoNotSlide() {
+/// Вставка в начало у верха: прежние строки съезжают вниз со старых мест экрана, новая приходит сверху. op-пространство
+/// строк здесь совпадает с экраном: base − lead и смещение скролла — оба −20 (новая строка ушла в отступ над origin).
+@Test @UIActor func listPrependAtTheTopSlidesRowsDown() {
   let clock = Clock()
   let s = scene(clock)
   s.setContent(AnimatedList(items: [0, 1, 2])); s.commit()
   s.setContent(AnimatedList(items: [9, 0, 1, 2])); s.commit()
-  #expect(drawn(s) == [0, 20, 40, 60])
-  #expect(!s.tree.animations.entries.contains { $0.property == .offset } && s.tree.flipParents.isEmpty)
+  #expect(drawn(s) == [-20, 0, 20, 40])
+  clock.now = 0.5; s.commit()
+  #expect(drawn(s) == [-10, 10, 30, 50])
+  clock.now = 1.1; s.commit()
+  #expect(drawn(s) == [0, 20, 40, 60] && !s.tree.isAnimating && s.tree.flipParents.isEmpty)
 }

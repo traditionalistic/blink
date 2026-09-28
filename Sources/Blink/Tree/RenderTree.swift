@@ -96,6 +96,17 @@ public struct RenderTree: Sendable {
   /// Записи FLIP текущего прохода и их родители (раз на родителя). Живут от реконсиляции до applyLayoutAnimations.
   var flips: ContiguousArray<LayoutFlip> = []
   var flipParents: ContiguousArray<Int32> = []
+  /// Запись FLIP строк List (решение 1 плана 19): .list-нода, поправка смещения её скролла (`ScrollPayload.shift.y`) на
+  /// момент записи и анимация, с которой едут строки без своей записи. L — приращение поправки к applyLayoutAnimations:
+  /// доводки UIActor за commit (якорь, край). Не приращение самого смещения: сдвиг пальца, пришедший между записью
+  /// (setContent) и commit'ом (syncScrolls), — не доводка, строки едут с контентом.
+  struct ListFlip: Sendable {
+    var list: Int32
+    var shift: Double
+    var animation: Animation
+    var time: Double
+  }
+  var listFlips: ContiguousArray<ListFlip> = []
 
   /// По родителям, не по записям: проход, записавший родителя без разложенных детей (первая нода в пустой контейнер),
   /// тоже должен дойти до applyLayoutAnimations — иначе родитель остаётся в flipParents, и следующие записи в нём
@@ -389,8 +400,7 @@ public struct RenderTree: Sendable {
   /// Список детей parent меняется под анимацией (решение 5 плана 9): запомнить origin'ы разложенных живых детей parent
   /// и каждого его предка — раз за проход: сосед раскрывающейся карточки («дядя») и перецентрованный контейнер тоже едут.
   /// Подъём стоит на корне, на уже записанном предке (выше него всё записано тем же подъёмом), на ноде без layout
-  /// (новому контейнеру не от чего ехать) и на .list: строки List не участвуют — их frames отсчитаны от base окна,
-  /// который сам едет при прокрутке.
+  /// (новому контейнеру не от чего ехать) и на .list — её строки записываются по-своему (recordList), выше подъём не идёт.
   // ponytail: flipParents.contains — линейный поиск на шаг подъёма, O(P²) на P контейнеров за проход; Set<Int32> или
   // флаг «записан» в ноде, если это станет заметно.
   // ponytail: подъём не знает границ `.animation(_:value:)` — едут и соседи вне его поддерева (SwiftUI их бы
@@ -399,8 +409,9 @@ public struct RenderTree: Sendable {
     var p = parent
     while p != RenderTree.none {
       let n = Int(p)
-      guard nodes[n].kind != .list, nodes[n].flags.contains(.laidOut), !flipParents.contains(p) else { return }
+      guard nodes[n].flags.contains(.laidOut), !flipParents.contains(p) else { return }
       flipParents.append(p)
+      if nodes[n].kind == .list { recordList(p, animation: animation, time: time); return }
       var c = nodes[n].firstChild
       while c != RenderTree.none {
         let k = Int(c)
@@ -413,32 +424,92 @@ public struct RenderTree: Sendable {
     }
   }
 
+  /// Строки List (решение 1 плана 19): каждый разложенный ребёнок — и призрак, ему тоже ехать — с origin.y в координатах
+  /// UIScrollView (`base + frame.y − lead`: frames строк отсчитаны от base окна, который едет при прокрутке), и запись
+  /// списка с поправкой смещения его скролла.
+  // ponytail: origin.y — Float в координатах UIScrollView: у 100k строк (y до 4.4M) шаг 0.5 pt, сдвиг строки может
+  // начаться с ошибкой до полпункта. Апгрейд — y записи от base − lead записи, а его — Double в ListFlip.
+  private mutating func recordList(_ i: Int32, animation: Animation, time: Double) {
+    let l = lists[Int(nodes[Int(i)].payload)]
+    let anchor = l.base - l.lead
+    let s = scrolls[Int(nodes[Int(nodes[Int(i)].parent)].payload)]
+    listFlips.append(ListFlip(list: i, shift: s.shift.y, animation: animation, time: time))
+    var c = nodes[Int(i)].firstChild
+    while c != RenderTree.none {
+      let k = Int(c)
+      if nodes[k].flags.contains(.laidOut) {
+        let origin = SIMD2(frames[k].origin.x, Float(anchor + Double(frames[k].origin.y)))
+        flips.append(LayoutFlip(node: c, parent: i, origin: origin, animation: animation, time: time))
+      }
+      c = nodes[k].nextSibling
+    }
+  }
+
   /// После layout (решение 5 плана 9): ребёнок, чей origin сдвинулся, получает смещение на разницу — presentation
-  /// остаётся на старом месте — и едет к модели смещения. Без аллокаций при сохранённых ёмкостях.
-  // ponytail: FLIP делит канал смещения с пользовательским `.offset` и переходами: неанимированная смена `.offset`
-  // снимает идущий сдвиг (нода прыгает на место), а FLIP заменяет идущую кривую пользовательского смещения своей
-  // (к той же модели). Апгрейд — своё анимируемое свойство сдвига раскладки, которое snapshot складывает с offset.
+  /// остаётся на старом месте — и едет к модели смещения. Строки List — по записям списков (applyListFlip). Без
+  /// аллокаций при сохранённых ёмкостях.
   public mutating func applyLayoutAnimations() {
     var i = 0
     while i < flips.count {
       let f = flips[i]
       i += 1
       let n = Int(f.node)
-      guard nodes[n].kind != .free, nodes[n].parent == f.parent, !nodes[n].flags.contains(.ghost) else { continue }
-      let delta = f.origin - frames[n].origin
-      guard delta != .zero else { continue }
-      let model = modelOffset(f.node)   // до сдвига: у неанимирующейся ноды модель — сами offsets
-      offsets[n] += delta
-      if animations.start(f.node, .offset, current: present(f.node, .offset), to: SIMD4(model.x, model.y, 0, 0),
-                          animation: f.animation, time: f.time) {
-        nodes[n].flags.insert(.animating)
-      } else {
-        offsets[n] = model
-      }
-      paintGeneration &+= 1
+      guard nodes[n].kind != .free, nodes[n].parent == f.parent, nodes[Int(f.parent)].kind != .list,
+            !nodes[n].flags.contains(.ghost) else { continue }
+      slide(f.node, by: f.origin - frames[n].origin, animation: f.animation, time: f.time)
     }
+    i = 0
+    while i < listFlips.count { applyListFlip(listFlips[i]); i += 1 }
     flips.removeAll(keepingCapacity: true)
     flipParents.removeAll(keepingCapacity: true)
+    listFlips.removeAll(keepingCapacity: true)
+  }
+
+  /// FLIP строк List (решение 1 плана 19): L — доводка смещения скролла за commit (приращение поправки shift); ребёнок
+  /// с записью (и призрак) едет с (usOld − usNew) + L, без записи (новые строки, пришедшие в окно) — с L.
+  // ponytail: запись ребёнка ищется перебором всех записей прохода — O(окно × записи); индекс записей по ноде, если окна
+  // вырастут до сотен строк.
+  // ponytail: L едет смещением каждой строки окна (десятки анимаций за вставку); апгрейд — анимируемый сдвиг anchor
+  // скролла в snapshot'е.
+  private mutating func applyListFlip(_ f: ListFlip) {
+    let i = Int(f.list)
+    guard nodes[i].kind == .list, nodes[i].parent != RenderTree.none else { return }
+    let l = lists[Int(nodes[i].payload)]
+    let anchor = l.base - l.lead
+    let lift = Float(scrolls[Int(nodes[Int(nodes[i].parent)].payload)].shift.y - f.shift)
+    var c = nodes[i].firstChild
+    while c != RenderTree.none {
+      let k = Int(c)
+      var delta = SIMD2<Float>(0, lift)
+      var j = 0
+      while j < flips.count {
+        if flips[j].node == c && flips[j].parent == f.list {
+          delta += flips[j].origin - SIMD2(frames[k].origin.x, Float(anchor + Double(frames[k].origin.y)))
+          break
+        }
+        j += 1
+      }
+      slide(c, by: delta, animation: f.animation, time: f.time)
+      c = nodes[k].nextSibling
+    }
+  }
+
+  /// Сдвиг FLIP: presentation смещения — на delta от места, анимация — к модели смещения.
+  // ponytail: FLIP делит канал смещения с пользовательским `.offset` и переходами: неанимированная смена `.offset`
+  // снимает идущий сдвиг (нода прыгает на место), а FLIP заменяет идущую кривую пользовательского смещения своей
+  // (к той же модели). Апгрейд — своё анимируемое свойство сдвига раскладки, которое snapshot складывает с offset.
+  private mutating func slide(_ i: Int32, by delta: SIMD2<Float>, animation: Animation, time: Double) {
+    guard delta != .zero else { return }
+    let n = Int(i)
+    let model = modelOffset(i)   // до сдвига: у неанимирующейся ноды модель — сами offsets
+    offsets[n] += delta
+    if animations.start(i, .offset, current: present(i, .offset), to: SIMD4(model.x, model.y, 0, 0),
+                        animation: animation, time: time) {
+      nodes[n].flags.insert(.animating)
+    } else {
+      offsets[n] = model
+    }
+    paintGeneration &+= 1
   }
 
   private mutating func free(_ i: Int32) {
@@ -475,6 +546,7 @@ public struct RenderTree: Sendable {
     // одним проходом станут большими.
     if !flips.isEmpty { flips.removeAll { $0.node == i } }
     if !flipParents.isEmpty { flipParents.removeAll { $0 == i } }
+    if !listFlips.isEmpty { listFlips.removeAll { $0.list == i } }
     nodes[n] = Node(kind: .free, flags: [])
     freeList.append(i)
   }

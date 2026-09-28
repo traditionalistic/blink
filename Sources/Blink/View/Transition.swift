@@ -92,7 +92,8 @@ final class TransitionBox: ElementBox {
 /// тождеству (с якорем insertion); уходящая под анимацией — едет в removal призраком (Reconciler.freeNodes). Обёртка —
 /// как у opacity/offset: tight-constraints родителя ребёнку приходят ослабленными.
 /// Приход — только если родительская нода уже разложена (как у SwiftUI анимируется переход самой вставленной view):
-/// переходы внутри поддерева, вставленного целиком, первый маунт и свежие строки List появляются сразу.
+/// переходы внутри поддерева, вставленного целиком, и первый маунт появляются сразу. Свежая строка List — тоже, а её
+/// приход и уход (id вставлен или удалён) ведёт обёртка `_ListRow` своей нодой (решение 1 плана 19).
 public struct _TransitionModifier<Content: View>: PrimitiveView {
   let transition: AnyTransition
   let content: Content

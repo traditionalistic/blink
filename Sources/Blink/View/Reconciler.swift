@@ -34,6 +34,10 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   var islands: IslandRegistry?
   /// Очередь отложенных действий сцены (решение 1 плана 13). nil — реконсиляция без Scene: onAppear не зовутся.
   var hooks: SceneHooks?
+  /// Элементы `_ListRow` строк окна, чьи id удалены из данных этим анимированным проходом (решение 1 плана 19): их ноды
+  /// уходят переходом строки призраками. Заполняет reconcileList только на время своего ForEach (стеком: у вложенного
+  /// List — свой хвост).
+  var listGhosts: ContiguousArray<Int32> = []
 
   public init(owner: (any Invalidating)? = nil) { self.owner = owner }
 
@@ -165,10 +169,12 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
          !store.environments[Int(store.elements[Int(e)].env)].accessibilityReduceMotion {
         tree.recordLayoutAnimation(tree.nodes[Int(n)].parent, animation: animation, time: time)   // соседи съедут (FLIP)
       }
-      // Уход с переходом (решение 3 плана 9): под анимацией прохода нода обёртки едет в removal и остаётся призраком.
-      // Приведение типа — только под анимацией: окно List при прокрутке удаляет строки без неё.
-      if let animation, let box = store.boxes[Int(e)] as? TransitionBox, !box.transition.removal.isIdentity {
-        applyTransition(n, box.transition.removal, animation: animation)
+      // Уход с переходом (решение 3 плана 9): под анимацией прохода нода обёртки едет в removal и остаётся призраком;
+      // строка List с удалённым id (решение 1 плана 19) — нода `_ListRow` с переходом строки. Приведение типа — только
+      // под анимацией: окно List при прокрутке удаляет строки без неё.
+      if let animation, let removal = (store.boxes[Int(e)] as? TransitionBox)?.transition.removal
+           ?? (listGhosts.contains(e) ? rowTransition(e)?.removal : nil), !removal.isIdentity {
+        applyTransition(n, removal, animation: animation)
         tree.beginRemoval(n)
       } else {
         tree.removeSubtree(n)
@@ -218,6 +224,18 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     tree.setOffset(n, s.offset, animation: animation, time: time)
     let anchor = s.scale == SIMD2(1, 1) ? tree.modelTransform(n).anchor : s.anchor
     tree.setTransform(n, Transform2D(scale: s.scale, anchor: anchor, translation: s.shift), animation: animation, time: time)
+  }
+
+  /// Переход строки List (решение 1 плана 19): бокс первого элемента с нодой вниз от `_ListRow` e (по первым детям сквозь
+  /// элементы без нод) — самого внешнего модификатора содержимого строки; `.transition` глубже не в счёт, как правило
+  /// внешнего модификатора плана 9. Уже под окружением строки (RTL, Reduce Motion — `_TransitionModifier`).
+  func rowTransition(_ e: Int32) -> AnyTransition? {
+    var c = store.elements[Int(e)].firstChild
+    while c != ElementStore.none {
+      if store.elements[Int(c)].node != RenderTree.none { return (store.boxes[Int(c)] as? TransitionBox)?.transition }
+      c = store.elements[Int(c)].firstChild
+    }
+    return nil
   }
 
   // MARK: - Примитивы

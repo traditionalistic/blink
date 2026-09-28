@@ -331,6 +331,19 @@ extension RenderTree {
     }
     assert(row - first == Int(lists[p].built), "у .list \(n) \(row - first) детей, а окно — \(lists[p].built) строк")
     lists[p].base = lists[p].heights.prefix(first)
-    return c.constrain(SIMD2(w, Float(lists[p].heights.total - lists[p].lead)))
+    let lead = lists[p].lead
+    // Призраки строк (решение 1 плана 19) layout пропускает, их frames — от base окна: сменилось base − lead — сдвинуть
+    // их на разницу, на месте в координатах UIScrollView.
+    let anchor = lists[p].base - lead
+    if anchor != lists[p].ghostAnchor {
+      let d = Float(lists[p].ghostAnchor - anchor)
+      lists[p].ghostAnchor = anchor
+      var g = nodes[n].firstChild
+      while g != RenderTree.none {
+        if nodes[Int(g)].flags.contains(.ghost) { frames[Int(g)].origin.y += d }
+        g = nodes[Int(g)].nextSibling
+      }
+    }
+    return c.constrain(SIMD2(w, Float(lists[p].heights.total - lead)))
   }
 }

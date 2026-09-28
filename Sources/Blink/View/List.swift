@@ -97,11 +97,25 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
 }
 
 /// Обёртка строки: ровно одна нода на строку (.zstack, прижата к левому верхнему углу) — layout .list меряет и ставит
-/// строки по нодам-детям, а view строки может дать и ноль, и несколько нод.
+/// строки по нодам-детям, а view строки может дать и ноль, и несколько нод. Переход строки (решение 1 плана 19) едет на
+/// этой ноде: `inserted` — id строки вставлен этим анимированным проходом; уход — Reconciler.freeNodes по listGhosts.
 public struct _ListRow<Content: View>: PrimitiveView {
   let content: Content
+  let inserted: Bool
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    r.container(Self.self, kind: .zstack, content: view.content)
+    let (e, created) = r.match(Self.self, node: .zstack) { nil }
+    let n = r.store.elements[Int(e)].node
+    r.place(n)
+    let saved = (r.parentNode, r.prevNode)
+    r.parentNode = n; r.prevNode = RenderTree.none
+    r.children(of: e) { $0.child(view.content) }
+    (r.parentNode, r.prevNode) = saved
+    // Внутренний _TransitionModifier свежей строки не срабатывает (её нода не разложена) — приход едет здесь.
+    if created, view.inserted, let animation = r.animation, let t = r.rowTransition(e), !t.insertion.isIdentity {
+      r.applyTransition(n, t.insertion, animation: nil)
+      r.applyTransition(n, TransitionState(anchor: t.insertion.anchor), animation: animation)
+    }
+    r.finish(e)
   }
 }
 
@@ -140,7 +154,7 @@ extension Reconciler {
       fresh = true
     }
     tree.setListAnchoring(box.list, bottom: v.bottomAnchored, fresh: fresh)
-    syncRows(box)
+    let changes = syncRows(box)
     if let c = v.controller {
       let sid = tree.scroll(scroll).id
       if !c.isBound(to: box, scrollID: sid) {
@@ -155,13 +169,32 @@ extension Reconciler {
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)
-    let row = v.row
+    let row = v.row, key = v.id, inserted = changes?.inserted
+    let ghosts = listGhosts.count
+    if let removed = changes?.removed, !removed.isEmpty { collectListGhosts(e, removed) }
     let saved = (parentNode, prevNode)
     parentNode = box.list; prevNode = RenderTree.none
-    children(of: e) { r in r.child(ForEach(v.data[lo..<hi], id: v.id) { _ListRow(content: row($0)) }) }
+    children(of: e) { r in
+      r.child(ForEach(v.data[lo..<hi], id: key) {
+        _ListRow(content: row($0), inserted: inserted?.contains($0[keyPath: key]) == true)
+      })
+    }
     (parentNode, prevNode) = saved
+    if listGhosts.count > ghosts { listGhosts.removeLast(listGhosts.count - ghosts) }
     tree.setListWindow(box.list, first: rows.lowerBound, built: rows.count, owner: e)
     finish(e)
+  }
+
+  /// Элементы строк окна с удалёнными id → listGhosts (решение 1 плана 19): дети элемента ForEach идут по порядку его ids.
+  private mutating func collectListGhosts<ID: Hashable>(_ e: Int32, _ removed: Set<ID>) {
+    let f = store.elements[Int(e)].firstChild
+    guard f != ElementStore.none, let box = store.boxes[Int(f)] as? ForEachBox<ID> else { return }
+    var c = store.elements[Int(f)].firstChild, i = 0
+    while c != ElementStore.none && i < box.ids.count {
+      if removed.contains(box.ids[i]) { listGhosts.append(c) }
+      c = store.elements[Int(c)].nextSibling
+      i += 1
+    }
   }
 
   /// Высоты строк за их id (решение 2 плана 13). Те же число, первый и последний id — данные прежние (ponytail:
@@ -172,24 +205,41 @@ extension Reconciler {
   /// решение M5 финальной волны плана 13; решение R3 доводки плана 13 добавляет: строка «в ожидании» анимированной
   /// прокрутки снимается — целилась в прежние id, которых больше нет, — и список снова открывается у своего края, как
   /// свежий).
-  mutating func syncRows<D: RandomAccessCollection, ID: Hashable, C: View>(_ box: ListBox<D, ID, C>) {
+  /// Под анимацией у разложенного List (решение 1 плана 19) id сравниваются целиком — без короткого пути «те же число и
+  /// края», дописка и подгрузка — тоже целиком; до смены строк записывается FLIP окна (не под Reduce Motion), а в ответе —
+  /// вставленные и удалённые id: дописка снизу — новый хвост, подгрузка сверху — новая голова, прочее — по словарям. nil —
+  /// без анимации или данные те же.
+  mutating func syncRows<D: RandomAccessCollection, ID: Hashable, C: View>(
+    _ box: ListBox<D, ID, C>
+  ) -> (inserted: Set<ID>, removed: Set<ID>)? {
     let data = box.view.data, key = box.view.id
     let n = data.count, old = box.ids, m = old.count
-    if m == n {
-      if n == 0 { return }
+    let flip = tree.nodes[Int(box.list)].flags.contains(.laidOut) ? animation : nil
+    if m == n && flip == nil {
+      if n == 0 { return nil }
       if data[data.startIndex][keyPath: key] == old[0],
-         data[data.index(data.startIndex, offsetBy: n - 1)][keyPath: key] == old[n - 1] { return }
+         data[data.index(data.startIndex, offsetBy: n - 1)][keyPath: key] == old[n - 1] { return nil }
     }
     var ids = ContiguousArray<ID>()
     ids.reserveCapacity(n)
     for d in data { ids.append(d[keyPath: key]) }
+    if flip != nil && ids == old { return nil }
     box.ids = ids
-    if m == 0 { tree.setListCount(box.list, n); return }                       // первая сборка
-    if n > m, ids[n - m] == old[0], ids[n - 1] == old[m - 1] {                // подгрузка сверху
-      tree.insertListRowsFront(box.list, count: n - m); return
+    if let flip, !store.environments[Int(env)].accessibilityReduceMotion {
+      tree.recordLayoutAnimation(box.list, animation: flip, time: time)      // origin'ы строк — до смены высот и origin
     }
-    if n > m, ids[0] == old[0], ids[m - 1] == old[m - 1] {                    // дописка снизу
-      tree.setListCount(box.list, n); return
+    let animated = flip != nil
+    if m == 0 {                                                               // первая сборка
+      tree.setListCount(box.list, n)
+      return animated ? (Set(ids), []) : nil
+    }
+    if n > m, ids[n - m] == old[0], ids[n - 1] == old[m - 1], !animated || ids[(n - m)...].elementsEqual(old) {
+      tree.insertListRowsFront(box.list, count: n - m)                        // подгрузка сверху
+      return animated ? (Set(ids[..<(n - m)]), []) : nil
+    }
+    if n > m, ids[0] == old[0], ids[m - 1] == old[m - 1], !animated || ids[..<m].elementsEqual(old) {
+      tree.setListCount(box.list, n)                                          // дописка снизу
+      return animated ? (Set(ids[m...]), []) : nil
     }
     var oldIndex = [ID: Int](minimumCapacity: m), newIndex = [ID: Int](minimumCapacity: n)
     var j = 0
@@ -199,9 +249,19 @@ extension Reconciler {
     let prev = tree.list(box.list).heights
     var h = ContiguousArray<Float>(repeating: prev.estimate, count: n)
     var survived = false
+    var inserted = Set<ID>(), removed = Set<ID>()
     j = 0
     while j < n {
-      if let k = oldIndex[ids[j]] { h[j] = prev.heights[k]; survived = true }
+      if let k = oldIndex[ids[j]] {
+        h[j] = prev.heights[k]; survived = true
+      } else if animated {
+        inserted.insert(ids[j])
+      }
+      j += 1
+    }
+    j = 0
+    while animated && j < m {
+      if newIndex[old[j]] == nil { removed.insert(old[j]) }
       j += 1
     }
     tree.setListRows(box.list, heights: h) { row in
@@ -221,5 +281,6 @@ extension Reconciler {
       tree.setListPending(box.list, row: -1, anchorY: 0)
       tree.setListAnchoring(box.list, bottom: box.view.bottomAnchored, fresh: true)
     }
+    return animated ? (inserted, removed) : nil
   }
 }
