@@ -86,6 +86,18 @@ public struct AnimationTable: Sendable {
     return (v, entries[i].animation.isSettled(from: from, to: to, velocity: v0, at: t, value: v))
   }
 
+  /// Осталась ли у транзакции group незаконченная запись (задача 8 плана 21): removed — пока запись в таблице, иначе —
+  /// пока не прошла `logicalDuration`. Ранний выход на первой такой; без аллокаций.
+  func isPending(group: UInt32, removed: Bool, at time: Double) -> Bool {
+    var i = 0
+    while i < entries.count {
+      if entries[i].animation.group == group
+          && (removed || time - entries[i].start < entries[i].animation.logicalDuration) { return true }
+      i += 1
+    }
+    return false
+  }
+
   mutating func cancel(_ node: Int32, _ p: AnimatableProperty) {
     guard let i = index[Self.key(node, p)] else { return }
     removeEntry(at: Int(i))
@@ -267,10 +279,12 @@ extension RenderTree {
   /// когда конец равен модели (0 → 100 → 0). animated == false (Reduce Motion) — сразу в конец, идущая запись снимается.
   /// Повтор — с покоя обёртки (её ведут только дорожки): opacity 1, смещение 0, трансформ (1, 1, 0). Каждый круг
   /// начинается с from: перезапуск посреди круга с presentation начинал бы оттуда все круги (спиннер — пол-оборота).
+  /// group — транзакция с completion, запустившая дорожки (задача 8 плана 21), или 0.
   mutating func startKeyframes(_ i: Int32, _ p: AnimatableProperty, _ timeline: KeyframeTimeline, repeating: Bool,
-                               animated: Bool, time: Double) {
+                               animated: Bool, group: UInt32 = 0, time: Double) {
     let to = timeline.finalValues(over: animations.target(i, p) ?? present(i, p))
     var a = Animation(kind: .keyframes(duration: timeline.duration))
+    a.group = group
     if repeating && timeline.duration > 0 { a = a.repeatForever(autoreverses: false) }
     let from: SIMD4<Float> = !repeating ? present(i, p)
       : p == .opacity ? SIMD4(1, 0, 0, 0) : p == .transform ? SIMD4(1, 1, 0, 0) : .zero

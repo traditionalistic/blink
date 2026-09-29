@@ -59,6 +59,18 @@ public struct Animation: Equatable, Sendable {
   /// Как `repeatForever(autoreverses:)` у SwiftUI: не оседает никогда — снимается сменой значения или уходом ноды.
   public func repeatForever(autoreverses: Bool = true) -> Animation { repeatCount(.max, autoreverses: autoreverses) }
   public var repeatsForever: Bool { repeats == .max }
+  /// Транзакция `withAnimation(_:completionCriteria:_:completion:)` (задача 8 плана 21); 0 — без completion. Едет с
+  /// анимацией в записи AnimationTable, так её получают и переходы с призраками, и FLIP; в Node не хранится.
+  var group: UInt32 = 0
+
+  /// Когда анимация логически закончена (`.logicallyComplete`), с от старта: задержка и все проходы кривой или
+  /// таймлайна; у пружины — response (воспринимаемая длительность, как у SwiftUI), хвост оседания не в счёт. Вечный
+  /// повтор — ∞.
+  var logicalDuration: Double {
+    if repeatsForever { return .infinity }
+    if case .spring(let response, _) = kind { return startDelay + response }
+    return startDelay + Double(repeats) * (duration ?? 0)
+  }
 
   /// Длительность одного прохода кривой или таймлайна; у пружины — nil.
   var duration: Double? {

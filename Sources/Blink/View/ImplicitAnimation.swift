@@ -19,7 +19,10 @@ public struct _AnimationModifier<Content: View, V: Equatable>: PrimitiveView {
     let changed = !created && box.value != view.value
     box.value = view.value
     let saved = r.animation
-    if changed { r.animation = view.animation }
+    if changed {
+      r.animation = view.animation
+      r.animation?.group = saved?.group ?? 0   // completion транзакции ждёт и её (задача 8 плана 21), как у SwiftUI
+    }
     r.children(of: e) { $0.child(view.content) }
     r.animation = saved
     r.finish(e)

@@ -126,7 +126,10 @@ public struct _KeyframeModifier<Content: View, T: Equatable>: PrimitiveView {
       for p in [AnimatableProperty.opacity, .offset, .transform] {
         // Свойство без дорожек (или повтор снят) теряет вечную запись прошлых дорожек.
         guard play, let timeline = KeyframeTimeline(view.tracks, for: p) else { r.tree.dropForeverAnimation(n, p); continue }
-        r.tree.startKeyframes(n, p, timeline, repeating: view.repeating, animated: !reduce || p == .opacity, time: r.time)
+        // Дорожки, запущенные транзакцией с completion, — её записи (задача 8 плана 21); повтор идёт сам по себе, как
+        // keyframeAnimator у SwiftUI, и её completion не держит.
+        r.tree.startKeyframes(n, p, timeline, repeating: view.repeating, animated: !reduce || p == .opacity,
+                              group: view.repeating ? 0 : r.animation?.group ?? 0, time: r.time)
       }
     }
     box.trigger = view.trigger; box.repeating = view.repeating; box.tracks = view.tracks

@@ -123,6 +123,15 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     prevNode = n
   }
 
+  /// Лист сменил props, от которых зависит его размер (текст, размер символа), под анимацией прохода (задача 8 плана 21):
+  /// FLIP его родителя, как в `place`, — соседи и строки List ниже едут от старых мест. Reduce Motion — встают сразу.
+  /// Сам лист меняется скачком (число строк текста), как у SwiftUI без `.clipped()`.
+  mutating func recordLeafResize() {
+    if let animation, !store.environments[Int(env)].accessibilityReduceMotion {
+      tree.recordLayoutAnimation(parentNode, animation: animation, time: time)
+    }
+  }
+
   /// Ставит на курсор все верхние render-ноды поддерева элемента (пропущенное поддерево могло переехать —
   /// ForEach переставляет элементы, а ноды двигает только place). Нода, уже стоящая на месте, стоит O(1).
   mutating func placeNodes(of e: Int32) {
@@ -280,6 +289,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     let (e, created) = match(V.self, node: .text) { nil }
     let n = store.elements[Int(e)].node
     let changed = tree.setText(n, props)
+    if changed && !created { recordLeafResize() }
     if !props.spans.isEmpty || store.boxes[Int(e)] != nil { textLinks(e, n, props, walk: changed) }   // простой текст — мимо
     setPaint(n, PaintProps(fill: color), created: created)
     place(n)
@@ -296,7 +306,9 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     let n = store.elements[Int(e)].node
     tree.setImage(n, id, fit: fit, fill: fill, animated: animated, template: tint != nil, fade: Float(fade))
     if let tint { setPaint(n, PaintProps(fill: tint), created: created) }
-    tree.setLayout(n, LayoutProps(maxSize: size ?? SIMD2(.infinity, .infinity)))   // равные — не пишутся
+    let maxSize = size ?? SIMD2(.infinity, .infinity)
+    if !created && tree.layoutProps[Int(n)].maxSize != maxSize { recordLeafResize() }
+    tree.setLayout(n, LayoutProps(maxSize: maxSize))   // равные — не пишутся
     place(n)
     finish(e)
   }

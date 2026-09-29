@@ -942,14 +942,11 @@ struct ChatScreen: View {
     scroller.scrollTo(edge: .bottom, animated: false)   // сразу к низу и прижатие: новое сообщение встанет внизу
   }
 
-  /// «Удалить» (решение 5 плана 20): сперва «Танос» — `LayerEffect.dissolve` строки 0 → 1 за 0.8 с, затем удаление из
-  /// данных под `feedAnimation` — призрак строки (уже прозрачный) гаснет переходом плана 19, соседи съезжают FLIP'ом.
-  /// ponytail: конца анимации у `withAnimation` нет (completion) — удаление по `Task.sleep` той же длительности;
-  /// апгрейд — `withAnimation(_:completionCriteria:_:completion:)`, когда появится.
+  /// «Удалить» (решение 5 плана 20): сперва «Танос» — `LayerEffect.dissolve` строки 0 → 1 за 0.8 с, в его completion
+  /// (задача 8 плана 21) — удаление из данных под `feedAnimation`: призрак строки (уже прозрачный) гаснет переходом
+  /// плана 19, соседи съезжают FLIP'ом.
   private func delete(_ id: Int) {
-    withAnimation(.linear(duration: 0.8)) { _ = dissolving.insert(id) }
-    Task { @UIActor in
-      try? await Task.sleep(for: .seconds(0.8))
+    withAnimation(.linear(duration: 0.8)) { _ = dissolving.insert(id) } completion: {
       withAnimation(ChatScreen.feedAnimation) { messages.removeAll { $0.id == id } }
       dissolving.remove(id)
     }

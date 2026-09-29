@@ -31,6 +31,9 @@ import Synchronization
   private var pending: ContiguousArray<StateBox> = []
   /// Анимации транзакций по элементам (решение 7 плана 6): invalidate внутри withAnimation; забираются ближайшим проходом.
   private var transactions: [Int32: Animation] = [:]
+  /// Completion транзакций, чьи изменения получила сцена (задача 8 плана 21): отпускаются в commit'е, когда записей их
+  /// группы в дереве не осталось.
+  private var completions: ContiguousArray<AnimationCompletion> = []
   /// Сколько commit'ов подряд запланировано из pending: body, пишущая своё состояние без условия, даёт
   /// бесконечную пересборку. Сбрасывается любой инвалидацией извне прохода.
   private var pendingStreak = 0
@@ -128,6 +131,7 @@ import Synchronization
   /// записываем здесь: иначе полная пересборка не попадала бы в статистику вообще, и оверлей показывал бы 0.
   public func setContent<V: View>(_ v: V) {
     pendingStreak = 0
+    claimCompletion()
     let root = root
     reroot = { $0.setRoot(v, under: root, environmentChanged: true) }
     measure(.build) { withReconciler(time: animationStartTime(), animation: Transaction.animation) { $0.setRoot(v, under: root) } }
@@ -164,6 +168,7 @@ import Synchronization
   /// транзакции: такой элемент пересобирается без анимации, даже если body шла внутри withAnimation.
   public func invalidate(_ box: StateBox) {
     guard box.element != ElementStore.none else { return }   // бокс пережил свой элемент: метить нечего
+    claimCompletion()
     if committing { pending.append(box); return }
     pendingStreak = 0
     elements.markNeedsBuild(box.element)
@@ -176,9 +181,31 @@ import Synchronization
   public func invalidate(element: Int32) {
     precondition(!committing, "invalidate(element:) во время реконсиляции: слот мог переехать")
     pendingStreak = 0
+    claimCompletion()
     elements.markNeedsBuild(element)
     if let a = Transaction.animation { transactions[element] = a }
     schedule()
+  }
+
+  /// Сцена ведёт completion текущей транзакции (задача 8 плана 21): её изменения придут ближайшим commit'ом.
+  private func claimCompletion() {
+    guard let c = Transaction.completion, !completions.contains(where: { $0 === c }) else { return }
+    c.scenes += 1
+    completions.append(c)
+  }
+
+  /// После tick'а, реконсиляции и FLIP commit'а (задача 8 плана 21): completion, у группы которого в дереве не осталось
+  /// незаконченных записей, сцена отпускает; последняя отпустившая ставит действие в очередь hooks — оно идёт после
+  /// публикации. Без аллокаций, пока действие не поставлено.
+  private func settleCompletions(at now: Double) {
+    var i = 0
+    while i < completions.count {
+      let c = completions[i]
+      if tree.animations.isPending(group: c.group, removed: c.removed, at: now) { i += 1; continue }
+      completions.remove(at: i)
+      c.scenes -= 1
+      if c.scenes == 0 { hooks.enqueue(c.action) }
+    }
   }
 
   /// Запланировать commit (прокрутка контроллером, конец refresh — решения 4, 5 плана 13).
@@ -441,6 +468,8 @@ import Synchronization
     alignedStale = false
     // Анимация раскладки (решение 5 плана 9): после последнего layout сдвинувшиеся дети едут со старых мест.
     if tree.hasLayoutAnimations { tree.applyLayoutAnimations() }
+    // Completion транзакций (задача 8 плана 21) — по записям после tick'а, пересборки и FLIP, и у тихого commit'а.
+    if !completions.isEmpty { settleCompletions(at: now) }
     // Применённые транзакции снимает сам проход (withTransaction); здесь — страховка для недошедших. Чистим здесь,
     // а не в withReconciler: одного прохода может не хватить, чтобы дойти до всех текущих грязных элементов
     // (сходимость окна List — несколько build→layout проходов этого же commit'а), и их транзакции должны дожить

@@ -273,6 +273,33 @@ private struct Dated: View {
   #expect(rows(s)[4...].allSatisfy { dy(s, $0) == -10 })
 }
 
+/// Лист строки 0 вырос сменой props под анимацией (список детей тот же) — FLIP пишется, как у `place`: строки ниже
+/// едут от старых мест.
+@UIActor private func leafGrowthSlidesRowsBelow<R: View>(_ row: @escaping (Int, Bool) -> R) {
+  let clock = Clock()
+  let s = scene(clock)
+  s.setContent(Feed(ids: Array(0..<10)) { row($0, false) }); settle(s)
+  let before = s.tree.frames[Int(rows(s)[1])].origin.y
+  withAnimation(.linear(duration: 1)) { s.setContent(Feed(ids: Array(0..<10)) { row($0, $0 == 0) }) }
+  s.commit()
+  let r = rows(s)
+  let grow = s.tree.frames[Int(r[1])].origin.y - before
+  #expect(grow > 0 && r.count > 1)
+  #expect(dy(s, r[0]) == 0 && r[1...].allSatisfy { abs(dy(s, $0) + grow) < 1e-3 }, "grow \(grow)")
+  clock.now = 0.5; s.commit()
+  #expect(rows(s)[1...].allSatisfy { abs(dy(s, $0) + grow / 2) < 1e-3 })
+}
+
+@Test @UIActor func textLineLimitLiftedUnderAnimationSlidesRowsBelow() {
+  leafGrowthSlidesRowsBelow { _, open in
+    Text("раз два три четыре пять шесть семь восемь девять десять").lineLimit(open ? 0 : 2)
+  }
+}
+
+@Test @UIActor func symbolGrowingUnderAnimationSlidesRowsBelow() {
+  leafGrowthSlidesRowsBelow { _, big in Image(systemName: "heart").font(.system(size: big ? 34 : 17)) }
+}
+
 /// Прокрутка под анимацией без смены данных: строки, пришедшие в окно и ушедшие из него, — без переходов и призраков.
 @Test @UIActor func scrollingUnderAnimationRunsNoRowTransitions() {
   let clock = Clock()
