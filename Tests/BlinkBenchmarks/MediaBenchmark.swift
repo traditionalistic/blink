@@ -187,8 +187,9 @@ final class MediaBenchmark: XCTestCase {
           _ = cv.flatMap { CVMetalTextureGetTexture($0) }
         }
       }
-      var times: [Double] = [], allocs: [Int] = [], core: [Int] = [], quiet: [Int] = []
+      var times: [Double] = [], allocs: [Int] = [], core: [Int] = [], quiet: [Int] = [], quietCore: [Int] = []
       times.reserveCapacity(256); allocs.reserveCapacity(256); core.reserveCapacity(256); quiet.reserveCapacity(1024)
+      quietCore.reserveCapacity(1024)
       var rebuilt = 0, polls = 0
       let end = CACurrentMediaTime() + 3.5
       while CACurrentMediaTime() < end {
@@ -209,6 +210,9 @@ final class MediaBenchmark: XCTestCase {
             if rebuilt > 10 { allocs.append(n); core.append(cv) }
           } else if rebuilt > 10 {
             quiet.append(n)
+            quietCore.append(MallocCounter.mallocs {             // тот же опрос без Blink: только itemTime + hasNew
+              _ = probe.hasNewPixelBuffer(forItemTime: probe.itemTime(forHostTime: c.nextFrameTime))
+            })
           }
         }
       }
@@ -216,16 +220,17 @@ final class MediaBenchmark: XCTestCase {
       func median<T>(_ a: [T]) -> T? { a.isEmpty ? nil : a[a.count / 2] }
       let line = "media video: nextFrame on new video frame median \((median(times) ?? .nan) * 1000) ms, "
         + "allocs median \(median(allocs) ?? -1) per frame (same CoreVideo path without Blink \(median(core) ?? -1)), "
-        + "quiet poll allocs \(quiet.max() ?? -1), rebuilt \(rebuilt) of \(polls) polls, quads \(frame.quads.count)"
-      return (line, frame.quads.count, rebuilt, quiet.max() ?? 0)
+        + "quiet poll allocs \(quiet.max() ?? -1) (same poll without Blink \(quietCore.max() ?? -1)), rebuilt \(rebuilt) of \(polls) polls, quads \(frame.quads.count)"
+      return (line, frame.quads.count, rebuilt, quiet.max() ?? 0, quietCore.max() ?? 0)
     }.value
     print(line.0)
     XCTAssertEqual(line.1, 1)
     XCTAssertGreaterThan(line.2, 40, "видео 30 кадров/с за 3.5 с перестроило кадр слишком мало раз")
     #if !DEBUG
     // Кадр с новым кадром видео аллоцирует только внутри AVFoundation/CoreVideo (copyPixelBuffer, CVMetalTextureCache —
-    // стеки сняты при разработке, Blink — 0); опрос без нового кадра — 0 целиком.
-    XCTAssertEqual(line.3, 0, "опрос видео без нового кадра аллоцирует")
+    // стеки сняты при разработке, Blink — 0); опрос без нового кадра — не больше, чем тот же опрос без Blink (на Mac
+    // оба 0, на iPhone 16 Pro `hasNewPixelBuffer` сам аллоцирует 14).
+    XCTAssertLessThanOrEqual(line.3, line.4, "опрос видео без нового кадра аллоцирует сверх AVFoundation")
     #endif
   }
 

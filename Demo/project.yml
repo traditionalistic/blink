@@ -24,3 +24,17 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "6.0"
+    scheme:
+      testTargets: [BlinkBenchmarksDevice]
+  # Бенчмарки на iPhone: SwiftPM-тесты на устройстве без хоста не запускаются («Tool-hosted testing is unavailable on
+  # device destinations»), поэтому те же исходники — в бандле с хостом BlinkDemo. Blink берётся из хоста (bundle loader).
+  BlinkBenchmarksDevice:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [../Tests/BlinkBenchmarks]
+    dependencies:
+      - target: BlinkDemo
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES

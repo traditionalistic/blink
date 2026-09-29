@@ -647,7 +647,11 @@ struct ChatScreen: View {
         guard !Task.isCancelled else { return }
         if let item = player.currentItem {
           let d = item.duration.seconds
-          if d.isFinite, d > 0 { videoProgress = Float(min(max(player.currentTime().seconds / d, 0), 1)) }
+          guard d.isFinite, d > 0 else { continue }
+          let p = Float(min(max(player.currentTime().seconds / d, 0), 1))
+          // Между опросами кольцо ведёт сам фреймворк (линейно за период опроса, каждый кадр), без display link в
+          // приложении; новый круг петли — сразу к началу, без анимации назад.
+          if p >= videoProgress { withAnimation(.linear(duration: 0.1)) { videoProgress = p } } else { videoProgress = p }
         }
       }
     }
