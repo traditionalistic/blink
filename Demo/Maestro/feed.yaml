@@ -1,7 +1,9 @@
-# Сцена feed (план 21, задача 11): лента по образцу Stratoapp — сцена открылась и листается, двойной тап по фото
+# Сцена feed (план 21, задачи 11–12): лента по образцу Stratoapp — сцена открылась и листается, двойной тап по фото
 # ставит лайк («нравится 87» → «нравится 88»), «ещё» раскрывает описание, свайп карусели листает счётчик «1 / 4» →
-# «2 / 4», pull-to-refresh кладёт свежий пост сверху. Симулятор не рисует текст и картинки (нет bindless) — всё по
-# дереву доступности.
+# «2 / 4», страница карусели переживает уход строки из окна List, просмотр поста открывается тапом и закрывается свайпом
+# с края карусели (отдача края), шторка комментариев отдаёт жест у верха списка, меню ⋯, pull-to-refresh кладёт свежий
+# пост сверху. Зум щипком Maestro не проверить (нет мультитача). Симулятор не рисует текст и картинки (нет bindless) —
+# всё по дереву доступности.
 # Запуск: MAESTRO feed feed.yaml
 appId: dev.blink.BlinkDemo
 ---
@@ -61,6 +63,158 @@ appId: dev.blink.BlinkDemo
     visible: "2 / 4"
     timeout: 3000
 - takeScreenshot: feed-carousel
+# Страница карусели переживает окно List: строка поста 1 уходит из окна (пост 6 — дальше двух экранов), её скролл
+# рушится; вернувшись, строка встаёт на страницу из модели (`FeedBook.pages` + `scrollTo(x:)` в `.onAppear`).
+- scrollUntilVisible:
+    element:
+      id: "feed.post.6.header"
+    direction: DOWN
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: "feed.post.1.counter"
+    direction: UP
+    timeout: 30000
+- assertVisible:
+    id: "feed.post.1.counter"
+    text: "2 / 4"
+# Просмотр поста: тап по странице — hero-полёт, затем просмотр на той же странице («2 / 4» у его счётчика). Отдача края
+# (`.scrollEdgeHandoff`) — настоящим порядком жестов UIKit: свайп вправо со второй страницы листает карусель просмотра
+# (pan UIScrollView начался — её край не у пальца), тот же свайп с первой страницы закрывает просмотр (pan карусели у
+# края не начался, pan host'а отдал его `.onDrag` закрытия). Закрытый на первой странице просмотр листает на неё строку.
+- scrollUntilVisible:
+    element:
+      id: "feed.post.1.media.1"
+    direction: DOWN
+    timeout: 10000
+- tapOn:
+    id: "feed.post.1.media.1"
+- extendedWaitUntil:
+    visible:
+      id: "feed.viewer.counter"
+      text: "2 / 4"
+    timeout: 4000
+- takeScreenshot: feed-viewer
+- swipe:
+    start: 10%,50%
+    end: 90%,50%
+    duration: 500
+- extendedWaitUntil:
+    visible:
+      id: "feed.viewer.counter"
+      text: "1 / 4"
+    timeout: 3000
+- assertVisible:
+    id: "feed.viewer.close"
+- swipe:
+    start: 10%,50%
+    end: 90%,50%
+    duration: 500
+- extendedWaitUntil:
+    notVisible:
+      id: "feed.viewer.close"
+    timeout: 4000
+- assertVisible:
+    id: "feed.post.1.counter"
+    text: "1 / 4"
+- takeScreenshot: feed-viewer-closed
+# Шторка комментариев: открывается на 0.5; свайп вверх за шапку — 5/6. Отдача верха списка
+# (`.scrollEdgeHandoff(.top)`): список, прокрученный вниз, свайп вниз листает сам — даже докрутив до верха и дальше
+# в резинку, шторка остаётся развёрнутой (жест решается при касании); тот же свайп у верха списка тянет шторку вниз.
+- scrollUntilVisible:
+    element:
+      id: "feed.post.1.comments"
+    direction: DOWN
+    timeout: 10000
+- tapOn:
+    id: "feed.post.1.comments"
+- extendedWaitUntil:
+    visible:
+      id: "feed.comments.header"
+      text: "наполовину"
+    timeout: 4000
+- swipe:
+    start: 50%,53%
+    end: 50%,15%
+    duration: 600
+- extendedWaitUntil:
+    visible:
+      id: "feed.comments.header"
+      text: "развёрнута"
+    timeout: 3000
+- takeScreenshot: feed-comments
+- swipe:
+    start: 50%,85%
+    end: 50%,45%
+    duration: 600
+- extendedWaitUntil:
+    notVisible:
+      id: "feed.comment.0"
+    timeout: 3000
+- swipe:
+    start: 50%,40%
+    end: 50%,85%
+    duration: 600
+- extendedWaitUntil:
+    visible:
+      id: "feed.comment.0"
+    timeout: 3000
+- assertVisible:
+    id: "feed.comments.header"
+    text: "развёрнута"
+- swipe:
+    start: 50%,40%
+    end: 50%,85%
+    duration: 600
+- extendedWaitUntil:
+    notVisible:
+      id: "feed.comments.header"
+      text: "развёрнута"
+    timeout: 3000
+# Бросок вниз мог опустить шторку до 0.5, а не закрыть: тогда закрыть тапом по затемнению.
+- runFlow:
+    when:
+      visible:
+        id: "feed.comments.header"
+    commands:
+      - tapOn:
+          point: 50%,20%
+- extendedWaitUntil:
+    notVisible:
+      id: "feed.comments.header"
+    timeout: 3000
+# Меню ⋯: стеклянная карточка у кнопки; пункт — тост и закрытие; тап мимо карточки закрывает.
+- scrollUntilVisible:
+    element:
+      id: "feed.post.1.menu"
+    direction: UP
+    timeout: 10000
+- tapOn:
+    id: "feed.post.1.menu"
+- extendedWaitUntil:
+    visible:
+      id: "feed.menu.report"
+    timeout: 3000
+- takeScreenshot: feed-menu
+- tapOn:
+    id: "feed.menu.report"
+- extendedWaitUntil:
+    visible: "Жалоба отправлена"
+    timeout: 3000
+- assertNotVisible:
+    id: "feed.menu.report"
+- tapOn:
+    id: "feed.post.1.menu"
+- extendedWaitUntil:
+    visible:
+      id: "feed.menu.block"
+    timeout: 3000
+- tapOn:
+    point: 15%,50%
+- extendedWaitUntil:
+    notVisible:
+      id: "feed.menu.block"
+    timeout: 3000
 # Pull-to-refresh: к началу ленты — тапом по пилюле-вордмарку (анимированная прокрутка, без оттяжки за край; навбар
 # показывается прокруткой вверх), затем оттяжка вниз дальше порога 60 pt и отпускание — свежий пост сверху.
 - swipe:

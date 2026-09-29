@@ -2,10 +2,10 @@ import Foundation
 import AVFoundation
 import Blink
 
-// Демо-лента (решение 11 плана 21, задача 11): социальная лента по образцу Stratoapp
-// (docs/superpowers/analysis/2026-09-29-stratoapp-feed-inventory.md) на API подпроекта 21. Зум, hero-просмотр,
-// шторка комментариев и меню ⋯ — задача 12: корневой ZStack `FeedScreen` — место их оверлеев, рамки медиа —
-// `FeedBook.mediaFrames`.
+// Демо-лента (решение 11 плана 21, задачи 11–12): социальная лента по образцу Stratoapp
+// (docs/superpowers/analysis/2026-09-29-stratoapp-feed-inventory.md) на API подпроекта 21. Здесь — модель, экран и его
+// состояние; строки — `FeedRows.swift`, оверлеи (зум, hero и просмотр, шторка комментариев, меню ⋯) —
+// `FeedOverlays.swift`.
 
 /// Шрифт ленты — «Avenir Next» (решение 11): на корне сцены; символы берут из окружения только размер и вес.
 enum FeedFont {
@@ -196,8 +196,14 @@ struct FeedPost: Identifiable, Equatable, Sendable {
   /// Страница карусели по посту: строка List, ушедшая из окна, теряет свой скролл, — `.onAppear` возвращает страницу
   /// `scrollTo(x:)` (`.scrollPosition` отложен планом, так же делает Stratoapp).
   var pages: [Int: Int] = [:]
-  /// Рамка медиа поста в координатах сцены — для зума и hero задачи 12.
+  /// Рамка медиа поста в координатах сцены: откуда зум и hero поднимают страницу и куда hero возвращает её.
   var mediaFrames: [Int: Rect] = [:]
+  /// Рамка ⋯ поста в координатах сцены — якорь меню.
+  var menuFrames: [Int: Rect] = [:]
+  /// Контроллер карусели строки: просмотр, закрытый на другой странице, листает на неё строку.
+  var carousels: [Int: ScrollController] = [:]
+  /// Номер сеанса оверлея (зум, hero): completion прежнего сеанса не снимает новый.
+  var sessions = 0
   /// Оттяжка ленты за верх, pt (точная, без квантования `FeedScreen.pull`).
   var pull: Float = 0
   /// Прогресс скрытия навбара 0…1 на 72 pt прокрутки (инвентарь п. 7).
@@ -207,12 +213,14 @@ struct FeedPost: Identifiable, Equatable, Sendable {
 }
 
 /// Плееры видео по посту (решение 5 плана 21: один плеер — одна запись `VideoRegistry`, сколько бы слоёв его ни
-/// показывали — задача 12 переносит тот же плеер в зум). `AVQueuePlayer` + `AVPlayerLooper` — петля, как у чата. Звук —
-/// один на всю ленту, по умолчанию выключен (инвентарь п. 29). Плеер живёт, пока пост в окне List: и на паузе он держит
-/// декодер с его тредами — десятки плееров пролистанной ленты раздували процесс до сотни тредов CoreMedia.
+/// показывали — зум, hero и просмотр показывают тот же плеер). `AVQueuePlayer` + `AVPlayerLooper` — петля, как у чата.
+/// Звук — один на всю ленту, по умолчанию выключен (инвентарь п. 29). Плеер живёт, пока пост в окне List: и на паузе
+/// он держит декодер с его тредами — десятки плееров пролистанной ленты раздували процесс до сотни тредов CoreMedia.
 @UIActor final class FeedPlayers {
   private struct Entry { let player: AVQueuePlayer; let looper: AVPlayerLooper }
   private var entries: [Int: Entry] = [:]
+  /// Посты, чьё видео сейчас видно (`onScrollVisibilityChange`): их возобновляет возврат на сцену.
+  private var visible: Set<Int> = []
   private var muted = true
   nonisolated init() {}
 
@@ -227,6 +235,7 @@ struct FeedPost: Identifiable, Equatable, Sendable {
 
   /// Пост ушёл из окна List: плеер и декодер отпускаются, вернётся — заведётся новый (с начала ролика).
   func release(_ post: Int) {
+    visible.remove(post)
     guard let e = entries.removeValue(forKey: post) else { return }
     e.looper.disableLooping()
     e.player.pause()
@@ -237,629 +246,37 @@ struct FeedPost: Identifiable, Equatable, Sendable {
     for e in entries.values { e.player.isMuted = m }
   }
 
+  /// Автоплей: видно больше половины — играет, иначе пауза.
+  func setVisible(_ post: Int, _ v: Bool) {
+    if v {
+      visible.insert(post)
+      entries[post]?.player.play()
+    } else {
+      visible.remove(post)
+      entries[post]?.player.pause()
+    }
+  }
+
   func pauseAll() { for e in entries.values { e.player.pause() } }
+
+  /// Возврат на сцену: видимые снова играют (их видимость за время паузы не менялась — нового вызова не будет).
+  func resume() { for p in visible { entries[p]?.player.play() } }
 }
 
-/// Крючки сцены для `FeedDemo.stop()`: `.onDisappear` при смене сцены демо не приходит (как `ChatFeed`).
+/// Крючки сцены для `FeedDemo.start()`/`stop()`: `.onAppear`/`.onDisappear` при смене сцены демо не приходят (как
+/// `ChatFeed`).
 @UIActor final class FeedHooks {
+  var start: (@UIActor () -> Void)?
   var stop: (@UIActor () -> Void)?
   nonisolated init() {}
-}
-
-// MARK: - Строки
-
-/// Аватар: картинка 4:3 `scaledToFill` в круге (решение 2), до готовности файлов — серый круг.
-private struct FeedAvatar: View, Equatable {
-  let url: URL?
-  let size: Float
-  let palette: FeedPalette
-  var body: some View {
-    if let url {
-      Image(url: url).scaledToFill().fadeIn().frame(width: size, height: size).clipShape(.capsule)
-    } else {
-      Circle().fill(palette.skeleton).frame(width: size, height: size)
-    }
-  }
-}
-
-/// Кольцо сторис сегментами (инвентарь п. 42, 68): по сегменту на историю, непросмотренные — диагональным градиентом
-/// (`.stroke(LinearGradient)`), просмотренные — серые, под Differentiate Without Color — пунктиром `[w, 2w]`
-/// (`StrokeStyle(dash:)`, решение 9). Начало — сверху (поворот −90°).
-private struct StoryRing: View, Equatable {
-  let segments: Int
-  let viewed: Int
-  let dashed: Bool
-  let gray: RGBA
-  var body: some View {
-    ZStack { ForEach(0..<segments) { k in segment(k) } }.rotationEffect(.degrees(-90))
-  }
-
-  @ViewBuilder private func segment(_ k: Int) -> some View {
-    let gap: Float = segments > 1 ? 0.03 : 0
-    let from = Float(k) / Float(segments) + gap / 2, to = Float(k + 1) / Float(segments) - gap / 2
-    if k < viewed {
-      Circle().trim(from: from, to: to)
-        .stroke(gray, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: dashed ? [2, 4] : []))
-    } else {
-      Circle().trim(from: from, to: to).stroke(FeedPalette.story, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-    }
-  }
-}
-
-/// Своя сторис с кольцом загрузки (инвентарь п. 43): прогресс шагами по 4 % за 0.25 с, между шагами — линейно; дошёл —
-/// обычное кольцо. Значение для VoiceOver («45 %») — задача 12.
-/// ponytail: прогресс — @State строки: строка сторис, ушедшая из окна List, начинает загрузку заново; апгрейд — модель
-/// загрузки вне строки, как у Stratoapp.
-private struct OwnStory: View, Equatable {
-  let avatar: URL?
-  let palette: FeedPalette
-  @State private var progress: Float = 0
-  @State private var upload: Task<Void, Never>?
-
-  nonisolated static func == (a: OwnStory, b: OwnStory) -> Bool { a.avatar == b.avatar && a.palette == b.palette }
-
-  var body: some View {
-    VStack(spacing: 4) {
-      ZStack {
-        FeedAvatar(url: avatar, size: 62, palette: palette)
-        if progress < 1 {
-          Circle().stroke(palette.skeleton, lineWidth: 3)
-          Circle().trim(from: 0, to: progress)
-            .stroke(palette.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-            .rotationEffect(.degrees(-90))
-        } else {
-          StoryRing(segments: 1, viewed: 0, dashed: false, gray: palette.secondary)
-        }
-      }
-      .frame(width: 72, height: 72)
-      .overlay(alignment: .bottomTrailing) {
-        ZStack { Image(systemName: "plus").font(Font(size: 11, weight: 700)).foregroundColor(.white) }
-          .frame(width: 22, height: 22)
-          .background(palette.accent, cornerRadius: 11)
-      }
-      Text("Ваша история").lineLimit(1).font(FeedFont.caption).frame(width: 80)
-    }
-    .frame(width: 88)
-    .accessibilityIdentifier("feed.story.mine")
-    .onAppear { startUpload() }
-    .onDisappear { upload?.cancel(); upload = nil }
-  }
-
-  private func startUpload() {
-    guard upload == nil, progress < 1 else { return }
-    upload = Task { @UIActor in
-      while progress < 1, !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(250))
-        guard !Task.isCancelled else { return }
-        withAnimation(.linear(duration: 0.25)) { progress = min(1, progress + 0.04) }
-      }
-    }
-  }
-}
-
-private struct StoryCell: View, Equatable {
-  let story: FeedStory
-  let avatar: URL?
-  let dashed: Bool
-  let palette: FeedPalette
-  var body: some View {
-    VStack(spacing: 4) {
-      ZStack {
-        FeedAvatar(url: avatar, size: 62, palette: palette)
-        StoryRing(segments: story.segments, viewed: story.viewed, dashed: dashed, gray: palette.secondary)
-      }
-      .frame(width: 72, height: 72)
-      Text(story.name).lineLimit(1).font(FeedFont.caption)
-        .foregroundColor(story.viewed == story.segments ? palette.secondary : palette.text)
-        .frame(width: 80)
-    }
-    .frame(width: 88)
-    .accessibilityIdentifier("feed.story.\(story.id)")
-  }
-}
-
-/// Лента сторис (инвентарь п. 42, 45, 46): горизонтальный `ScrollView`, аватары 72 pt, отступы 8/12. Оттяжка за
-/// начало — «липкая» капля (`blur` + `alphaThreshold`, решение 10) растёт от края к своей сторис; отпустил дальше
-/// 72 pt — тост «Новая история».
-private struct StoryRail: View, Equatable {
-  let stories: [FeedStory]
-  let library: FeedMedia.Library?
-  let palette: FeedPalette
-  let onNewStory: @UIActor () -> Void
-  /// Оттяжка за начало, pt (целые): пишется только при оттяжке — пересобирает одну эту строку.
-  @State private var pull: Float = 0
-  @Environment(\.accessibilityDifferentiateWithoutColor) private var dwc
-
-  static let trigger: Float = 72
-
-  nonisolated static func == (a: StoryRail, b: StoryRail) -> Bool {
-    a.stories == b.stories && a.library == b.library && a.palette == b.palette
-  }
-
-  var body: some View {
-    rail.overlay(alignment: .topLeading) { if pull > 1 { blob } }
-  }
-
-  private var rail: some View {
-    ScrollView(.horizontal) {
-      HStack(alignment: .top, spacing: 8) {
-        OwnStory(avatar: library?.avatar(0), palette: palette)
-        ForEach(stories, id: \.id) { s in
-          StoryCell(story: s, avatar: library?.avatar(s.avatar), dashed: dwc, palette: palette)
-        }
-      }
-      .padding(Insets(top: 8, leading: 8, bottom: 10, trailing: 12))
-    }
-    .scrollIndicators(.hidden)
-    .scrollBounceBehavior(.always)
-    .onScrollGeometryChange(for: Float.self, of: { g in Float(max(0, -g.contentOffset.x)).rounded() }) { _, p in
-      pull = p
-    }
-    .onScrollPhaseChange { old, new in
-      if old == .interacting && new != .interacting && pull >= StoryRail.trigger { onNewStory() }
-    }
-    .accessibilityIdentifier("feed.stories")
-  }
-
-  /// Капля: бусина у края и бусина, идущая за оттяжкой к своей сторис; размытие и порог альфы сливают их перемычкой,
-  /// пока они близко.
-  private var blob: some View {
-    let d = min(pull, StoryRail.trigger)
-    return ZStack(alignment: .leading) {
-      Circle().fill(palette.accent).frame(width: 28, height: 28).offset(x: -12)
-      Circle().fill(palette.accent).frame(width: 22, height: 22).offset(x: d * 0.7 - 10)
-    }
-    .frame(width: 100, height: 72, alignment: .leading)
-    .blur(radius: 5)
-    .layerEffect(.alphaThreshold(margin: 15))
-    .padding(Insets(top: 8))
-    .allowsHitTesting(false)
-  }
-}
-
-/// Сердце двойного тапа (инвентарь п. 28): keyframes масштаба 0.6 → 1 → 1 → 0.85 и прозрачности 0 → 1 → 1 → 0 на
-/// обёртке, тень по форме сердца — `.contentShadow` (решение 10). Масштаб — снаружи тени; прозрачность — над
-/// `.compositingGroup()`, не прямо над нелинейной тенью (Task 10). Модель обёртки — конец дорожек: прозрачна; сердце
-/// в дереве, только пока идёт вспышка (`visible`).
-private struct HeartBurst: View, Equatable {
-  let trigger: Int
-  let visible: Bool
-  var body: some View {
-    ZStack {
-      if visible {
-        Image(systemName: "heart.fill").font(Font(size: 88, weight: 400)).foregroundColor(.white)
-          .contentShadow(color: RGBA(r: 0, g: 0, b: 0, a: 0.35), radius: 12)
-          .compositingGroup()
-      }
-    }
-    .keyframeAnimator(trigger: trigger) {
-      KeyframeTrack(.scale) {
-        MoveKeyframe(0.6)
-        SpringKeyframe(1, duration: 0.25, spring: .spring(response: 0.25, dampingFraction: 0.55))
-        LinearKeyframe(1, duration: 0.25)
-        LinearKeyframe(0.85, duration: 0.2)
-      }
-      KeyframeTrack(.opacity) {
-        MoveKeyframe(0)
-        LinearKeyframe(1, duration: 0.1)
-        LinearKeyframe(1, duration: 0.4)
-        LinearKeyframe(0, duration: 0.2)
-      }
-    }
-    .allowsHitTesting(false)
-  }
-}
-
-/// Видео поста: автоплей по видимости (`.onScrollVisibilityChange`, решение 7) — больше половины рамки в видимой части
-/// ближайшего скролла (у страницы карусели — самой карусели, под лентой и экраном): играет только текущая страница.
-private struct VideoTile: View, Equatable {
-  let player: AVPlayer
-  nonisolated static func == (a: VideoTile, b: VideoTile) -> Bool { a.player === b.player }
-  var body: some View {
-    VideoLayer(player: player)
-      .onScrollVisibilityChange(threshold: 0.5) { visible in if visible { player.play() } else { player.pause() } }
-  }
-}
-
-/// Точки карусели окном по 5 (инвентарь п. 23): окно едет за страницей, крайние точки окна, за которыми есть ещё, —
-/// вполовину.
-private struct PageDots: View, Equatable {
-  let count: Int
-  let page: Int
-  let active: RGBA
-  let inactive: RGBA
-  var body: some View {
-    let start = count <= 5 ? 0 : min(max(page - 2, 0), count - 5)
-    let end = min(count, start + 5)
-    HStack(spacing: 5) {
-      ForEach(start..<end) { i in
-        Circle().fill(i == page ? active : inactive).frame(width: 8, height: 8)
-          .scaleEffect((i == start && start > 0) || (i == end - 1 && end < count) ? 0.5 : 1)
-      }
-    }
-  }
-}
-
-/// Пост одной строкой List: шапка 56 pt, медиа, действия, описание, метаданные (инвентарь §2). Своё состояние строки —
-/// страница карусели, раскрытие описания и вспышка сердца: их смена пересобирает только эту строку.
-struct PostRow: View, Equatable {
-  let post: FeedPost
-  let palette: FeedPalette
-  let width: Float
-  let library: FeedMedia.Library?
-  /// Видео — только у постов с видео (у остальных nil), звук — у остальных константа: смена не трогает их `==`.
-  let videoURL: URL?
-  let muted: Bool
-  let players: FeedPlayers
-  let book: FeedBook
-  let onLike: @UIActor (_ id: Int, _ doubleTap: Bool) -> Void
-  let onSave: @UIActor (Int) -> Void
-  let onShare: @UIActor () -> Void
-  let onToggleMute: @UIActor () -> Void
-  @State private var page = 0
-  @State private var expanded = false
-  @State private var truncated = false
-  /// Триггер вспышки сердца и сколько вспышек ещё идёт (двойной тап посреди вспышки перезапускает дорожки).
-  @State private var bursts = 0
-  @State private var bursting = 0
-  @State private var carousel = ScrollController()
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  nonisolated static func == (a: PostRow, b: PostRow) -> Bool {
-    a.post == b.post && a.palette == b.palette && a.width == b.width && a.library == b.library
-      && a.videoURL == b.videoURL && a.muted == b.muted && a.players === b.players && a.book === b.book
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      header
-      media
-      VStack(alignment: .leading, spacing: 0) {
-        actions
-        description
-        metadata
-      }
-    }
-    .padding(Insets(bottom: 14))
-  }
-
-  /// Шапка 56 pt (инвентарь п. 116): аватар 34, имя с бейджем — у имени `.layoutPriority(1)`, бейдж усекается первым
-  /// (решение 2), адрес, ⋯ (меню — задача 12).
-  private var header: some View {
-    let author = FeedPost.authors[post.author]
-    return HStack(spacing: 10) {
-      FeedAvatar(url: library?.avatar(post.author), size: 34, palette: palette)
-      VStack(alignment: .leading, spacing: 1) {
-        HStack(spacing: 6) {
-          Text(author.name).fontWeight(600).lineLimit(1).layoutPriority(1)
-          if let badge = author.badge {
-            Text(badge).fontWeight(600).lineLimit(1).foregroundColor(palette.accent).font(FeedFont.caption)
-              .padding(Insets(top: 1, leading: 6, bottom: 1, trailing: 6))
-              .background(palette.badgeFill, cornerRadius: 6)
-          }
-        }
-        Text(post.location).lineLimit(1).foregroundColor(palette.secondary).font(FeedFont.caption)
-      }
-      .flexGrow(1)
-      Image(systemName: "ellipsis").font(Font(size: 17, weight: 600)).frame(width: 44, height: 44)
-        .accessibilityLabel("Действия с публикацией")
-        .accessibilityIdentifier("feed.post.\(post.id).menu")
-    }
-    .padding(Insets(top: 0, leading: 12, bottom: 0, trailing: 2))
-    .frame(height: 56)
-    .accessibilityIdentifier("feed.post.\(post.id).header")
-  }
-
-  /// Медиа по соотношению поста (`.aspectRatio`, решение 2) на всю ширину: одно или карусель; поверх — сердце, счётчик
-  /// «N / M» и кнопка звука (соседи страниц, не их части: у каждого свой элемент VoiceOver).
-  private var media: some View {
-    let hr = post.heightRatio
-    let id = post.id, book = book
-    return ZStack {
-      if post.media.count > 1 { carouselView(hr) } else { page(0) }
-      HeartBurst(trigger: bursts, visible: bursting > 0)
-    }
-    .aspectRatio(1 / hr)
-    .overlay(alignment: .topTrailing) { if post.showsCounter { counter } }
-    .overlay(alignment: .bottomTrailing) { if post.hasVideo { muteButton } }
-    .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.mediaFrames[id] = $0 }
-  }
-
-  /// Страница медиа: двойной тап — лайк и сердце; подпись и id — цель Maestro и VoiceOver.
-  private func page(_ k: Int) -> some View {
-    let many = post.media.count > 1
-    return mediaContent(k)
-      .onTapGesture(count: 2) { doubleTap() }
-      .accessibilityLabel(label(k) + (many ? " \(k + 1) из \(post.media.count)" : ""))
-      .accessibilityIdentifier(many ? "feed.post.\(post.id).media.\(k)" : "feed.post.\(post.id).media")
-  }
-
-  private func label(_ k: Int) -> String {
-    switch post.media[k] {
-    case .photo: "Фото"
-    case .video: "Видео"
-    case .gif: "GIF"
-    }
-  }
-
-  /// Фото — `scaledToFill` с проявлением после декода (решения 2, 4); GIF — анимированный, под Reduce Motion — первый
-  /// кадр (инвентарь п. 35); видео — тот же плеер поста при любой пересборке. До готовности файлов — плашка.
-  @ViewBuilder private func mediaContent(_ k: Int) -> some View {
-    switch post.media[k] {
-    case .photo(let i):
-      if let url = library?.photo(i) {
-        Image(url: url).scaledToFill().fadeIn()
-      } else {
-        Rectangle(fill: palette.skeleton)
-      }
-    case .gif:
-      if let url = library?.gif {
-        if reduceMotion {
-          Image(url: url).scaledToFill().fadeIn()
-        } else {
-          AnimatedImage(.file(url)).scaledToFill().fadeIn()
-        }
-      } else {
-        Rectangle(fill: palette.skeleton)
-      }
-    case .video:
-      if let videoURL {
-        let players = players, id = post.id
-        VideoTile(player: players.player(for: id, url: videoURL)).onDisappear { players.release(id) }
-      } else {
-        Rectangle(fill: palette.skeleton)
-      }
-    }
-  }
-
-  /// Карусель (инвентарь п. 20–21): пейджинг, резинка только по размеру; страница — по смещению, в `FeedBook` и в
-  /// точки/счётчик; вернувшаяся в окно строка встаёт на свою страницу в `.onAppear`.
-  private func carouselView(_ hr: Float) -> some View {
-    ScrollView(.horizontal) {
-      HStack(spacing: 0) {
-        ForEach(0..<post.media.count) { k in page(k).frame(width: width, height: width * hr) }
-      }
-    }
-    .scrollTargetBehavior(.paging)
-    .scrollIndicators(.hidden)
-    .scrollBounceBehavior(.basedOnSize)
-    .scrollController(carousel)
-    .onScrollGeometryChange(for: Int.self, of: { g in
-      g.containerSize.x > 0 ? Int((g.contentOffset.x / g.containerSize.x).rounded()) : 0
-    }) { _, p in pageChanged(p) }
-    .accessibilityIdentifier("feed.post.\(post.id).carousel")
-    .onAppear { restorePage() }
-  }
-
-  private func pageChanged(_ raw: Int) {
-    let p = min(max(raw, 0), post.media.count - 1)
-    book.pages[post.id] = p
-    if p != page { withAnimation(.easeInOut(duration: 0.2)) { page = p } }
-  }
-
-  private func restorePage() {
-    guard let p = book.pages[post.id], p > 0 else { return }
-    page = p
-    carousel.scrollTo(x: Double(Float(p) * width))
-  }
-
-  /// «N / M» на стекле 30 pt (инвентарь п. 24). Текст — подпись элемента: Maestro ищет «2 / 4».
-  private var counter: some View {
-    Text("\(page + 1) / \(post.media.count)").foregroundColor(.white).font(FeedFont.small)
-      .padding(Insets(top: 0, leading: 12, bottom: 0, trailing: 12))
-      .frame(height: 30)
-      .glassEffect()
-      .accessibilityIdentifier("feed.post.\(post.id).counter")
-      .padding(12)
-  }
-
-  /// Звук (инвентарь п. 29): символ на стекле 32 pt, касание — 44 pt.
-  private var muteButton: some View {
-    ZStack {
-      Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(Font(size: 14, weight: 600))
-        .foregroundColor(.white)
-    }
-    .frame(width: 32, height: 32)
-    .glassEffect()
-    .padding(6)
-    .onTapGesture { onToggleMute() }
-    .accessibilityLabel(muted ? "Включить звук" : "Выключить звук")
-    .accessibilityIdentifier("feed.post.\(post.id).mute")
-    .padding(6)
-  }
-
-  /// Двойной тап: вспышка (не под Reduce Motion, как у Stratoapp) и лайк, если его ещё нет. Сердце уходит из дерева в
-  /// completion транзакции (решение 8) — он ждёт конца keyframe-дорожек, запущенных ею.
-  private func doubleTap() {
-    if !reduceMotion {
-      withAnimation(.linear(duration: 0.2)) {
-        bursts += 1
-        bursting += 1
-      } completion: {
-        bursting -= 1
-      }
-    }
-    onLike(post.id, true)
-  }
-
-  /// Действия (инвентарь п. 118): символы-шаблоны (решение 3) 24 pt в касании 44, лайк — красным; у каждой кнопки своя
-  /// подпись (у `Image(systemName:)` её нет). Точки карусели — по центру ряда.
-  private var actions: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 0) {
-        icon(post.liked ? "heart.fill" : "heart", tint: post.liked ? palette.like : palette.text)
-          .onTapGesture { onLike(post.id, false) }
-          .accessibilityLabel(post.liked ? "Убрать лайк" : "Лайк")
-          .accessibilityIdentifier("feed.post.\(post.id).like")
-        icon("bubble.right", tint: palette.text)
-          .accessibilityLabel("Комментарии")
-          .accessibilityIdentifier("feed.post.\(post.id).comments")
-        icon("paperplane", tint: palette.text)
-          .onTapGesture { onShare() }
-          .accessibilityLabel("Поделиться")
-          .accessibilityIdentifier("feed.post.\(post.id).share")
-        Spacer()
-        icon(post.saved ? "bookmark.fill" : "bookmark", tint: palette.text)
-          .onTapGesture { onSave(post.id) }
-          .accessibilityLabel(post.saved ? "Убрать из сохранённого" : "Сохранить")
-          .accessibilityIdentifier("feed.post.\(post.id).save")
-      }
-      .padding(Insets(top: 4, leading: 4, bottom: 0, trailing: 4))
-      .overlay {
-        if post.media.count > 1 {
-          PageDots(count: post.media.count, page: page, active: palette.accent, inactive: palette.skeleton)
-        }
-      }
-      Text("нравится \(FeedPost.format(post.likes))").fontWeight(600)
-        .padding(Insets(top: 0, leading: 12, bottom: 0, trailing: 12))
-        .accessibilityIdentifier("feed.post.\(post.id).likes")
-    }
-  }
-
-  private func icon(_ name: String, tint: RGBA) -> some View {
-    Image(systemName: name).font(Font(size: 22, weight: 400)).foregroundColor(tint).frame(width: 44, height: 44)
-  }
-
-  /// Описание (инвентарь п. 53): две строки; «ещё» — по `onTruncationChange` (решение 7), пока свёрнуто; раскрытие —
-  /// смена `lineLimit` под пружиной: FLIP листа (решение 8) плавно сдвигает всё ниже, в строке и в List.
-  private var description: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      FeedPost.caption(post, accent: palette.accent)
-        .lineLimit(expanded ? 0 : 2)
-        .onTruncationChange { t in if !expanded { truncated = t } }
-        .accessibilityIdentifier("feed.post.\(post.id).description")
-      if expanded || truncated {
-        Text(expanded ? "свернуть" : "ещё").foregroundColor(palette.secondary)
-          .padding(Insets(top: 6, leading: 0, bottom: 6, trailing: 24))
-          .onTapGesture { toggleExpanded() }
-          .accessibilityIdentifier("feed.post.\(post.id).more")
-      }
-    }
-    .padding(Insets(top: 6, leading: 12, bottom: 0, trailing: 12))
-  }
-
-  private func toggleExpanded() {
-    withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85)) { expanded.toggle() }
-  }
-
-  /// Метаданные (инвентарь п. 120): «Посмотреть комментарии (N)» (шторка — задача 12) и относительная дата.
-  private var metadata: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("Посмотреть комментарии (\(FeedPost.format(post.comments)))").foregroundColor(palette.secondary)
-      Text(post.date).foregroundColor(palette.secondary).font(FeedFont.caption)
-    }
-    .padding(Insets(top: 6, leading: 12, bottom: 0, trailing: 12))
-    .accessibilityIdentifier("feed.post.\(post.id).metadata")
-  }
-}
-
-/// Футер-спиннер пагинации (инвентарь п. 3): дуга, вращаемая повторяющимися keyframes; `.onAppear` строки —
-/// сентинел следующей страницы (id строки — от числа постов: после догрузки это новая строка и новый onAppear).
-private struct FeedFooter: View, Equatable {
-  let palette: FeedPalette
-  var body: some View {
-    Circle().trim(from: 0, to: 0.72)
-      .stroke(palette.secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-      .frame(width: 24, height: 24)
-      .keyframeAnimator(trigger: 0, repeating: true) {
-        KeyframeTrack(.rotation) { MoveKeyframe(0); LinearKeyframe(360, duration: 0.9) }
-      }
-      .frame(maxWidth: .infinity, minHeight: 64)
-      .accessibilityLabel("Загрузка")
-      .accessibilityIdentifier("feed.footer")
-  }
-}
-
-/// Скелетон холодного старта (инвентарь п. 41): строки List — пять кружков сторис или пост (шапка, блок медиа 264 pt,
-/// строки текста); по каждому блоку бежит полоса блика за 0.8 с (под Reduce Motion — стоит). Уходят переходом строк
-/// List под той же анимацией, под которой приходит лента, — crossfade.
-private struct SkeletonRow: View, Equatable {
-  let stories: Bool
-  let palette: FeedPalette
-  let width: Float
-  @State private var sweep = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  nonisolated static func == (a: SkeletonRow, b: SkeletonRow) -> Bool {
-    a.stories == b.stories && a.palette == b.palette && a.width == b.width
-  }
-
-  var body: some View {
-    content.onAppear {
-      guard !reduceMotion else { return }
-      withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { sweep = true }
-    }
-  }
-
-  @ViewBuilder private var content: some View {
-    if stories {
-      HStack(spacing: 16) { ForEach(0..<5) { _ in block(64, 64, 32) } }
-        .padding(Insets(top: 12, leading: 12, bottom: 12, trailing: 12))
-    } else {
-      VStack(alignment: .leading, spacing: 12) {
-        HStack(spacing: 10) {
-          block(34, 34, 17)
-          VStack(alignment: .leading, spacing: 6) { block(120, 10, 5); block(80, 8, 4) }
-        }
-        .padding(Insets(leading: 12))
-        block(width, 264, 0)
-        VStack(alignment: .leading, spacing: 8) {
-          block(width * 0.6, 10, 5); block(width * 0.8, 10, 5); block(width * 0.4, 10, 5)
-        }
-        .padding(Insets(leading: 12))
-      }
-      .padding(Insets(top: 12, bottom: 20))
-    }
-  }
-
-  private func block(_ w: Float, _ h: Float, _ r: Float) -> some View {
-    RoundedRectangle(cornerRadius: r).fill(palette.skeleton)
-      .frame(width: w, height: h)
-      .overlay(alignment: .leading) {
-        RoundedRectangle(cornerRadius: 0).fill(palette.shimmer)
-          .frame(width: width * 0.7)
-          .offset(x: sweep ? width : -width * 0.7)
-      }
-      .clipShape(.roundedRect(cornerRadius: r))
-  }
-}
-
-/// «Липкая» капля pull-to-refresh (инвентарь п. 8–9): пилюля и капля, уходящая вниз за оттяжкой ленты; размытие и порог
-/// альфы (решение 10). Лежит под лентой — стеклянная пилюля-вордмарк навбара над ней её преломляет. Идёт обновление —
-/// капля качается повторяющимися keyframes (под Reduce Motion — стоит).
-private struct RefreshBlob: View, Equatable {
-  let pull: Float
-  let refreshing: Bool
-  let color: RGBA
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  nonisolated static func == (a: RefreshBlob, b: RefreshBlob) -> Bool {
-    a.pull == b.pull && a.refreshing == b.refreshing && a.color == b.color
-  }
-
-  var body: some View {
-    let drop = refreshing ? 24 : min(pull, FeedScreen.refreshTrigger * 1.35) * 0.8
-    ZStack(alignment: .top) {
-      Capsule().fill(color).frame(width: 76, height: 36)
-      Circle().fill(color).frame(width: 24, height: 24)
-        .offset(y: 8 + drop)
-        .keyframeAnimator(trigger: refreshing, repeating: refreshing && !reduceMotion) {
-          KeyframeTrack(.offsetY) {
-            MoveKeyframe(0); CubicKeyframe(12, duration: 0.35); CubicKeyframe(0, duration: 0.35)
-          }
-        }
-    }
-    .frame(width: 110, height: 150, alignment: .top)
-    .blur(radius: 5)
-    .layerEffect(.alphaThreshold(margin: 15))
-  }
 }
 
 // MARK: - Экран
 
 /// Лента (решение 11 плана 21): навбар из стеклянных кнопок над `List` (сторис, посты, футер пагинации). Навбар
 /// прячется при прокрутке вниз; pull-to-refresh — своя «липкая» капля по резинке List и фазе прокрутки; холодный старт —
-/// скелетон 0.8 с, затем crossfade строк. Корневой ZStack — место оверлеев задачи 12 (зум, просмотр, шторка, меню).
+/// скелетон 0.8 с, затем crossfade строк. Поверх ленты — оверлеи (`FeedOverlays.swift`): зум щипком, hero-полёт в
+/// просмотр поста, шторка комментариев, меню ⋯; их рамки — в координатах корня (`root`).
 struct FeedScreen: View {
   let hooks: FeedHooks
   @State private var posts = (0..<60).map(FeedPost.make)
@@ -877,6 +294,13 @@ struct FeedScreen: View {
   @State private var toast: String?
   @State private var toastTask: Task<Void, Never>?
   @State private var width: Float = 0
+  /// Рамка корня в координатах сцены: оверлеи переводят в неё рамки строк.
+  @State private var root = Rect.zero
+  @State private var zoom: FeedZoom?
+  @State private var hero: FeedHero?
+  @State private var viewing: Viewing?
+  @State private var sheet: [FeedComment]?
+  @State private var menu: FeedMenu?
   @State private var scroller = ScrollController()
   @State private var book = FeedBook()
   @State private var players = FeedPlayers()
@@ -892,6 +316,8 @@ struct FeedScreen: View {
 
   private enum Row { case skeleton(stories: Bool), stories, post(FeedPost), footer }
   private struct Item { let id: Int; let row: Row }
+  /// Открытый просмотр: пост и страница, с которой открыт (она прозрачна в строке, пока просмотр открыт).
+  private struct Viewing: Equatable { let post: Int; let page: Int }
 
   /// Строки List: до загрузки — скелетон, потом сторис, посты и футер. Id футера — от числа постов (сентинел).
   private var items: [Item] {
@@ -916,18 +342,23 @@ struct FeedScreen: View {
         .frame(height: 60)
         .ignoresSafeArea(.container, edges: .bottom)
         .allowsHitTesting(false)
+      overlays
       if let toast { toastView(toast) }
     }
     .background(palette.background)
     .foregroundColor(palette.text)
     .font(FeedFont.body)
     .onLinkTap { openLink($0) }
-    .onGeometryChange(for: Float.self, of: { $0.size.x }) { width = $0 }
+    .onGeometryChange(for: Rect.self, of: { $0.frame }) { f in
+      root = f
+      width = f.size.x
+    }
     .onAppear { appear() }
   }
 
   private var timeline: some View {
-    List(items, id: \.id, estimatedRowHeight: 560) { item in row(item) }
+    let on = actions
+    return List(items, id: \.id, estimatedRowHeight: 560) { item in row(item, on) }
       .scrollController(scroller)
       .scrollDisabled(!loaded)
       .onScrollGeometryChange(for: Float.self, of: { Float($0.contentOffset.y + $0.contentInsets.x) }) { old, new in
@@ -940,7 +371,7 @@ struct FeedScreen: View {
   }
 
   /// Строка: переход — самый внешний модификатор (правило плана 9): crossfade скелетона и вставка свежих постов.
-  @ViewBuilder private func row(_ item: Item) -> some View {
+  @ViewBuilder private func row(_ item: Item, _ on: FeedPostActions) -> some View {
     switch item.row {
     case .skeleton(let stories):
       SkeletonRow(stories: stories, palette: palette, width: width).transition(.opacity)
@@ -950,9 +381,7 @@ struct FeedScreen: View {
         .transition(.opacity)
     case .post(let p):
       PostRow(post: p, palette: palette, width: width, library: library, videoURL: p.hasVideo ? videoURL : nil,
-              muted: p.hasVideo ? muted : true, players: players, book: book,
-              onLike: { like($0, $1) }, onSave: { save($0) }, onShare: { showToast("Ссылка скопирована") },
-              onToggleMute: { toggleMute() })
+              muted: p.hasVideo ? muted : true, hiddenPage: hiddenPage(p.id), players: players, book: book, on: on)
         .transition(.opacity)
     case .footer:
       FeedFooter(palette: palette).onAppear { loadMore() }.transition(.opacity)
@@ -969,10 +398,15 @@ struct FeedScreen: View {
         bell
         glassButton("plus", label: "Создать пост", id: "feed.compose") { showToast("Новый пост") }
       }
+      // «Обновить» для VoiceOver (инвентарь п. 66): pull-to-refresh без жеста — к началу ленты и обновление.
       Text("Blink").font(FeedFont.wordmark)
         .padding(Insets(top: 4, leading: 20, bottom: 4, trailing: 20))
         .glassEffect()
         .onTapGesture { scroller.scrollTo(edge: .top, animated: true) }
+        .accessibilityAction(named: "Обновить") {
+          scroller.scrollTo(edge: .top, animated: true)
+          refresh()
+        }
         .accessibilityIdentifier("feed.wordmark")
     }
     .padding(Insets(top: 4, leading: 16, bottom: 8, trailing: 16))
@@ -1032,7 +466,13 @@ struct FeedScreen: View {
 
   /// Палец отпустил ленту дальше порога — обновление (инвентарь п. 8: коммит на конце interacting).
   private func phaseChanged(_ old: ScrollPhase, _ new: ScrollPhase) {
-    guard old == .interacting, new != .interacting, book.pull >= FeedScreen.refreshTrigger, !refreshing else { return }
+    guard old == .interacting, new != .interacting, book.pull >= FeedScreen.refreshTrigger else { return }
+    refresh()
+  }
+
+  /// Обновление (сеть — имитация 0.9 с): свежий пост сверху; VoiceOver слышит объявление.
+  private func refresh() {
+    guard !refreshing else { return }
     refreshing = true
     Task { @UIActor in
       try? await Task.sleep(for: .milliseconds(900))
@@ -1040,6 +480,7 @@ struct FeedScreen: View {
       // Лента у верха прижата к нему: вставка сверху видна, соседи съезжают FLIP'ом, новая строка проявляется.
       withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { posts.insert(FeedPost.fresh(freshCount), at: 0) }
       refreshing = false
+      AccessibilityNotification.Announcement("Лента обновлена").post()
     }
   }
 
@@ -1053,6 +494,190 @@ struct FeedScreen: View {
       next += 20
       book.loadingMore = false
     }
+  }
+
+  // MARK: Оверлеи
+
+  /// Оверлеи в координатах корня, снизу вверх: зум, просмотр, копия hero (над просмотром: снимается, когда он встал на
+  /// страницу), шторка с затемнением, меню с ловушкой тапа мимо.
+  private var overlays: some View {
+    ZStack(alignment: .topLeading) {
+      if let zoom { FeedZoomOverlay(zoom: zoom, media: overlayMedia(zoom.post, zoom.kind)) }
+      if let viewing, let p = post(viewing.post) {
+        FeedViewer(post: p, startPage: viewing.page, rect: viewerRect(p), width: root.width, library: library,
+                   player: p.hasVideo ? player(p.id) : nil, palette: palette,
+                   onShown: { if hero?.opening == true { hero = nil } }, onClose: { closeViewer($0, $1) })
+      }
+      if let hero {
+        FeedHeroOverlay(hero: hero, media: overlayMedia(hero.post, hero.kind)) { flyHero() }
+      }
+      if sheet != nil {
+        Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0.35))
+          .onTapGesture { closeComments() }
+          .ignoresSafeArea()
+          .accessibilityHidden(true)   // закрыть для VoiceOver — escape шторки или действие шапки
+          .transition(.opacity)
+      }
+      if let sheet {
+        FeedCommentsSheet(comments: sheet, height: root.height, library: library, palette: palette) { closeComments() }
+          .transition(.move(edge: .bottom))
+      }
+      if menu != nil {
+        Rectangle(fill: .clear).onTapGesture { closeMenu() }.ignoresSafeArea().accessibilityHidden(true)
+      }
+      if let menu { menuCard(menu) }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  }
+
+  private var actions: FeedPostActions {
+    FeedPostActions(like: { like($0, $1) }, save: { save($0) }, share: { showToast("Ссылка скопирована") },
+                    toggleMute: { toggleMute() }, open: { openPost($0, $1) }, zoom: { zoomChanged($0, $1, $2) },
+                    zoomEnded: { zoomEnded($0) }, comments: { openComments($0) }, menu: { openMenu($0) })
+  }
+
+  /// Страница поднята в оверлей (зум, hero, просмотр) — в строке прозрачна.
+  private func hiddenPage(_ id: Int) -> Int? {
+    if let z = zoom, z.post == id { return z.page }
+    if let h = hero, h.post == id { return h.page }
+    if let v = viewing, v.post == id { return v.page }
+    return nil
+  }
+
+  private func post(_ id: Int) -> FeedPost? { posts.first { $0.id == id } }
+
+  private func player(_ id: Int) -> AVPlayer? { videoURL.map { players.player(for: id, url: $0) } }
+
+  private func overlayMedia(_ id: Int, _ kind: FeedMediaKind) -> FeedMediaView {
+    FeedMediaView(kind: kind, library: library, player: kind == .video ? player(id) : nil,
+                  placeholder: palette.skeleton)
+  }
+
+  /// Рамка сцены → координаты корня.
+  private func local(_ f: Rect) -> Rect { Rect(origin: f.origin - root.origin, size: f.size) }
+
+  private var overlayAnimation: Animation {
+    reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.35, dampingFraction: 0.86)
+  }
+
+  /// Щипок по странице (инвентарь п. 25): первый кадр поднимает её в оверлей по рамке медиа — тем же commit'ом она
+  /// прозрачна в строке; дальше масштаб в [1, 4] вокруг точки начала и сдвиг за центром касаний.
+  private func zoomChanged(_ id: Int, _ k: Int, _ v: PinchValue) {
+    if zoom == nil || zoom?.ending == true {
+      guard hero == nil, viewing == nil, let p = post(id), let f = book.mediaFrames[id], !f.isEmpty else { return }
+      book.sessions += 1
+      let a = (v.center - f.origin) / f.size
+      zoom = FeedZoom(session: book.sessions, post: id, page: k, kind: p.media[k], frame: local(f),
+                      anchor: UnitPoint(x: min(max(a.x, 0), 1), y: min(max(a.y, 0), 1)), start: v.center)
+    }
+    guard var z = zoom, z.post == id else { return }
+    z.scale = min(max(v.scale, 1), FeedZoom.maxScale)
+    z.shift = v.center - z.start
+    zoom = z
+  }
+
+  /// Отпустил — пружиной назад; страница возвращается в строку в completion (решение 8: по осадке, не по таймеру).
+  private func zoomEnded(_ id: Int) {
+    guard var z = zoom, z.post == id, !z.ending else { return }
+    let session = z.session
+    withAnimation(overlayAnimation, completionCriteria: .removed) {
+      z.scale = 1
+      z.shift = .zero
+      z.ending = true
+      zoom = z
+    } completion: {
+      if zoom?.session == session { zoom = nil }
+    }
+  }
+
+  /// Медиа в просмотре — по центру корня, во всю ширину (выше корня — по высоте); соотношение — поста.
+  private func viewerRect(_ p: FeedPost) -> Rect {
+    let w = min(root.width, root.height / p.heightRatio), h = w * p.heightRatio
+    return Rect(x: (root.width - w) / 2, y: (root.height - h) / 2, width: w, height: h)
+  }
+
+  /// Поза копии, разложенной по rect, в которой она совпадает с рамкой r: масштаб по ширине (соотношение одно), сдвиг
+  /// центров.
+  private func pose(of r: Rect, in rect: Rect) -> FeedPose {
+    FeedPose(offset: (r.origin + r.size / 2) - (rect.origin + rect.size / 2), scale: r.width / max(rect.width, 1),
+             dim: 0)
+  }
+
+  /// Тап по странице (инвентарь п. 16): hero-копия встаёт на место страницы, а та прозрачна в строке; полёт — с
+  /// `.onAppear` копии (`flyHero`).
+  private func openPost(_ id: Int, _ k: Int) {
+    guard zoom == nil, hero == nil, viewing == nil, sheet == nil, menu == nil, let p = post(id),
+          let f = book.mediaFrames[id], !f.isEmpty else { return }
+    let rect = viewerRect(p)
+    book.sessions += 1
+    hero = FeedHero(session: book.sessions, post: id, page: k, kind: p.media[k], rect: rect,
+                    from: pose(of: local(f), in: rect), to: FeedPose(), opening: true)
+  }
+
+  /// Полёт копии из `from` в `to`. По его концу (completion, `.removed` — пружина осела): туда — открыть просмотр
+  /// (копию снимет его `onShown`, когда карусель встанет на страницу), обратно — снять копию, страница вернётся в
+  /// строку.
+  private func flyHero() {
+    guard let h = hero, !h.arrived else { return }
+    let session = h.session
+    withAnimation(overlayAnimation, completionCriteria: .removed) {
+      hero?.arrived = true
+    } completion: {
+      guard let h = hero, h.session == session else { return }
+      if h.opening { viewing = Viewing(post: h.post, page: h.page) } else { hero = nil }
+    }
+  }
+
+  /// Закрыть просмотр (жест, кнопка, escape): строка ленты листается на страницу просмотра, копия летит из позы
+  /// отпускания в рамку медиа строки. Строки нет (рамки нет) — просмотр просто закрывается.
+  private func closeViewer(_ from: FeedPose, _ page: Int) {
+    guard let v = viewing, let p = post(v.post), let f = book.mediaFrames[p.id], !f.isEmpty else {
+      viewing = nil
+      return
+    }
+    if page != book.pages[p.id] ?? 0 {
+      book.pages[p.id] = page
+      book.carousels[p.id]?.scrollTo(x: Double(Float(page) * f.width))
+    }
+    let rect = viewerRect(p)
+    book.sessions += 1
+    viewing = nil
+    hero = FeedHero(session: book.sessions, post: p.id, page: page, kind: p.media[page], rect: rect, from: from,
+                    to: pose(of: local(f), in: rect), opening: false)
+  }
+
+  private func openComments(_ id: Int) {
+    guard sheet == nil, let p = post(id) else { return }
+    withAnimation(overlayAnimation) { sheet = FeedComment.make(for: p) }
+  }
+
+  private func closeComments() { withAnimation(overlayAnimation) { sheet = nil } }
+
+  /// Меню ⋯ (инвентарь п. 56): у кнопки по её рамке — под ней, если помещается, иначе над ней; правый край — у кнопки.
+  private func openMenu(_ id: Int) {
+    guard menu == nil, let f = book.menuFrames[id] else { return }
+    withAnimation(overlayAnimation) { menu = FeedMenu(post: id, anchor: local(f)) }
+  }
+
+  private func closeMenu() { withAnimation(overlayAnimation) { menu = nil } }
+
+  private func menuSelected(_ item: String) {
+    closeMenu()
+    showToast(["download": "Сохранено в фото", "report": "Жалоба отправлена", "block": "Автор скрыт из ленты"][item]
+              ?? item)
+  }
+
+  /// Карточка встаёт раскладкой (отступом), а не `.offset`: масштаб перехода — вокруг угла у кнопки в рамке с отступом.
+  private func menuCard(_ m: FeedMenu) -> some View {
+    let h = FeedMenuCard.height
+    let below = m.anchor.maxY + 4
+    let fits = below + h <= root.height - 8
+    let y = max(8, fits ? below : m.anchor.y - 4 - h)
+    let x = max(8, m.anchor.maxX - 6 - FeedMenuCard.width)
+    return FeedMenuCard(palette: palette, onSelect: { menuSelected($0) }, onClose: { closeMenu() })
+      .padding(Insets(top: y, leading: x))
+      .transition(AnyTransition.scale(scale: 0.85, anchor: UnitPoint(x: 1, y: fits ? y / (y + h) : 1))
+        .combined(with: .opacity))
   }
 
   // MARK: Действия
@@ -1094,6 +719,7 @@ struct FeedScreen: View {
   /// Повторный onAppear (смена сцен демо) ничего не перезапускает.
   private func appear() {
     let players = players
+    hooks.start = { players.resume() }
     hooks.stop = { players.pauseAll() }
     guard !loaded else { return }
     Task { @UIActor in library = await FeedMedia.shared.load() }
@@ -1115,8 +741,9 @@ struct FeedScreen: View {
     scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.06, g: 0.06, b: 0.07))
   }
 
+  /// Первый вызов ставит экран; следующие (возврат на сцену) возобновляют видимые видео.
   func start() {
-    guard !started else { return }
+    guard !started else { hooks.start?(); return }
     started = true
     scene.setContent(FeedScreen(hooks: hooks))
   }

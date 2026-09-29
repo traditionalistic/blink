@@ -1,0 +1,157 @@
+# Сцена feed (план 21, задача 12): доступность по идентификаторам — навбар (подписи, значение колокола), кольцо
+# загрузки своей сторис («N %» — значение элемента), действия поста по id с подписями, которые меняет состояние
+# («Лайк» → «Убрать лайк», «Сохранить» → «Убрать из сохранённого», «Включить звук» → «Выключить звук»), меню ⋯, просмотр
+# и шторка комментариев (значение детента) — открыть и закрыть по id. Maestro читает accessibilityIdentifier как `id`,
+# подпись — accessibilityText, значение — text (как в chat.yaml). Пользовательские действия VoiceOver («Обновить» на
+# пилюле-вордмарке, «Новая история» у своей сторис, «Развернуть»/«Свернуть»/«Закрыть» у шапки шторки) Maestro 2.6 не
+# вызывает — у него нет команды для `accessibilityCustomActions`; их обработчики — те же, что у касаний выше.
+# Запуск: MAESTRO feed feed-a11y.yaml
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.0.media"
+    timeout: 15000
+# Навбар: у кнопок-символов подписи свои (у `Image(systemName:)` её нет), у колокола — значение.
+- assertVisible:
+    id: "feed.profile"
+    text: "Профиль"
+- assertVisible:
+    id: "feed.notifications"
+    text: "3 новых"
+- assertVisible:
+    id: "feed.compose"
+    text: "Создать пост"
+- assertVisible:
+    id: "feed.wordmark"
+    text: "Blink"
+- takeScreenshot: feed-a11y-initial
+# Своя сторис: тап публикует новую — кольцо загрузки, значение «N %» (шаг 4 % за 0.25 с); дошла — «опубликована».
+- tapOn:
+    id: "feed.story.mine"
+- extendedWaitUntil:
+    visible:
+      id: "feed.story.mine"
+      text: "\\d+ %"
+    timeout: 3000
+- takeScreenshot: feed-a11y-upload
+- extendedWaitUntil:
+    visible:
+      id: "feed.story.mine"
+      text: "опубликована"
+    timeout: 10000
+# Действия поста: подпись следует состоянию.
+- assertVisible:
+    id: "feed.post.0.like"
+    text: "Лайк"
+- tapOn:
+    id: "feed.post.0.like"
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.0.like"
+      text: "Убрать лайк"
+    timeout: 3000
+- assertVisible:
+    id: "feed.post.0.likes"
+    text: "нравится 88"
+- tapOn:
+    id: "feed.post.0.like"
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.0.likes"
+      text: "нравится 87"
+    timeout: 3000
+- tapOn:
+    id: "feed.post.0.save"
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.0.save"
+      text: "Убрать из сохранённого"
+    timeout: 3000
+- tapOn:
+    id: "feed.post.0.share"
+- extendedWaitUntil:
+    visible:
+      id: "feed.toast"
+      text: "Ссылка скопирована"
+    timeout: 3000
+# Меню ⋯ по id: три пункта, «Скачать» — тост.
+- tapOn:
+    id: "feed.post.0.menu"
+- extendedWaitUntil:
+    visible:
+      id: "feed.menu.download"
+      text: "Скачать"
+    timeout: 3000
+- assertVisible:
+    id: "feed.menu.report"
+    text: "Пожаловаться"
+- assertVisible:
+    id: "feed.menu.block"
+    text: "Заблокировать"
+- takeScreenshot: feed-a11y-menu
+- tapOn:
+    id: "feed.menu.download"
+- extendedWaitUntil:
+    visible:
+      id: "feed.toast"
+      text: "Сохранено в фото"
+    timeout: 3000
+- assertNotVisible:
+    id: "feed.menu.download"
+# Просмотр: страница — элемент с подписью, закрыть — по id. Модальный: лента под ним для VoiceOver не видна.
+- tapOn:
+    id: "feed.post.0.media"
+- extendedWaitUntil:
+    visible:
+      id: "feed.viewer.close"
+      text: "Закрыть"
+    timeout: 4000
+- assertVisible:
+    id: "feed.viewer.media.0"
+    text: "Фото"
+- assertNotVisible:
+    id: "feed.post.0.like"
+- takeScreenshot: feed-a11y-viewer
+- tapOn:
+    id: "feed.viewer.close"
+- extendedWaitUntil:
+    notVisible:
+      id: "feed.viewer.close"
+    timeout: 4000
+# Шторка: значение детента на шапке, комментарии — элементы по id; модальна, закрыть — тап по затемнению.
+- tapOn:
+    id: "feed.post.0.viewComments"
+- extendedWaitUntil:
+    visible:
+      id: "feed.comments.header"
+      text: "наполовину"
+    timeout: 4000
+- assertVisible:
+    id: "feed.comment.0"
+- assertNotVisible:
+    id: "feed.post.0.like"
+- takeScreenshot: feed-a11y-comments
+- tapOn:
+    point: 50%,20%
+- extendedWaitUntil:
+    notVisible:
+      id: "feed.comments.header"
+    timeout: 3000
+# Звук видео (пост 2): подпись кнопки — действие, которое она сделает.
+- scrollUntilVisible:
+    element:
+      id: "feed.post.2.mute"
+    direction: DOWN
+    timeout: 20000
+- assertVisible:
+    id: "feed.post.2.mute"
+    text: "Включить звук"
+- tapOn:
+    id: "feed.post.2.mute"
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.2.mute"
+      text: "Выключить звук"
+    timeout: 3000
+- takeScreenshot: feed-a11y-mute
