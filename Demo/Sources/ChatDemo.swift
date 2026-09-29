@@ -227,6 +227,8 @@ struct Bubble: View, Equatable {
   /// accessibility-модификатор), действие — здесь, на тесной рамке пузыря.
   let onOpenMenu: @UIActor (ChatMessage) -> Void
   @State private var offset: Float = 0
+  /// Триггер полёта ❤️ (решение 5 плана 20): растёт только на лайк двойным тапом. Свой @State строки, как `offset`.
+  @State private var likeFlights = 0
 
   nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
     a.message == b.message && a.palette == b.palette && a.book === b.book && a.liked == b.liked
@@ -256,8 +258,23 @@ struct Bubble: View, Equatable {
           Pill(message: message, palette: palette)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         }
-        if liked {
-          Text("❤️").offset(x: -4, y: 6).transition(.scale)
+        // Полёт реакции (решение 5 плана 20): обёртка keyframe-дорожек живёт всегда (пустая без лайка), ❤️ внутри
+        // неё появляется `.scale`-переходом. Дорожки — со старта (`MoveKeyframe`) правее и выше угла, внутри пузыря:
+        // x к углу по прямой, y дугой вверх и вниз (cubic), масштаб — пружинный пульс; модель обёртки — концы дорожек
+        // (0, 0, 1), так что ❤️ встаёт в угол (-4, 6). Триггер — счётчик лайков (`likeFlights`), не `liked`: снятие
+        // ❤️ не летит.
+        ZStack {
+          if liked { Text("❤️").offset(x: -4, y: 6).transition(.scale) }
+        }
+        .keyframeAnimator(trigger: likeFlights) {
+          KeyframeTrack(.offsetX) { MoveKeyframe(60); LinearKeyframe(0, duration: 0.6) }
+          KeyframeTrack(.offsetY) {
+            MoveKeyframe(-20); CubicKeyframe(-56, duration: 0.3); CubicKeyframe(0, duration: 0.3)
+          }
+          KeyframeTrack(.scale) {
+            SpringKeyframe(1.6, duration: 0.25, spring: .spring(response: 0.2, dampingFraction: 0.6))
+            SpringKeyframe(1, duration: 0.45, spring: .spring(response: 0.3, dampingFraction: 0.55))
+          }
         }
       }
       .offset(x: offset)
@@ -269,7 +286,10 @@ struct Bubble: View, Equatable {
         if raw < -60 { onReply(message) }
         withAnimation(.spring()) { offset = 0 }
       })
-      .onTapGesture(count: 2) { withAnimation { onToggleLike(message.id) } }
+      .onTapGesture(count: 2) {
+        if !liked { likeFlights += 1 }   // полёт — только на лайк
+        withAnimation { onToggleLike(message.id) }
+      }
       // Действия VoiceOver пузыря (решение 7 плана 18): на этой тесной ZStack, не на внешнем HStack с Spacer —
       // иначе рамка слитого элемента растянулась бы на всю строку, и центр (тап-фоллбэк, Maestro `tapOn`) попадал бы
       // не в пузырь. Подпись и value медиа-частей (Фото/GIF/видео) сливаются в подпись/value этого элемента, ссылки
@@ -469,6 +489,9 @@ struct ChatScreen: View {
   /// должна, но само множество достаточно маленькое, а Bubble сравнивается по `liked` этого сообщения, так что чужие
   /// строки при переключении одной не пересобираются.
   @State private var liked: Set<Int> = []
+  /// Растворяемые «Удалить» (решение 5 плана 20): id → прогресс 1 у `.layerEffect(.dissolve)` строки. Снаружи строки,
+  /// как `liked`: призрак удалённой строки остаётся той же нодой с прогрессом 1 — назад не проявляется.
+  @State private var dissolving: Set<Int> = []
   @State private var viewingPhoto: ChatMessage?
   /// Профиль по тапу на заголовок шапки (решение 5 плана 19): оверлей `ChatProfile` во весь экран.
   @State private var profileOpen = false
@@ -523,10 +546,12 @@ struct ChatScreen: View {
                  videoProgress: m.media == .video ? videoProgress : 0,
                  onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) },
                  onToggleVideo: { toggleVideo() }, onOpenMenu: { openMenu($0) })
+            .layerEffect(.dissolve(progress: dissolving.contains(m.id) ? 1 : 0))
             .onLongPressGesture { openMenu(m) }
             .onAppear { if m.id == oldest { loadOlder() } }
             // Переход строки (решение 1 плана 19) — самый внешний модификатор её содержимого: под `feedAnimation`
-            // новое сообщение проявляется, пока лента въезжает снизу (FLIP окна), удалённое растворяется призраком.
+            // новое сообщение проявляется, пока лента въезжает снизу (FLIP окна), удалённое — после «Таноса»
+            // (`.layerEffect` выше, решение 5 плана 20) — гаснет призраком.
             .transition(.opacity)
         }
       }
@@ -547,9 +572,10 @@ struct ChatScreen: View {
         }
       }
       if !atBottom && !feedDragging {
+        // Стекло (решение 5 плана 20): капсула 44×44 — круг, как прежняя заливка; рамка касаний та же.
         ZStack { Text("↓").font(Font(size: 20, weight: 700)) }
           .frame(width: 44, height: 44)
-          .background(RGBA(r: 0.3, g: 0.3, b: 0.35), cornerRadius: 22)
+          .glassEffect()
           .onTapGesture { scroller.scrollTo(edge: .bottom, animated: true) }
           .accessibilityLabel("Вниз")
           .accessibilityIdentifier("chat-down")   // решение 7 плана 18
@@ -691,7 +717,10 @@ struct ChatScreen: View {
   }
 
   /// Композер (решение 6 плана 16): полоса ответа над ним, если есть `replyTo`; поле — растущий `ChatTextView`, кроме
-  /// записи (тогда — «● 0:03 ← отмена»); справа — «↑» c текстом или 🎤 без него.
+  /// записи (тогда — «● 0:03 ← отмена»); справа — «↑» c текстом или 🎤 без него. Круглые кнопки — стекло (решение 5
+  /// плана 20): «↑» — с синим тоном отправки, 🎤 при записи — с красным. iPad: композер идёт за отстыкованной
+  /// клавиатурой (`keyboardLayoutGuide` host'а, решение 4 плана 20), плавающая его не поднимает — проверка на
+  /// устройстве.
   private var composer: some View {
     VStack(spacing: 0) {
       if let replyTo { replyBar(replyTo) }
@@ -735,7 +764,7 @@ struct ChatScreen: View {
     if draft.isEmpty {
       ZStack { Text("🎤").font(Font(size: 16, weight: 400)) }
         .frame(width: 36, height: 36)
-        .background(recording ? RGBA(r: 0.96, g: 0.24, b: 0.2, a: 1) : RGBA(r: 0.23, g: 0.48, b: 0.96, a: 1), cornerRadius: 18)
+        .glassEffect(recording ? .regular.tint(RGBA(r: 0.96, g: 0.24, b: 0.2, a: 0.75)) : .regular)
         .onLongPressGesture(minimumDuration: 0.3, perform: { startRecording() },
                             onChanged: { v in
                               // Пишем только смену (M3 финальной волны): запись @State пересобирает весь экран.
@@ -749,7 +778,7 @@ struct ChatScreen: View {
     } else {
       ZStack { Text("↑").font(Font(size: 18, weight: 700)) }
         .frame(width: 36, height: 36)
-        .background(RGBA(r: 0.23, g: 0.48, b: 0.96), cornerRadius: 18)
+        .glassEffect(.regular.tint(RGBA(r: 0.23, g: 0.48, b: 0.96, a: 0.75)))
         .onTapGesture { send() }
         .accessibilityLabel("Отправить")
         .accessibilityIdentifier("chat-send")   // решение 7 плана 18
@@ -833,10 +862,9 @@ struct ChatScreen: View {
     return VStack(spacing: 0) {
       menuItem("Ответить") { replyTo = m.message; closeMenu() }
       menuItem("Копировать") { closeMenu() }
-      // Строка растворяется призраком, соседи съезжают (переход строки и FLIP окна, решение 5 плана 19).
       menuItem("Удалить", destructive: true) {
-        withAnimation(ChatScreen.feedAnimation) { messages.removeAll { $0.id == m.message.id } }
         closeMenu()
+        delete(m.message.id)
       }
     }
     .frame(width: ChatScreen.panelWidth)
@@ -908,6 +936,19 @@ struct ChatScreen: View {
     draft = ""
     replyTo = nil
     scroller.scrollTo(edge: .bottom, animated: false)   // сразу к низу и прижатие: новое сообщение встанет внизу
+  }
+
+  /// «Удалить» (решение 5 плана 20): сперва «Танос» — `LayerEffect.dissolve` строки 0 → 1 за 0.8 с, затем удаление из
+  /// данных под `feedAnimation` — призрак строки (уже прозрачный) гаснет переходом плана 19, соседи съезжают FLIP'ом.
+  /// ponytail: конца анимации у `withAnimation` нет (completion) — удаление по `Task.sleep` той же длительности;
+  /// апгрейд — `withAnimation(_:completionCriteria:_:completion:)`, когда появится.
+  private func delete(_ id: Int) {
+    withAnimation(.linear(duration: 0.8)) { _ = dissolving.insert(id) }
+    Task { @UIActor in
+      try? await Task.sleep(for: .seconds(0.8))
+      withAnimation(ChatScreen.feedAnimation) { messages.removeAll { $0.id == id } }
+      dissolving.remove(id)
+    }
   }
 
   private func toggleLike(_ id: Int) {
