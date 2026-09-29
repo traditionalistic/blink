@@ -265,12 +265,16 @@ extension RenderTree {
   /// Keyframe-анимация свойства p ноды i (решение 1 плана 20): модель — конечные значения дорожек поверх прежней модели
   /// свойства, presentation едет к ней по таймлайну с текущего места. В отличие от сеттеров запись ставится и тогда,
   /// когда конец равен модели (0 → 100 → 0). animated == false (Reduce Motion) — сразу в конец, идущая запись снимается.
+  /// Повтор — с покоя обёртки (её ведут только дорожки): opacity 1, смещение 0, трансформ (1, 1, 0). Каждый круг
+  /// начинается с from: перезапуск посреди круга с presentation начинал бы оттуда все круги (спиннер — пол-оборота).
   mutating func startKeyframes(_ i: Int32, _ p: AnimatableProperty, _ timeline: KeyframeTimeline, repeating: Bool,
                                animated: Bool, time: Double) {
     let to = timeline.finalValues(over: animations.target(i, p) ?? present(i, p))
     var a = Animation(kind: .keyframes(duration: timeline.duration))
     if repeating && timeline.duration > 0 { a = a.repeatForever(autoreverses: false) }
-    if animated, animations.start(i, p, current: present(i, p), to: to, animation: a, timeline: timeline, time: time) {
+    let from: SIMD4<Float> = !repeating ? present(i, p)
+      : p == .opacity ? SIMD4(1, 0, 0, 0) : p == .transform ? SIMD4(1, 1, 0, 0) : .zero
+    if animated, animations.start(i, p, current: from, to: to, animation: a, timeline: timeline, time: time) {
       nodes[Int(i)].flags.insert(.animating)
     } else {
       animations.cancel(i, p)

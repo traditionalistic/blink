@@ -132,7 +132,8 @@ extension View {
   /// Стекло под содержимым по форме (как `.glassEffect(_:in:)` у SwiftUI iOS 26) — см. `Glass`. Форма режет только
   /// стекло: содержимое рисуется как есть (как у `.background(_: Material)`). Reduce Transparency — сплошной тон.
   /// ponytail (как у материала): острова под стеклом не преломляются; внутри группы (`.compositingGroup()`, `.blur`)
-  /// подложка видит только содержимое группы.
+  /// и эффекта слоя подложка видит только содержимое группы — внутри идущего эффекта захватывает пустой слой (скачок на
+  /// старте эффекта).
   public func glassEffect(_ glass: Glass = .regular, in shape: ClipShape = .capsule) -> _GlassModifier<Self> {
     .init(glass: glass, shape: shape, content: self)
   }

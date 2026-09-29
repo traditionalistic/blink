@@ -191,10 +191,16 @@ public final class Renderer: @unchecked Sendable {
     }
     var p: MTLRenderPipelineState? = nil
     if let f, let v = lib.makeFunction(name: "quad_vertex") {
-      p = try? context.device.makeRenderPipelineState(descriptor: Renderer.descriptor("layer.effect", vertex: v, fragment: f,
+      do {
+        p = try context.device.makeRenderPipelineState(descriptor: Renderer.descriptor("layer.effect", vertex: v, fragment: f,
                                                                                          opaque: false))
-    }
-    if p == nil {
+      } catch {
+        Signposts.diagnostics.error("""
+          layerEffect: pipeline \(name, privacy: .public) не собрался: \(String(describing: error), privacy: .public) \
+          — обычный композит
+          """)
+      }
+    } else {
       Signposts.diagnostics.error("layerEffect: функции \(name, privacy: .public) нет в библиотеках — обычный композит")
     }
     effectPipelines[name] = .some(p)

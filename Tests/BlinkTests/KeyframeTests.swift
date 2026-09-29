@@ -176,6 +176,23 @@ private let hop = KeyframeTrack(.offsetY) {
   #expect(!s.tree.isAnimating && s.tree.offsets[wrapper(s)] == .zero)
 }
 
+/// Спиннер с повтором, перезапущенный на полпути (новый trigger в t = 0.5, поворот π): круг — с покоя, полный оборот, а не
+/// пол-оборота с места перезапуска; дальние круги начинаются с покоя, а не с π.
+@Test @UIActor func aRepeatingSpinnerRestartedHalfwayTurnsAFullTurnFromRest() {
+  let clock = Clock()
+  let s = scene(clock)
+  let spin = [KeyframeTrack(.rotation) { LinearKeyframe(360, duration: 1) }]
+  s.setContent(Keyed(trigger: 0, repeating: true, tracks: spin)); s.commit()
+  clock.now = 0.5; s.commit()
+  #expect(abs(s.tree.transforms[wrapper(s)].rotation - .pi) < 1e-4)
+  s.setContent(Keyed(trigger: 1, repeating: true, tracks: spin)); s.commit()
+  var r: [Float] = []
+  for t in [0.75, 1.25, 1.5, 1.75, 10.75] { clock.now = t; s.commit(); r.append(s.tree.transforms[wrapper(s)].rotation) }
+  #expect(abs(r[0] - .pi / 2) < 1e-4 && abs(r[1] - 3 * .pi / 2) < 1e-4)   // четверть и три четверти оборота
+  #expect(abs(r[2]) < 1e-4)                                                // начало следующего круга — покой
+  #expect(abs(r[3] - r[0]) < 1e-4 && abs(r[4] - r[0]) < 1e-4)              // дальние круги — те же
+}
+
 /// Точка индикатора с вечным прыжком под баннером, который вставляется анимированно.
 private struct Typing: View {
   var show: Bool

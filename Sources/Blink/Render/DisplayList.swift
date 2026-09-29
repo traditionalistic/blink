@@ -219,9 +219,12 @@ public struct DisplayList: Sendable {
   /// (запас `inset` — от угла слоя до него). Композит — квад на всю рамку с opacity 1 и без формы: функция эффекта
   /// ни tint, ни форму не видит — opacity уже в содержимом (snapshot), форма снаружи продолжается внутри и режет
   /// содержимое. Scissor внутри — снаружи, раздутый на запас: частицам нужен источник за краем.
+  /// Не public: `function` — id в `effectFunctions`, а её снаружи модуля не заполнить (`internal(set)`) — чужой id уронил
+  /// бы render thread.
   /// ponytail: слой — вся раздутая рамка, без обрезки clip'ом и экраном (uv функции привязан к рамке): эффект на ноде
-  /// больше экрана тратит текстуру на невидимое. Апгрейд — сообщать функции смещение обрезанного слоя.
-  public mutating func pushEffect(_ bounds: Rect, frame: Rect, function: Int32, parameters: SIMD4<Float>, scale: Float) {
+  /// больше экрана тратит текстуру на невидимое, а зажим в maxLayerPixels (8192 px) по стороне до обрезки экраном
+  /// теряет хвост ноды выше 8192 px / scale. Апгрейд — сообщать функции смещение обрезанного слоя.
+  mutating func pushEffect(_ bounds: Rect, frame: Rect, function: Int32, parameters: SIMD4<Float>, scale: Float) {
     let outer = currentClip
     let index = Int32(layers.count)
     var r = Self.pixelAligned(bounds, scale: scale)

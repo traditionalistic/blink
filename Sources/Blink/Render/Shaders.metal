@@ -274,11 +274,17 @@ static inline float2 sd_rounded_box_normal(float2 p, float2 halfSize, float4 rad
 
 // Стекло (решение 3 плана 20): композит подложки (захват под рамкой, малое размытие, насыщенность) по SDF её формы
 // (`shapes[q.shape]`, радиусы стекла). d — расстояние до края (< 0 внутри), полоса band = saturate(1 + d / edge),
-// edge = min(12 pt, половина меньшей стороны). Преломление: выборка на strength · band² · 8 pt внутрь вдоль нормали —
-// у края линза увеличивает, в центре сдвига нет. Кромка: + белый · rim · 0.35 · saturate(1 − |d| / 1.5 pt), ярче
-// сверху-слева (0.6 + 0.4 · dot(n, (−1, −1)/√2)). Тон — rect ноды поверх композита (как у материала), покрытие — формой.
-// ponytail: сдвиг и кромка — в points формы (под масштабом трансформа не масштабируются); выборка — из захвата с
-// запасом 3σ, сдвиг внутрь из него не выходит. Калибровка (8 pt, 0.35, 1.5 pt, 12 pt) — на глаз, ручки здесь.
+// edge = min(12 pt, половина меньшей стороны). Преломление: выборка на strength · band² · min(8 pt, edge / 2) внутрь
+// вдоль нормали — у края линза увеличивает, в центре сдвига нет; потолок edge / 2 держит глубину выборки монотонной
+// (кромка не складывается) и не пускает её за центр. Нормаль — по радиусам не меньше edge: у `.rect` и малых радиусов
+// без диагонального шва в углах (d, полоса и покрытие — по настоящим). Кромка: + белый · rim · 0.35 · saturate(1 − |d| /
+// 1.5 pt), ярче сверху-слева (0.6 + 0.4 · dot(n, (−1, −1)/√2)). Тон — rect ноды поверх композита (как у материала),
+// покрытие — формой.
+// ponytail: сдвиг и кромка — в points формы (под масштабом трансформа не масштабируются). Калибровка (8 pt, 0.35,
+// 1.5 pt, 12 pt) — на глаз, ручки здесь.
+// ponytail: запас захвата — 3σ (у `.clear` 3 pt), сдвиг — до 6 pt (edge / 2): у края clip'а (скролл) выборка
+// выходит из захвата и зажимается в его край — `.clear` может повторить строку тонкой полосой. Апгрейд — запас
+// захвата max(3σ, сдвиг).
 fragment float4 glass_fragment(QuadVarying in [[stage_in]],
                                constant QuadInstance* quads [[buffer(0)]],
                                constant Uniforms& u [[buffer(1)]],
@@ -290,12 +296,13 @@ fragment float4 glass_fragment(QuadVarying in [[stage_in]],
   constant ShapeClip& c = shapes[q.shape];
   float2 hs = c.size * 0.5;
   float2 lp = apply(c.inv, sp) - hs;                             // от центра формы, points формы
+  float edge = min(12.0, min(hs.x, hs.y));
   float d = sd_rounded_box(lp, hs, c.radii);
-  float2 n = sd_rounded_box_normal(lp, hs, c.radii);
+  float2 n = sd_rounded_box_normal(lp, hs, max(c.radii, float4(edge)));
   n = float2(dot(c.inv.c0, n), dot(c.inv.c1, n));               // градиент в экран: Jᵀ·n (J — линейная часть inv)
   n *= rsqrt(max(dot(n, n), 1e-8));
-  float band = saturate(1.0 + d / min(12.0, min(hs.x, hs.y)));
-  float2 shift = -n * (s.refraction * band * band * 8.0);       // внутрь, points экрана
+  float band = saturate(1.0 + d / edge);
+  float2 shift = -n * (s.refraction * band * band * min(8.0, 0.5 * edge));   // внутрь, points экрана
   float2 uv = in.uv + shift * (q.uv1 - q.uv0) / q.size;         // квад — box экрана, uv0…uv1 — он же в захвате
   float4 t = tex.sample(quad_sampler, sample_uv(s, uv));        // premultiplied
   float rim = s.rim * 0.35 * saturate(1.0 - abs(d) / 1.5) * (0.6 + 0.4 * dot(n, float2(-M_SQRT1_2_F, -M_SQRT1_2_F)));

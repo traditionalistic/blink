@@ -117,7 +117,7 @@ func refractionShiftsTheBackdropInwardAtTheEdgeNotAtTheCentre() throws {
   let glass = try pixels(Lens(glass: .regular), size: (320, 120), scale: 2)
   let plain = try pixels(Lens(glass: nil), size: (320, 120), scale: 2)
   func shift(_ x: Int) -> Int { Int(glass[x, 60].r) - Int(plain[x, 60].r) }
-  // У края (d ≈ −2.75 pt): band 0.77, сдвиг ≈ 4.8 pt ≈ 4.8/120 · 0.88 · 255 ≈ 9 уровней.
+  // У края (d ≈ −2.75 pt): band 0.77, сдвиг ≈ 0.59 · min(8, 12 / 2) ≈ 3.6 pt ≈ 3.6/120 · 0.88 · 255 ≈ 6.7 уровня.
   #expect(shift(85) >= 5)
   #expect(shift(234) <= -5)
   #expect(abs(shift(160)) <= 2 && abs(shift(120)) <= 2)   // центр и глубже 12 pt от края — без сдвига

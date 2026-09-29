@@ -302,6 +302,8 @@ struct KeyframeTimeline: Equatable, Sendable {
         v = m1
         p = target
       case .spring:
+        // ponytail: последняя пружина, обрезанная по duration, не доходит до value — когда таймлайн оседает, значение
+        // щёлкает из x(d) в конец (у сердца демо — 0.003 масштаба). Апгрейд — оседать по пружине, а не по duration.
         if u < d { return Float(target + KeyframeTimeline.spring(p - target, v, key, at: u)) }
         let e = Animation.derivativeStep
         let x = KeyframeTimeline.spring(p - target, v, key, at: d)
