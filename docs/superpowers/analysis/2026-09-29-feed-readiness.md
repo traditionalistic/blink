@@ -14,6 +14,9 @@
 
 ## 0. Коротко
 
+> Обновление 2026-09-30: подпроект 21 закрыл §3 п. 1–8, 10–12, 14–20 и часть 22; отложены п. 6б, 9, 13, 21, 22
+> (кроме `.overlay`). Итог по пунктам — §4.
+
 Ленту на Blink собрать можно. Работают:
 - виртуализированный `List` со строками разной высоты;
 - геометрия и фазы скролла;
@@ -568,3 +571,55 @@ ZStack { ForEach(beads) { Circle().fill(tint).frame(width: 28, height: 28).offse
 - Наблюдение `@Observable`.
 
 Лента обходится `ZStack`, параметрами init и `@State`.
+
+## 4. Обновление 2026-09-30: закрыто подпроектом 21
+
+План `docs/superpowers/plans/2026-09-29-feed-parity.md`, ветка `feat/feed-parity` (от `405b86e`). Устройство новых API —
+в спеке `docs/superpowers/specs/2026-09-18-blink-architecture-design.md` (§3, §5.1, §6.3, §7.3, §8.1, §9.3, §10.1,
+§10.2, §11.2). Живая проверка — демо-сцена `feed` (`Demo/Sources/FeedDemo.swift`, `FeedRows.swift`, `FeedOverlays.swift`),
+Maestro `feed.yaml`, `feed-a11y.yaml`, бенчмарк `FeedBenchmark`.
+
+| § 3 | Пункт | Итог | API, коммит |
+|---|---|---|---|
+| 1 | Свои шрифты | ✅ закрыто | `Font.custom(_:size:weight:relativeTo:italic:)`, синтетический курсив `c = 0.2126`; `ff7ff8b` |
+| 2 | Отдача у края, резинка | ✅ закрыто (`.never` — отложено) | `.scrollBounceBehavior(.always/.basedOnSize)`, `.scrollEdgeHandoff(_:)`; `58b10f6`. Настоящий порядок жестов UIKit проверен Maestro: карусель просмотра и список шторки |
+| 3 | Видео по плееру | ✅ закрыто | одна запись `VideoRegistry` на `AVPlayer` со счётчиком слоёв; `3f9102f`. Только между одновременно живущими слоями |
+| 4 | aspect-fill, `.aspectRatio` | ✅ закрыто | `.scaledToFill()`, `.aspectRatio(_:contentMode:)`, покрывающий декод; `9ed90e9`, `2a00112` |
+| 5 | Иконки | ✅ закрыто | `Image(systemName:)`, `Image(_:bundle:)`, `.renderingMode(_:)`; `ba957a3`. Тёмные варианты каталога — светлые |
+| 6 | Готовность картинки | 🟡 (а) закрыто, (б) отложено | (а) `.fadeIn(duration:)`; `44195b6`, `2a00112`. (б) фаза `AsyncImage` — отложена |
+| 7 | FLIP листа | ✅ закрыто | смена текста/размера символа под анимацией пишет FLIP; `e2f9434` |
+| 8 | Касание на заслоне | ✅ закрыто | `hitTest` поднимается к незакрытому скроллу-предку; `58b10f6` |
+| 9 | `.scrollPosition` | ⏸ отложено | обход — страница в модели и `scrollTo(x:)` в `.onAppear` (демо; шаг Maestro «страница карусели после окна List») |
+| 10 | Видимость для автоплея | ✅ закрыто | `.onScrollVisibilityChange(threshold:)`; `6aedf30` |
+| 11 | Скорость жеста | ✅ закрыто | `DragValue.velocity`, `predictedEndTranslation`; `58b10f6` |
+| 12 | Completion анимации | ✅ закрыто | `withAnimation(_:completionCriteria:_:completion:)`; `e2f9434`. Hero и зум демо — без `Task.sleep` |
+| 13 | `.contentTransition(.numericText)` | ⏸ отложено | обход — разряды отдельными `Text` с переходами |
+| 14 | Штрих, Differentiate Without Color | ✅ закрыто (штрих — только `Circle`) | `StrokeStyle(dash:dashPhase:)`, `accessibilityDifferentiateWithoutColor`; `b2604dc`, `45f2c8b` |
+| 15 | Градиент любого направления, обводка им | ✅ закрыто | `LinearGradient(startPoint:endPoint:)`, `.stroke(LinearGradient)`; `b2604dc`. `strokeBorder(LinearGradient)` нет |
+| 16 | Шейдер из бандла, порог альфы | ✅ закрыто | `LayerEffect(function:bundle:)`, `.alphaThreshold(_:smoothing:margin:)`; `b803576` |
+| 17 | Сжимаемые дети стека | ✅ закрыто | `.layoutPriority(_:)`; `9ed90e9` |
+| 18 | Передекод | ✅ закрыто | запрос ≥ 1.5× — новый декод, старая текстура до готовности; `44195b6` |
+| 19 | Сигнал усечения | ✅ закрыто | `Text.onTruncationChange`; `6aedf30` |
+| 20 | Тень по альфе | ✅ закрыто | `.contentShadow(color:radius:x:y:)`; `b803576` |
+| 21 | Мелочи доступности | ⏸ отложено | `.accessibilityElement(children: .contain)`, `accessibilityRepresentation`, действие на контейнере без слияния. Демо: значение «N %» вместо представления кольца |
+| 22 | Эргономика | 🟡 `.overlay(alignment:)` закрыт, остальное отложено | `.overlay/.background(alignment:content:)`; `9ed90e9`. Свои `EnvironmentKey`, `@Observable` — отложены |
+
+Найдено и закрыто по ходу (не было в §3):
+- **Переполнение стека UIActor** после минут прокрутки: замыкание за `Mutex` обрастало thunk'ами на каждом чтении
+  `withLock { $0 }` (`Scene.mirrorObserver`, `SnapshotSource.frameHook`); `060082f`, правило — спек §3.
+- **Горизонтальный `ScrollView` в строке `List` — высота 0**: по неограниченной поперечной оси скролл теперь меряется
+  по содержимому; `3f8ad82`, спек §5.1.
+
+Отложено (решение «Отложено» плана и то, что осталось по ходу):
+- `.scrollPosition` (п. 9), `.contentTransition(.numericText)` (п. 13), мелочи доступности (п. 21), свои
+  `EnvironmentKey` и `@Observable` (п. 22), фаза загрузки `AsyncImage` (п. 6б);
+- `dash` у фигур кроме `Circle`, `strokeBorder(LinearGradient)`, `.scrollBounceBehavior(.never)`, ленивый
+  горизонтальный список;
+- мелкие остатки задач — в журнале `.superpowers/sdd/2026-09-29-feed-parity/progress.md` (строки «minor (deferred)»):
+  например, отдача края не учитывает гейт доминирующей оси pan'а host'а, видимость view с opacity 0 не пересчитывается,
+  двойной completion при синхронном `scene.commit()` без анимаций.
+
+С этим лента Stratoapp собирается на Blink без обходов фреймворка, кроме отложенных пунктов — у каждого есть обход:
+страница в модели и `scrollTo(x:)` (п. 9, так же делает оригинал), разряды отдельными `Text` (п. 13), значение
+элемента вместо представления (п. 21), параметры init и `@State` вместо `EnvironmentKey`/`@Observable` (п. 22),
+`.fadeIn` для кроссфейда вместо фазы (п. 6б).
