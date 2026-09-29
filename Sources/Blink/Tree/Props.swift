@@ -29,7 +29,7 @@
   }
 }
 
-/// 49 байт (stride 56). Какие поля читает какой kind — см. Layout.swift; остальные игнорируются.
+/// 60 байт (stride 64). Какие поля читает какой kind — см. Layout.swift; остальные игнорируются.
 @frozen public struct LayoutProps: Equatable, Sendable {
   public var minSize: SIMD2<Float>      // frame: нижняя граница (без флагов — собственных constraints, Flutter)
   public var maxSize: SIMD2<Float>      // frame: верхняя граница (.infinity = нет)
@@ -38,16 +38,28 @@
   public var spacing: Float             // hstack/vstack
   public var flexGrow: Float            // ребёнок hstack/vstack: доля свободного места по main-оси
   /// frame: какие границы заданы (`FrameFlag`, решение 1 плана 16). Ось с флагом — предложение как у SwiftUI, без
-  /// флагов — прежний Flutter-ConstrainedBox (императивные frame-ноды, `.flexGrow`).
+  /// флагов — прежний Flutter-ConstrainedBox (императивные frame-ноды, `.flexGrow`). Флаги соотношения сторон —
+  /// `aspectRatio`; у zstack — накладка/подложка (решение 2 плана 21). Неанимируемые.
   public var frameFlags: UInt8
+  /// frame с `FrameFlag.aspectFit`/`aspectFill` (`.aspectRatio`, решение 2 плана 21): ширина / высота. Неанимируемое.
+  public var aspectRatio: Float
+  /// Приоритет ребёнка стека (`.layoutPriority`, решение 2 плана 21): при переполнении ограниченного стека меньший
+  /// перемеряется с остатком места. 0 — не задан. Неанимируемое.
+  public var layoutPriority: Float
   public enum FrameFlag {
     public static let minX: UInt8 = 1, maxX: UInt8 = 2, minY: UInt8 = 4, maxY: UInt8 = 8
+    /// frame: ребёнку — наибольший (fit) или наименьший покрывающий (fill) прямоугольник с `aspectRatio` в предложении.
+    public static let aspectFit: UInt8 = 16, aspectFill: UInt8 = 32
+    /// zstack: размер — по базе, первому (`overlay`) или последнему (`background`) живому ребёнку; остальным —
+    /// предложение размером базы.
+    public static let overlay: UInt8 = 64, background: UInt8 = 128
   }
   public init(minSize: SIMD2<Float> = .zero, maxSize: SIMD2<Float> = SIMD2(.infinity, .infinity),
               alignment: SIMD2<Float> = .zero, padding: Insets = .zero, spacing: Float = 0, flexGrow: Float = 0,
-              frameFlags: UInt8 = 0) {
+              frameFlags: UInt8 = 0, aspectRatio: Float = 0, layoutPriority: Float = 0) {
     self.minSize = minSize; self.maxSize = maxSize; self.alignment = alignment
     self.padding = padding; self.spacing = spacing; self.flexGrow = flexGrow; self.frameFlags = frameFlags
+    self.aspectRatio = aspectRatio; self.layoutPriority = layoutPriority
   }
 }
 

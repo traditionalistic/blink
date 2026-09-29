@@ -262,21 +262,22 @@ public struct RenderTree: Sendable {
       && texts[t].props.trailingReserve == p.trailingReserve
   }
 
-  /// Нода .image: payload = ImageID | fit | animated | video (ImagePayload). Без intrinsic size — заполняет constraints
+  /// Нода .image: payload = ImageID | fit | fill | animated | video (ImagePayload). Без intrinsic size — заполняет constraints
   /// (решение 8). video — id из VideoRegistry (решение 4 плана 17).
-  public mutating func makeImage(_ id: ImageID, fit: Bool = false, animated: Bool = false, video: Bool = false,
-                                 paint p: PaintProps = PaintProps()) -> Int32 {
+  public mutating func makeImage(_ id: ImageID, fit: Bool = false, fill: Bool = false, animated: Bool = false,
+                                 video: Bool = false, paint p: PaintProps = PaintProps()) -> Int32 {
     if !video { RenderTree.checkImage(id) }
     let n = makeNode(.image, paint: p)
-    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, animated: animated, video: video)
+    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video)
     return n
   }
 
   /// Смена картинки/режима не меняет layout — только paintGeneration.
-  public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false, animated: Bool = false, video: Bool = false) {
+  public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false, fill: Bool = false, animated: Bool = false,
+                                video: Bool = false) {
     precondition(nodes[Int(i)].kind == .image, "setImage на ноде \(nodes[Int(i)].kind)")
     if !video { RenderTree.checkImage(id) }
-    let p = ImagePayload.encode(id: id, fit: fit, animated: animated, video: video)
+    let p = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video)
     guard nodes[Int(i)].payload != p else { return }
     nodes[Int(i)].payload = p
     paintGeneration &+= 1
@@ -672,6 +673,7 @@ public struct RenderTree: Sendable {
     // ось без флага принуждала бы ребёнка едущим min (Flutter), и рамка прыгала бы (M1 ревью плана 16).
     let dropped = present.frameFlags & ~p.frameFlags != 0
     present.frameFlags = p.frameFlags
+    present.aspectRatio = p.aspectRatio; present.layoutPriority = p.layoutPriority   // тоже неанимируемые (план 21)
     var k = 0
     while k < AnimatableProperty.layoutCases.count {
       let prop = AnimatableProperty.layoutCases[k]

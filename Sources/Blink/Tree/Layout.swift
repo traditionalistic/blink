@@ -65,6 +65,8 @@ extension RenderTree {
   /// финальной волны плана 16). ponytail: ZStack (`main: nil`) сквозь флаговую рамку не смотрит — у `.flexGrow(1)
   /// .frame(height: 44).background(…)` доля доходит до рамки, но обнимающий `Text` внутри остаётся своей ширины;
   /// `.frame(maxWidth: .infinity)` внутри берёт долю сам. Апгрейд — передавать main-ось стека через обёртки.
+  /// Рамка соотношения сторон (`.aspectRatio`) задаёт размер сама — flex сквозь неё не идёт; накладка и подложка
+  /// (`.overlay`/`.background { }`, решение 2 плана 21) пропускают flex базы (`passThrough`).
   @inline(__always) func effectiveFlexGrow(_ i: Int32, main: Int?) -> Float {
     var k = Int(i)
     while true {
@@ -77,14 +79,48 @@ extension RenderTree {
         if let m = main {
           typealias F = LayoutProps.FrameFlag
           if f & (m == 0 ? F.maxX : F.maxY) != 0, layoutProps[k].maxSize[m] == .infinity { return 1 }
-          if f != 0, f & (m == 0 ? F.minX | F.maxX : F.minY | F.maxY) == 0,
+          if f != 0, f & ~(m == 0 ? F.minY | F.maxY : F.minX | F.maxX) == 0,   // флаги только поперёк main
              layoutProps[k].minSize[m] == 0, layoutProps[k].maxSize[m] == .infinity { break }
         }
         guard f == 0, layoutProps[k].minSize == .zero, layoutProps[k].maxSize == SIMD2(repeating: .infinity) else { return 0 }
       default: return 0
       }
-      let c = live(nodes[k].firstChild)
-      guard c != RenderTree.none, live(nodes[Int(c)].nextSibling) == RenderTree.none else { return 0 }
+      let c = passThrough(k)
+      guard c != RenderTree.none else { return 0 }
+      k = Int(c)
+    }
+  }
+
+  /// Ребёнок, сквозь которого обёртка k отдаёт стеку flex и приоритет: база накладки/подложки, иначе единственный живой;
+  /// none — детей нет или их несколько.
+  @inline(__always) func passThrough(_ k: Int) -> Int32 {
+    if nodes[k].kind == .zstack && layoutProps[k].frameFlags != 0 { return base(k) }
+    let c = live(nodes[k].firstChild)
+    return c != RenderTree.none && live(nodes[Int(c)].nextSibling) == RenderTree.none ? c : RenderTree.none
+  }
+
+  /// База накладки (первый живой ребёнок) или подложки (последний живой) у zstack с этими флагами (решение 2 плана 21).
+  func base(_ k: Int) -> Int32 {
+    var c = live(nodes[k].firstChild)
+    guard layoutProps[k].frameFlags & LayoutProps.FrameFlag.background != 0 else { return c }
+    var last = c
+    while c != RenderTree.none { last = c; c = live(nodes[Int(c)].nextSibling) }
+    return last
+  }
+
+  /// Приоритет ребёнка стека (`.layoutPriority`, решение 2 плана 21): свой, иначе — ребёнка обёртки вниз по цепочке,
+  /// как flex (`passThrough`): `.layoutPriority(1).padding(4)` ≡ `.padding(4).layoutPriority(1)`. 0 — не задан.
+  func layoutPriority(_ i: Int32) -> Float {
+    var k = Int(i)
+    while true {
+      let p = layoutProps[k].layoutPriority
+      if p != 0 { return p }
+      switch nodes[k].kind {
+      case .zstack, .padding, .effect, .frame: break
+      default: return 0
+      }
+      let c = passThrough(k)
+      guard c != RenderTree.none else { return 0 }
       k = Int(c)
     }
   }
@@ -156,6 +192,7 @@ extension RenderTree {
       frames[Int(child)].origin = .zero
       return cc.constrain(cs)
     }
+    if f & (LayoutProps.FrameFlag.aspectFit | LayoutProps.FrameFlag.aspectFill) != 0 { return layoutAspect(n, c, child) }
     let l = layoutProps[n]
     var cc = c.enforcing(min: l.minSize, max: l.maxSize)
     var k = 0
@@ -203,9 +240,37 @@ extension RenderTree {
     return size
   }
 
+  /// Соотношение сторон (решение 2 плана 21, `.aspectRatio`): предложение p = c.max; ребёнку — [0, наибольший (fit)
+  /// или наименьший покрывающий (fill) прямоугольник с r = ширина / высота в p]. Ось без предела (строка List) — из
+  /// ограниченной; обе без предела (или r не > 0) — ребёнку p как есть, соотношение не действует. Нода — размер ребёнка,
+  /// зажатый в c, ребёнок по центру: fill вылезает за c поровну с краёв, как у SwiftUI (обрезает `.clipped()`).
+  private mutating func layoutAspect(_ n: Int, _ c: BoxConstraints, _ child: Int32) -> SIMD2<Float> {
+    let r = layoutProps[n].aspectRatio
+    let fill = layoutProps[n].frameFlags & LayoutProps.FrameFlag.aspectFill != 0
+    var p = c.max
+    if r > 0 && r.isFinite {
+      switch (p.x.isFinite, p.y.isFinite) {
+      case (true, true):
+        let w = fill ? max(p.x, p.y * r) : min(p.x, p.y * r)
+        p = SIMD2(w, w / r)
+      case (true, false): p.y = p.x / r
+      case (false, true): p.x = p.y * r
+      case (false, false): break
+      }
+    }
+    guard child != RenderTree.none else { return c.constrain(p.x.isFinite ? p : .zero) }
+    assert(live(nodes[Int(child)].nextSibling) == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
+    let cs = layoutNode(child, BoxConstraints(min: .zero, max: p))
+    let size = c.constrain(cs)
+    frames[Int(child)].origin = (size - cs) / 2
+    return size
+  }
+
   /// ZStack: дети — в ослабленных constraints (min 0). Единственный flex-ребёнок (решение 2 плана 16) — в
   /// constraints как есть: обёртка `.opacity`/`.background`/жеста над `.flexGrow` отдаёт ему долю стека целиком.
+  /// С флагом накладки/подложки — `layoutOverlay`.
   private mutating func layoutZStack(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
+    if layoutProps[n].frameFlags != 0 { return layoutOverlay(n, c) }
     let first = live(nodes[n].firstChild)
     let single = first != RenderTree.none && live(nodes[Int(first)].nextSibling) == RenderTree.none
     let cc = single && effectiveFlexGrow(first, main: nil) > 0 ? c : BoxConstraints(min: .zero, max: c.max)
@@ -224,6 +289,28 @@ extension RenderTree {
       child = live(nodes[k].nextSibling)
     }
     return size
+  }
+
+  /// Накладка и подложка (решение 2 плана 21, `.overlay`/`.background { }`): база (`base`) меряется, как единственный
+  /// ребёнок ZStack, и задаёт размер ноды; остальные дети — в [0, размер базы], встают в её рамке по alignment. База —
+  /// в левом верхнем углу ноды, как содержимое прочих обёрток-модификаторов (нода больше базы только под min родителя).
+  /// ponytail: база — одна нода; база без ноды (`if` без ветки) или из нескольких (ForEach) — базой считается крайняя
+  /// нода по порядку, накладка тогда меряется сама. Апгрейд — счётчик нод базы в payload обёртки.
+  private mutating func layoutOverlay(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
+    let b = base(n)
+    guard b != RenderTree.none else { return c.min }
+    let cc = effectiveFlexGrow(b, main: nil) > 0 ? c : BoxConstraints(min: .zero, max: c.max)
+    let bs = layoutNode(b, cc)
+    frames[Int(b)].origin = .zero
+    let oc = BoxConstraints(min: .zero, max: bs)
+    let align = layoutProps[n].alignment
+    var child = live(nodes[n].firstChild)
+    while child != RenderTree.none {
+      let k = Int(child)
+      if child != b { frames[k].origin = (bs - layoutNode(child, oc)) * align }
+      child = live(nodes[k].nextSibling)
+    }
+    return c.constrain(bs)
   }
 
   /// Flex по модели Flutter. Размер по main: max[main], если есть flex-дети и он конечен, иначе сумма детей + spacing.
@@ -251,7 +338,11 @@ extension RenderTree {
       }
       child = live(nodes[k].nextSibling)
     }
-    used += props.spacing * Float(max(0, count - 1))
+    let gaps = props.spacing * Float(max(0, count - 1))
+    used += gaps
+    // Переполнение (решение 2 плана 21): дети с меньшим `.layoutPriority` перемеряются с остатком; без приоритетов —
+    // как было. Холодный путь — отдельной функцией.
+    if bounded && used > c.max[main] { shrinkByPriority(n, c, main: main, gaps: gaps, used: &used, crossMax: &crossMax) }
 
     // Проход 2: остаток делится по flexGrow, main tight.
     if totalGrow > 0 {
@@ -290,6 +381,69 @@ extension RenderTree {
       child = live(nodes[k].nextSibling)
     }
     return size
+  }
+
+  /// Переполненный ограниченный стек (решение 2 плана 21): никто из не-flex детей не задал `.layoutPriority` — ничего
+  /// (дети вылезают, как раньше). Иначе уровни приоритета сверху вниз получают остаток места по main: уровень, что
+  /// влезает, остаётся как измерен; не влезающий перемеряется — ребёнку доля остатка поровну между ещё не
+  /// перемеренными детьми уровня (недобранное переходит следующим); ниже — что осталось, вплоть до 0. `Text` в
+  /// меньшей доле переносится или усекается «…». Flex-дети в проходе 1 не мерились и здесь не участвуют.
+  /// ponytail: доля — поровну в порядке детей; у SwiftUI дети уровня сортируются по гибкости, и нижним уровням
+  /// заранее оставляется их минимум. Апгрейд — те же два шага, если лента упрётся.
+  @inline(never)
+  private mutating func shrinkByPriority(_ n: Int, _ c: BoxConstraints, main: Int, gaps: Float, used: inout Float,
+                                        crossMax: inout Float) {
+    var level = -Float.infinity, any = false
+    var child = live(nodes[n].firstChild)
+    while child != RenderTree.none {
+      if effectiveFlexGrow(child, main: main) == 0 {
+        let p = layoutPriority(child)
+        any = any || p != 0
+        level = max(level, p)
+      }
+      child = live(nodes[Int(child)].nextSibling)
+    }
+    guard any else { return }
+    var avail = max(0, c.max[main] - gaps)
+    while true {
+      // Сумма и число детей уровня; следующий уровень — наибольший приоритет ниже текущего.
+      var sum: Float = 0, count = 0, next = -Float.infinity, found = false
+      child = live(nodes[n].firstChild)
+      while child != RenderTree.none {
+        if effectiveFlexGrow(child, main: main) == 0 {
+          let p = layoutPriority(child)
+          if p == level { sum += frames[Int(child)].size[main]; count += 1 }
+          else if p < level && (!found || p > next) { next = p; found = true }
+        }
+        child = live(nodes[Int(child)].nextSibling)
+      }
+      if sum > avail {
+        sum = 0
+        child = live(nodes[n].firstChild)
+        while child != RenderTree.none {
+          if effectiveFlexGrow(child, main: main) == 0 && layoutPriority(child) == level {
+            var cc = BoxConstraints(min: .zero, max: c.max)
+            cc.max[main] = max(0, avail - sum) / Float(count)
+            sum += layoutNode(child, cc)[main]
+            count -= 1
+          }
+          child = live(nodes[Int(child)].nextSibling)
+        }
+      }
+      avail = max(0, avail - sum)
+      guard found else { break }
+      level = next
+    }
+    used = gaps; crossMax = 0
+    let cross = 1 - main
+    child = live(nodes[n].firstChild)
+    while child != RenderTree.none {
+      if effectiveFlexGrow(child, main: main) == 0 {
+        let s = frames[Int(child)].size
+        used += s[main]; crossMax = max(crossMax, s[cross])
+      }
+      child = live(nodes[Int(child)].nextSibling)
+    }
   }
 
   /// Scroll (решение 1): сам занимает предложенное, дети — стек по его оси с неограниченной main-осью; размер

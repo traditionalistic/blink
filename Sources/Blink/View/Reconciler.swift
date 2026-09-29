@@ -286,11 +286,11 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     finish(e)
   }
 
-  /// Лист .image: payload = id | fit.
-  mutating func image<V: View>(_: V.Type, id: ImageID, fit: Bool, animated: Bool = false) {
+  /// Лист .image: payload = id | fit | fill | animated.
+  mutating func image<V: View>(_: V.Type, id: ImageID, fit: Bool, fill: Bool = false, animated: Bool = false) {
     let (e, _) = match(V.self, node: .image) { nil }
     let n = store.elements[Int(e)].node
-    tree.setImage(n, id, fit: fit, animated: animated)
+    tree.setImage(n, id, fit: fit, fill: fill, animated: animated)
     place(n)
     finish(e)
   }

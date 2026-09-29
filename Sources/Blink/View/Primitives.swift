@@ -247,10 +247,12 @@ extension Text {
 }
 
 /// Картинка (нода .image): заполняет constraints — размер задаёт .frame(); по умолчанию растягивается,
-/// scaledToFit() вписывает по центру. Декод — в фоне по первому появлению на экране (решение 8).
+/// scaledToFit() вписывает по центру, scaledToFill() покрывает рамку, лишнее срезается по центру (решение 2 плана 21).
+/// Декод — в фоне по первому появлению на экране (решение 8).
 public struct Image: PrimitiveView, Equatable {
   public var source: ImageSource
   public var fit = false
+  public var fill = false
   public nonisolated init(url: URL) { source = .file(url) }
   public nonisolated init(data: Data) { source = .data(data) }
   /// Ресурс бандла по имени с расширением ("logo.png"). Нет такого — лог и пустой источник: картинка не рисуется
@@ -263,23 +265,29 @@ public struct Image: PrimitiveView, Equatable {
       source = .data(Data())
     }
   }
-  public nonisolated func scaledToFit() -> Image { var i = self; i.fit = true; return i }
+  public nonisolated func scaledToFit() -> Image { var i = self; i.fit = true; i.fill = false; return i }
+  /// Покрыть рамку с сохранением пропорций: лишнее срезается по центру через uv (как `VideoLayer` с `.fill`), без
+  /// `.clipped()`.
+  public nonisolated func scaledToFill() -> Image { var i = self; i.fill = true; i.fit = false; return i }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit)
+    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, fill: view.fill)
   }
 }
 
 /// Анимированная картинка GIF/APNG/WebP (решение 3 плана 17): нода .image с битом анимации. Все кадры декодируются в
 /// фоне в атлас одной текстуры, кадр по времени показа выбирает render thread — UIActor не участвует. Цикл
-/// бесконечный. Вне экрана не тикает. Файл с одним кадром — как `Image`. fit — как у `Image.scaledToFit()`.
+/// бесконечный. Вне экрана не тикает. Файл с одним кадром — как `Image`. fit — как у `Image.scaledToFit()`, fill — как
+/// у `Image.scaledToFill()`.
 /// Источник — лучше `.file`: байты `.data` ImageRegistry держит до конца процесса, а анимированные файлы велики (аудит
 /// памяти MA3).
 public struct AnimatedImage: PrimitiveView, Equatable {
   public var source: ImageSource
   public var fit: Bool
+  public var fill = false
   public nonisolated init(_ source: ImageSource, fit: Bool = true) { self.source = source; self.fit = fit }
+  public nonisolated func scaledToFill() -> AnimatedImage { var i = self; i.fill = true; i.fit = false; return i }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, animated: true)
+    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, fill: view.fill, animated: true)
   }
 }
 

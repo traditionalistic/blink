@@ -25,7 +25,7 @@ public final class ImageRegistry: Sendable {
   public func id(for s: ImageSource) -> ImageID {
     state.withLock { st in
       if let i = st.ids[s] { return i }
-      // Потолок id — ImagePayload.maxID (2^29 − 1): биты 29–31 payload'а — флаги.
+      // Потолок id — ImagePayload.maxID (2^28 − 1): биты 28–31 payload'а — флаги.
       precondition(st.sources.count <= Int(ImagePayload.maxID), "ImageRegistry переполнен")
       st.sources.append(s)
       let i = ImageID(st.sources.count - 1)
@@ -40,18 +40,19 @@ public final class ImageRegistry: Sendable {
   func isRegistered(_ id: ImageID) -> Bool { state.withLock { Int(id) < $0.sources.count } }
 }
 
-/// Node.payload картинки: ImageID в битах 0–28, бит 31 — fit (вписать с сохранением пропорций), бит 30 — анимированная
-/// (решение 3 плана 17), бит 29 — видео (решение 4): id тогда — из VideoRegistry. Отсюда потолок id — `maxID`, его держат
-/// оба реестра.
+/// Node.payload картинки: ImageID в битах 0–27, бит 31 — fit (вписать с сохранением пропорций), бит 30 — анимированная
+/// (решение 3 плана 17), бит 29 — видео (решение 4): id тогда — из VideoRegistry, бит 28 — fill (покрыть рамку, лишнее
+/// срезать по центру через uv; решение 2 плана 21). Отсюда потолок id — `maxID`, его держат оба реестра.
 public enum ImagePayload {
   static let fitBit: UInt32 = 1 << 31
   static let animatedBit: UInt32 = 1 << 30
   static let videoBit: UInt32 = 1 << 29
-  public static let maxID: ImageID = (1 << 29) - 1
+  static let fillBit: UInt32 = 1 << 28
+  public static let maxID: ImageID = (1 << 28) - 1
 
-  public static func encode(id: ImageID, fit: Bool, animated: Bool = false, video: Bool = false) -> Int32 {
+  public static func encode(id: ImageID, fit: Bool, fill: Bool = false, animated: Bool = false, video: Bool = false) -> Int32 {
     precondition(id <= maxID, "ImageID \(id) выше потолка payload'а")
-    return Int32(bitPattern: id | (fit ? fitBit : 0) | (animated ? animatedBit : 0) | (video ? videoBit : 0))
+    return Int32(bitPattern: id | (fit ? fitBit : 0) | (fill ? fillBit : 0) | (animated ? animatedBit : 0) | (video ? videoBit : 0))
   }
   public static func decode(_ payload: Int32) -> (id: ImageID, fit: Bool) {
     let raw = UInt32(bitPattern: payload)
@@ -59,6 +60,7 @@ public enum ImagePayload {
   }
   public static func isAnimated(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & animatedBit != 0 }
   public static func isVideo(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & videoBit != 0 }
+  public static func isFill(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & fillBit != 0 }
 }
 
 /// BGRA premultiplied, готово в текстуру. Анимированная (решение 3 плана 17): `bytes` — атлас-сетка кадров, `delays` —

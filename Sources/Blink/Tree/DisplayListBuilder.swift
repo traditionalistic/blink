@@ -163,6 +163,9 @@ public enum DisplayListBuilder {
         } else {
           // ponytail: размер декода (maxPixel) не учитывает масштаб трансформа — увеличенная картинка мылится.
           // Апгрейд-путь: декодировать в масштабе преобразования (px · sqrt|det| у list.transforms[op.transform]).
+          // ponytail: у fill (`scaledToFill`) декод — тоже по большей стороне рамки, а видна часть картинки: у
+          // неквадратной мылится до её соотношения сторон раз. Апгрейд — с передекодом по запросу крупнее (Task 4 плана
+          // 21) просить max(px.x, px.y · w/h) у альбомной, max(px.y, px.x · h/w) у портретной по img.size.
           let px = frame.size * scale
           resolved = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up)),
                                     time: ImagePayload.isAnimated(op.paint) ? time : nil)
@@ -174,11 +177,14 @@ public enum DisplayListBuilder {
           let k = min(frame.size.x / img.size.x, frame.size.y / img.size.y)
           let sz = img.size * k
           f = Rect(origin: frame.origin + (frame.size - sz) / 2, size: sz)
-        } else if video {   // .fill: заполнить с сохранением пропорций, лишнее по центру срезают uv
+        } else if video || ImagePayload.isFill(op.paint) {
+          // .fill (видео; `scaledToFill`, решение 2 плана 21): заполнить с сохранением пропорций, лишнее по центру срезают
+          // uv — внутри uv картинки (у анимированной — её ячейка атласа).
           let k = max(frame.size.x / img.size.x, frame.size.y / img.size.y)
           let part = frame.size / (img.size * k)
-          uv0 = (1 - part) / 2
-          uv1 = uv0 + part
+          let span = uv1 - uv0
+          uv0 += span * (1 - part) / 2
+          uv1 = uv0 + span * part
         }
         // Поворот дорожки видео (решение I2 ревью Task 4): uv выше — в осях экрана, здесь — в оси текстуры; 90°/270°
         // меняют оси местами — это делает quad_vertex по биту 31 slot'а (uv0/uv1 сами поворот не выражают).

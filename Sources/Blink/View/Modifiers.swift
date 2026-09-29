@@ -1,5 +1,6 @@
-/// Модификаторы v1 оборачивают content в ноду (решение 7): padding → .padding, frame/flexGrow → .frame,
-/// opacity/clipped/clipShape/compositingGroup/blur/background(material) → .zstack с paint. ponytail: слияние
+/// Модификаторы v1 оборачивают content в ноду (решение 7): padding → .padding, frame/flexGrow/aspectRatio/layoutPriority
+/// → .frame, opacity/clipped/clipShape/compositingGroup/blur/background(material) → .zstack с paint, overlay/background
+/// с содержимым → .zstack с флагом базы (решение 2 плана 21). ponytail: слияние
 /// LayoutProps в ноду ребёнка-примитива — когда упрётся layout.
 public struct _PaddingModifier<Content: View>: PrimitiveView {
   let insets: Insets
@@ -14,6 +15,24 @@ public struct _FrameModifier<Content: View>: PrimitiveView {
   let content: Content
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     r.container(Self.self, kind: .frame, layout: view.layout, content: view.content)
+  }
+}
+
+/// Накладка/подложка (решение 2 плана 21, `.overlay`/`.background { }`): нода .zstack с флагом — размер по базе
+/// (`content`), `overlay` получает предложение размером базы и встаёт в ней по alignment. Подложка — первой, под базой.
+public struct _OverlayModifier<Content: View, Overlay: View>: PrimitiveView {
+  let alignment: Alignment
+  let isBackground: Bool
+  let content: Content
+  let overlay: Overlay
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    typealias F = LayoutProps.FrameFlag
+    let l = LayoutProps(alignment: view.alignment.simd, frameFlags: view.isBackground ? F.background : F.overlay)
+    if view.isBackground {
+      r.container(Self.self, kind: .zstack, layout: l, content: _Tuple2View(a: view.overlay, b: view.content))
+    } else {
+      r.container(Self.self, kind: .zstack, layout: l, content: _Tuple2View(a: view.content, b: view.overlay))
+    }
   }
 }
 
@@ -140,6 +159,9 @@ public struct _OffsetModifier<Content: View>: PrimitiveView {
   }
 }
 
+/// Как ребёнок ложится в соотношение сторон (`.aspectRatio`, решение 2 плана 21): вписаться в предложение или покрыть его.
+public enum ContentMode: Sendable { case fit, fill }
+
 /// Форма clip'а (решение 5 плана 11): край режется со сглаживанием, в том числе под поворотом.
 public enum ClipShape: Equatable, Sendable {
   case rect
@@ -208,6 +230,34 @@ extension View {
   /// Через `.frame(…)` с заданными границами flex не проходит — рамка задаёт размер сама. В неограниченной по главной
   /// оси раскладке (контент скролла) flex не действует — ребёнок меряется по себе.
   public func flexGrow(_ grow: Float = 1) -> _FrameModifier<Self> { .init(layout: LayoutProps(flexGrow: grow), content: self) }
+
+  /// Соотношение сторон `ratio` = ширина / высота (как у SwiftUI, решение 2 плана 21): ребёнку предлагается наибольший
+  /// (`.fit`) или наименьший покрывающий (`.fill`) прямоугольник с этим соотношением в предложении; по оси без предела
+  /// (строка `List`) — из ограниченной, обе без предела — ребёнок своего размера. `.fill` вылезает за предложение
+  /// поровну с краёв — режьте `.clipped()`. Рамка задаёт размер сама: flex стека сквозь неё не идёт.
+  public func aspectRatio(_ ratio: Float, contentMode: ContentMode = .fit) -> _FrameModifier<Self> {
+    typealias F = LayoutProps.FrameFlag
+    return .init(layout: LayoutProps(frameFlags: contentMode == .fill ? F.aspectFill : F.aspectFit, aspectRatio: ratio),
+                 content: self)
+  }
+
+  /// Приоритет в стеке (как у SwiftUI, решение 2 плана 21): если детям ограниченного стека не хватает места по главной
+  /// оси, дети с меньшим приоритетом перемеряются с остатком (`Text` переносится или усекается «…»). По умолчанию 0;
+  /// стек, где никто приоритет не задал, при переполнении раскладывается как раньше — дети вылезают за край.
+  public func layoutPriority(_ p: Double) -> _FrameModifier<Self> {
+    .init(layout: LayoutProps(layoutPriority: Float(p)), content: self)
+  }
+
+  /// Накладка поверх (как `.overlay(alignment:content:)` у SwiftUI, решение 2 плана 21): размер — по этой вью (базе),
+  /// накладке предлагается размер базы, она встаёт в базе по `alignment`. Flex и приоритет базы стек видит сквозь неё.
+  public func overlay<V: View>(alignment: Alignment = .center, @ViewBuilder content: () -> V) -> _OverlayModifier<Self, V> {
+    .init(alignment: alignment, isBackground: false, content: self, overlay: content())
+  }
+
+  /// Подложка под этой вью (как `.background(alignment:content:)` у SwiftUI): как `overlay`, но рисуется под базой.
+  public func background<V: View>(alignment: Alignment = .center, @ViewBuilder content: () -> V) -> _OverlayModifier<Self, V> {
+    .init(alignment: alignment, isBackground: true, content: self, overlay: content())
+  }
 
   public func opacity(_ value: Float) -> _GroupModifier<Self> { .init(paint: PaintProps(opacity: value), content: self) }
   public func clipped() -> _GroupModifier<Self> { .init(paint: PaintProps(clipsChildren: true), content: self) }
