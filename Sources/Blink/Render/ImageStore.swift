@@ -9,14 +9,34 @@ import os   // Logger: интерполяция OSLogMessage требует им
 /// вытесняем: она на экране. Вытесненная при следующем появлении декодируется заново. Владеет Renderer.
 /// Анимированная картинка (решение 3 плана 17) — одна текстура-атлас всех кадров в одном слоте: бюджет байт общий,
 /// вытесняется целиком. Слот на кадр съел бы 256 слотов TextureTable десятком GIF'ов.
-/// ponytail: повторный `resolve` с бо́льшим `maxPixel`, пока картинка `.ready`, не передекодирует — ветка `.ready`
-/// новый `maxPixel` игнорирует (разрешение декода фиксируется первым запросом на всё время жизни текстуры).
+/// Передекод (решение 4 плана 21): запрос в 1.5× больше запроса текущей текстуры — новый декод в фоне, до его
+/// готовности рисуется старая текстура. Меньший запрос текстуру не меняет.
+/// Затухание (решение 4): запись помнит, была ли картинка не готова, когда её квад был в кадре, и время показа первого
+/// кадра с текстурой после этого — по нему DisplayListBuilder проявляет квад (`Resolved.shown`).
 public final class ImageStore: @unchecked Sendable {
   enum Status: Equatable { case absent, loading, ready, failed }
   private enum State {
-    case loading(wanted: UInt64)                                   // кадр, на котором картинку последний раз просили
-    case ready(slot: UInt32, size: SIMD2<Float>, bytes: Int, used: UInt64, frames: Frames?)
+    /// wanted — кадр, на котором картинку последний раз просили; asked — maxPixel декода; missed — квад был в кадре.
+    case loading(wanted: UInt64, asked: Int, missed: Bool)
+    case ready(Entry)
     case failed
+  }
+
+  /// Готовая картинка.
+  private struct Entry {
+    var slot: UInt32
+    var size: SIMD2<Float>
+    var bytes: Int
+    var used: UInt64
+    var frames: Frames?
+    /// maxPixel, под который декодирована текстура; больше исходника она не бывает — сравнение с запросом, не с size,
+    /// иначе маленький исходник передекодировался бы на каждом кадре.
+    var asked: Int
+    /// maxPixel идущего передекода; 0 — нет.
+    var pending = 0
+    /// Время показа первого кадра с текстурой после пропуска (квад был в кадре до готовности): +∞ — ещё не показана,
+    /// −∞ — пропуска не было (затухания нет).
+    var shown: Double
   }
 
   /// Кадры в атласе (см. DecodedImage): кадр k — ячейка (k % cols, k / cols) с шагом cell + 2 px.
@@ -44,7 +64,7 @@ public final class ImageStore: @unchecked Sendable {
 
   /// Что рисовать: слот, размер кадра в px, его uv в текстуре. `next` — когда анимированная сменит кадр (время
   /// показа), у статичной — ∞; `frame` — индекс кадра. `turns` — поворот видео по часовой в четвертях (VideoStore),
-  /// `size` тогда — уже повёрнутый.
+  /// `size` тогда — уже повёрнутый. `shown` — начало затухания (см. `Entry.shown`), −∞ — без него.
   struct Resolved {
     var slot: UInt32
     var size: SIMD2<Float>
@@ -53,6 +73,7 @@ public final class ImageStore: @unchecked Sendable {
     var frame = 0
     var next = Double.infinity
     var turns: UInt8 = 0
+    var shown = -Double.infinity
   }
 
   static let slotReserve = 4
@@ -97,24 +118,43 @@ public final class ImageStore: @unchecked Sendable {
   }
 
   /// Что рисовать, либо nil (грузится / не декодировалась). Первое обращение ставит декод в очередь; каждое
-  /// следующее — подтверждает, что картинка ещё нужна. `time` задан — картинка анимированная (решение 3 плана 17):
-  /// кадр по времени показа `time`. Её запись отдельна от статичной из того же источника: ключ — id с битом анимации.
-  /// `template` — шаблон (решение 3 плана 21): растр белый, запись тоже своя — ключ с битом шаблона.
-  func resolve(_ id: ImageID, maxPixel: Int, time: Double? = nil, template: Bool = false) -> Resolved? {
-    let key = (time == nil ? id : id | ImagePayload.animatedBit) | (template ? ImagePayload.templateBit : 0)
+  /// следующее — подтверждает, что картинка ещё нужна. `animated` — кадр по времени показа `time` (решение 3 плана 17).
+  /// Её запись отдельна от статичной из того же источника: ключ — id с битом анимации. `template` — шаблон (решение 3
+  /// плана 21): растр белый, запись тоже своя — ключ с битом шаблона; передекод идёт под тем же ключом.
+  /// `fill` — рамка в px у `scaledToFill` (передано из Task 2 в решение 4): пропорции w/h известны после первого
+  /// декода, дальше запрос — покрывающий: max(px.x, px.y·w/h) × max(px.y, px.x·h/w), его бо́льшая сторона.
+  /// `visible` — квад в кадре: пропуск (не готова) запоминается для затухания, первый показ после него — `shown`.
+  func resolve(_ id: ImageID, maxPixel: Int, fill: SIMD2<Float>? = nil, animated: Bool = false, time: Double = 0,
+               template: Bool = false, visible: Bool = true) -> Resolved? {
+    let key = (animated ? id | ImagePayload.animatedBit : id) | (template ? ImagePayload.templateBit : 0)
     switch states[key] {
-    case .ready(let slot, let size, let bytes, _, let frames):
-      states[key] = .ready(slot: slot, size: size, bytes: bytes, used: frame, frames: frames)
-      guard let frames, let time else { return Resolved(slot: slot, size: size) }
-      return frames.at(time, slot: slot)
-    case .loading:
-      states[key] = .loading(wanted: frame)
+    case .ready(var e):
+      e.used = frame
+      var want = maxPixel
+      if let px = fill {
+        let k = e.size.x / e.size.y
+        want = max(want, Int(max(px.y * k, px.x / k).rounded(.up)))
+      }
+      if e.pending != 0 {
+        queue.touch(key, frame: frame)
+      } else if want > e.asked && 2 * want >= 3 * e.asked {
+        e.pending = want
+        queue.request(key, source: ImageRegistry.shared.source(id), maxPixel: want, frame: frame)
+      }
+      if visible && e.shown == .infinity { e.shown = time }
+      states[key] = .ready(e)
+      var r = Resolved(slot: e.slot, size: e.size)
+      if animated, let frames = e.frames { r = frames.at(time, slot: e.slot) }
+      r.shown = e.shown
+      return r
+    case .loading(_, let asked, let missed):
+      states[key] = .loading(wanted: frame, asked: asked, missed: missed || visible)
       queue.touch(key, frame: frame)
       return nil
     case .failed:
       return nil
     case nil:
-      states[key] = .loading(wanted: frame)
+      states[key] = .loading(wanted: frame, asked: maxPixel, missed: visible)
       queue.request(key, source: ImageRegistry.shared.source(id), maxPixel: maxPixel, frame: frame)
       return nil
     }
@@ -142,12 +182,17 @@ public final class ImageStore: @unchecked Sendable {
   /// когда-либо получить слот; такая картинка всё равно запросится заново, когда кадр пересоберётся по другой
   /// причине. Неудачная загрузка текстуры (upload() вернул nil) — тоже не в счёт по той же причине: слот сам
   /// по себе от этого не появится.
+  /// Передекод готовой (решение 4 плана 21) — `swap`.
   @discardableResult
   func drain() -> Bool {
     let ready = inbox.take()
     var changed = false
     for (id, outcome) in ready {
-      guard case .loading(let wanted)? = states[id] else { continue }     // уже не ждём
+      if case .ready(let e)? = states[id], e.pending != 0 {
+        changed = swap(id, e, outcome) || changed
+        continue
+      }
+      guard case .loading(let wanted, let asked, let missed)? = states[id] else { continue }     // уже не ждём
       switch outcome {
       case .dropped:
         states[id] = nil                                                  // устарел в очереди: запросится при появлении
@@ -171,29 +216,54 @@ public final class ImageStore: @unchecked Sendable {
           states[id] = nil
           continue                                                        // иначе не в счёт — см. доку метода
         }
-        guard let t = upload(img) else {
-          if !warnedNoTexture {
-            warnedNoTexture = true
-            Signposts.diagnostics.error("ImageStore: не удалось создать MTLTexture — картинка запросится заново")
-          }
+        guard let e = register(img, asked: asked, shown: missed ? .infinity : -.infinity) else {
           states[id] = nil
           continue                                                        // тоже ретраится — тоже не в счёт
         }
-        guard let slot = textures.tryRegister(t) else {
-          states[id] = nil   // слот пропал между проверками — не должно происходить (один render thread)
-          continue
-        }
-        let b = img.width * img.height * 4
-        bytes += b
-        let atlas = SIMD2(Float(img.width), Float(img.height))
-        let frames = img.delays.isEmpty ? nil
-          : Frames(delays: img.delays, total: img.delays.reduce(0, +), cols: img.cols,
-                   cell: SIMD2(Float(img.cell.x), Float(img.cell.y)), atlas: atlas)
-        states[id] = .ready(slot: slot, size: frames?.cell ?? atlas, bytes: b, used: frame, frames: frames)
+        states[id] = .ready(e)
         changed = true
       }
     }
     return changed
+  }
+
+  /// Итог передекода готовой картинки: новая текстура заменяет старую (та уходит в retire, как при вытеснении), время
+  /// показа — прежнее (второго затухания нет). Устарел в очереди — остаётся старая, запросится снова, если нужен.
+  /// Не декодировался, нет слота или текстуры — тоже старая, но запрос считается выполненным, иначе каждый кадр ставил
+  /// бы тот же обречённый декод. ponytail: нехватка слота бывает только на миг (резерв `slotReserve`), картинка тогда
+  /// остаётся мягкой до запроса ещё крупнее; апгрейд — повтор, как у первого декода. true — поменялось, что рисовать.
+  private func swap(_ id: ImageID, _ old: Entry, _ outcome: DecodeQueue.Outcome) -> Bool {
+    var e = old
+    e.pending = 0
+    defer { states[id] = .ready(e) }
+    guard case .decoded(let decoded) = outcome else { return false }
+    e.asked = old.pending
+    guard let img = decoded, textures.freeSlots > 0, let new = register(img, asked: old.pending, shown: old.shown) else {
+      return false
+    }
+    textures.retire(old.slot, frame: frame)
+    bytes -= old.bytes
+    e = new
+    return true
+  }
+
+  /// Текстура декода в свободный слот TextureTable — запись готовой картинки (размер — кадра у анимированной).
+  private func register(_ img: DecodedImage, asked: Int, shown: Double) -> Entry? {
+    guard let t = upload(img) else {
+      if !warnedNoTexture {
+        warnedNoTexture = true
+        Signposts.diagnostics.error("ImageStore: не удалось создать MTLTexture — картинка запросится заново")
+      }
+      return nil
+    }
+    guard let slot = textures.tryRegister(t) else { return nil }   // слот пропал между проверками — один render thread
+    let b = img.width * img.height * 4
+    bytes += b
+    let atlas = SIMD2(Float(img.width), Float(img.height))
+    let frames = img.delays.isEmpty ? nil
+      : Frames(delays: img.delays, total: img.delays.reduce(0, +), cols: img.cols,
+               cell: SIMD2(Float(img.cell.x), Float(img.cell.y)), atlas: atlas)
+    return Entry(slot: slot, size: frames?.cell ?? atlas, bytes: b, used: frame, frames: frames, asked: asked, shown: shown)
   }
 
   private func upload(_ img: DecodedImage) -> MTLTexture? {
@@ -214,11 +284,11 @@ public final class ImageStore: @unchecked Sendable {
       var victim: ImageID?
       var oldest = UInt64.max
       for (id, s) in states {
-        if case .ready(_, _, _, let used, _) = s, used &+ 1 < frame, used < oldest { victim = id; oldest = used }
+        if case .ready(let e) = s, e.used &+ 1 < frame, e.used < oldest { victim = id; oldest = e.used }
       }
-      guard let v = victim, case .ready(let slot, _, let b, _, _)? = states[v] else { return }
-      textures.retire(slot, frame: frame)
-      bytes -= b
+      guard let v = victim, case .ready(let e)? = states[v] else { return }
+      textures.retire(e.slot, frame: frame)
+      bytes -= e.bytes
       states[v] = nil
     }
   }

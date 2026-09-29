@@ -194,6 +194,10 @@ public struct RenderTree: Sendable {
   /// 0 — пустая таблица.
   public internal(set) var gradientsVersion: UInt64 = 0
   private static let gradientVersions = Atomic<UInt64>(0)
+  /// Длительность `fadeIn` (с) нод .image с битом затухания в payload (решение 4 плана 21): боковая таблица, как стопы
+  /// градиента, — у PaintProps и Node места нет. Пишет setImage/makeImage вместе с битом; без бита запись не читается,
+  /// поэтому при освобождении ноды не снимается (записей не больше слотов нод).
+  public internal(set) var imageFades: [Int32: Float] = [:]
 
   public init() {}
 
@@ -262,25 +266,31 @@ public struct RenderTree: Sendable {
       && texts[t].props.trailingReserve == p.trailingReserve
   }
 
-  /// Нода .image: payload = ImageID | fit | fill | animated | video | template (ImagePayload). Без intrinsic size —
+  /// Нода .image: payload = ImageID | fit | fill | animated | video | template | fade (ImagePayload). Без intrinsic size —
   /// заполняет constraints (решение 8); свой размер (символ, решение 3 плана 21) — конечный `LayoutProps.maxSize` ноды.
   /// video — id из VideoRegistry (решение 4 плана 17). template — тон квада из `paint.fill` (решение 3 плана 21).
+  /// fade > 0 — `fadeIn` (с, решение 4): бит в payload, длительность — в `imageFades`.
   public mutating func makeImage(_ id: ImageID, fit: Bool = false, fill: Bool = false, animated: Bool = false,
-                                 video: Bool = false, template: Bool = false, paint p: PaintProps = PaintProps()) -> Int32 {
+                                 video: Bool = false, template: Bool = false, fade: Float = 0,
+                                 paint p: PaintProps = PaintProps()) -> Int32 {
     if !video { RenderTree.checkImage(id) }
     let n = makeNode(.image, paint: p)
-    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video, template: template)
+    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video, template: template,
+                                                fade: fade > 0)
+    if fade > 0 { imageFades[n] = fade }
     return n
   }
 
   /// Смена картинки/режима не меняет layout — только paintGeneration.
   public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false, fill: Bool = false, animated: Bool = false,
-                                video: Bool = false, template: Bool = false) {
+                                video: Bool = false, template: Bool = false, fade: Float = 0) {
     precondition(nodes[Int(i)].kind == .image, "setImage на ноде \(nodes[Int(i)].kind)")
     if !video { RenderTree.checkImage(id) }
-    let p = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video, template: template)
-    guard nodes[Int(i)].payload != p else { return }
+    let p = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video, template: template,
+                                fade: fade > 0)
+    guard nodes[Int(i)].payload != p || fade > 0 && imageFades[i] != fade else { return }
     nodes[Int(i)].payload = p
+    if fade > 0 { imageFades[i] = fade }
     paintGeneration &+= 1
   }
 

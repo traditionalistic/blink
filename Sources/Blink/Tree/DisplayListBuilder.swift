@@ -11,7 +11,8 @@ public enum DisplayListBuilder {
   /// сдвиги скроллов, индекс у инстанса — индекс op'а; текст и картинки культятся по образу.
   /// `time` — время показа кадра (решение 3 плана 17): по нему анимированная картинка выбирает кадр, а
   /// `list.nextImageFrame` получает ближайшую смену кадра среди видимых. Видимое видео (решение 4) тянет по нему новый
-  /// кадр из AVPlayerItemVideoOutput и попадает в `list.videos`.
+  /// кадр из AVPlayerItemVideoOutput и попадает в `list.videos`. Затухание картинки (решение 4 плана 21) — тоже по
+  /// нему: opacity квада × (time − shown) / duration, пока < 1, и `nextImageFrame` — этот же кадр (следующий строится).
   public static func build(_ s: FrameSnapshot, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil,
                            time: Double = 0, scrollDeltas: ContiguousArray<SIMD2<Float>> = [], into list: inout DisplayList) {
     list.reset()
@@ -27,6 +28,7 @@ public enum DisplayListBuilder {
     // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.
     var i = 0
     var tinted = 0   // следующий тон шаблона в s.imageTints
+    var faded = 0    // следующая длительность затухания в s.imageFades
     while i < s.ops.count {
       let op = s.ops[i]
       i += 1
@@ -157,6 +159,11 @@ public enum DisplayListBuilder {
           tint *= s.imageTints[tinted].simd
           tinted += 1
         }
+        var fade: Float = 0   // затухание (решение 4 плана 21), тоже до любого break
+        if ImagePayload.isFading(op.paint) {
+          fade = s.imageFades[faded]
+          faded += 1
+        }
         guard let images else { break }
         let (id, fit) = ImagePayload.decode(op.paint)
         let xf = UInt32(op.transform)
@@ -171,15 +178,22 @@ public enum DisplayListBuilder {
         } else {
           // ponytail: размер декода (maxPixel) не учитывает масштаб трансформа — увеличенная картинка мылится.
           // Апгрейд-путь: декодировать в масштабе преобразования (px · sqrt|det| у list.transforms[op.transform]).
-          // ponytail: у fill (`scaledToFill`) декод — тоже по большей стороне рамки, а видна часть картинки: у
-          // неквадратной мылится до её соотношения сторон раз. Апгрейд — с передекодом по запросу крупнее (Task 4 плана
-          // 21) просить max(px.x, px.y · w/h) у альбомной, max(px.y, px.x · h/w) у портретной по img.size.
+          // Передекод под запрос крупнее и покрывающий запрос fill — в ImageStore.resolve (решение 4 плана 21).
           let px = frame.size * scale
           resolved = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up)),
-                                    time: ImagePayload.isAnimated(op.paint) ? time : nil, template: template)
+                                    fill: ImagePayload.isFill(op.paint) ? px : nil,
+                                    animated: ImagePayload.isAnimated(op.paint), time: time, template: template,
+                                    visible: visible)
         }
         guard let img = resolved, visible else { break }   // декод запрошен или готов, квад — только на экране
         list.nextImageFrame = min(list.nextImageFrame, img.next)   // вне экрана не тикает
+        if fade > 0 {
+          let k = Float((time - img.shown) / Double(fade))   // shown −∞ (не пропускалась) — k = ∞
+          if k < 1 {
+            tint.w *= max(k, 0)
+            list.nextImageFrame = min(list.nextImageFrame, time)
+          }
+        }
         var f = frame, uv0 = img.uv0, uv1 = img.uv1
         if fit {   // вписать по центру с сохранением пропорций
           let k = min(frame.size.x / img.size.x, frame.size.y / img.size.y)

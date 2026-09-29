@@ -252,6 +252,7 @@ extension Text {
 /// Символ (`Image(systemName:)`, решение 3 плана 21) — со своим размером от размера и веса шрифта окружения и вписан;
 /// по умолчанию шаблон: растр белый, цвет — `foregroundColor` окружения. Картинка каталога и файл — оригинал;
 /// `.renderingMode(_:)` меняет режим.
+/// `.fadeIn(duration:)` (решение 4 плана 21): не готовая к первому показу проявляется после декода за `duration`.
 public struct Image: PrimitiveView, Equatable {
   /// Режим цвета (как у SwiftUI): `.template` — только альфа картинки, цвет — `foregroundColor` окружения;
   /// `.original` — свои цвета.
@@ -262,6 +263,8 @@ public struct Image: PrimitiveView, Equatable {
   public var fill = false
   /// nil — по источнику: у символа `.template`, у остальных `.original`.
   public var renderingMode: TemplateRenderingMode?
+  /// Длительность проявления после декода, с; 0 — без затухания (см. `fadeIn`).
+  public var fadeDuration: Double = 0
   public nonisolated init(url: URL) { source = .file(url) }
   public nonisolated init(data: Data) { source = .data(data) }
   /// SF Symbol. Размер и вес — шрифта окружения при реконсиляции (здесь нули); нет такого символа — пустая картинка
@@ -287,6 +290,12 @@ public struct Image: PrimitiveView, Equatable {
   /// `.clipped()`.
   public nonisolated func scaledToFill() -> Image { var i = self; i.fill = true; i.fit = false; return i }
   public nonisolated func renderingMode(_ mode: TemplateRenderingMode) -> Image { var i = self; i.renderingMode = mode; return i }
+  /// Проявиться за `duration` после декода, если картинка не была готова, когда её квад впервые попал в кадр (как
+  /// кроссфейд загруженного фото). Готовая заранее (prefetch строк за краем скролла) появляется сразу. Только render
+  /// thread: UIActor о готовности не узнаёт. Отрицательная или бесконечная длительность — 0.
+  public nonisolated func fadeIn(duration: Double = 0.2) -> Image {
+    var i = self; i.fadeDuration = duration.isFinite ? max(0, duration) : 0; return i
+  }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     var source = view.source, size: SIMD2<Float>? = nil, mode = view.renderingMode ?? .original
     if case .symbol(let name, _, _) = source {   // размер и вес — шрифта окружения; по умолчанию шаблон
@@ -297,24 +306,30 @@ public struct Image: PrimitiveView, Equatable {
       mode = view.renderingMode ?? .template
     }
     r.image(Self.self, id: ImageRegistry.shared.id(for: source), fit: view.fit, fill: view.fill,
-            tint: mode == .template ? r.store.environments[Int(r.env)].foregroundColor : nil, size: size)
+            tint: mode == .template ? r.store.environments[Int(r.env)].foregroundColor : nil, size: size,
+            fade: view.fadeDuration)
   }
 }
 
 /// Анимированная картинка GIF/APNG/WebP (решение 3 плана 17): нода .image с битом анимации. Все кадры декодируются в
 /// фоне в атлас одной текстуры, кадр по времени показа выбирает render thread — UIActor не участвует. Цикл
 /// бесконечный. Вне экрана не тикает. Файл с одним кадром — как `Image`. fit — как у `Image.scaledToFit()`, fill — как
-/// у `Image.scaledToFill()`.
+/// у `Image.scaledToFill()`, `fadeIn` — как у `Image.fadeIn(duration:)`.
 /// Источник — лучше `.file`: байты `.data` ImageRegistry держит до конца процесса, а анимированные файлы велики (аудит
 /// памяти MA3).
 public struct AnimatedImage: PrimitiveView, Equatable {
   public var source: ImageSource
   public var fit: Bool
   public var fill = false
+  public var fadeDuration: Double = 0
   public nonisolated init(_ source: ImageSource, fit: Bool = true) { self.source = source; self.fit = fit }
   public nonisolated func scaledToFill() -> AnimatedImage { var i = self; i.fill = true; i.fit = false; return i }
+  public nonisolated func fadeIn(duration: Double = 0.2) -> AnimatedImage {
+    var i = self; i.fadeDuration = duration.isFinite ? max(0, duration) : 0; return i
+  }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, fill: view.fill, animated: true)
+    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, fill: view.fill, animated: true,
+            fade: view.fadeDuration)
   }
 }
 

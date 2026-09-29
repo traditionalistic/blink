@@ -90,7 +90,7 @@ private func gif() -> Data {
 
   let a = ImageRegistry.shared.id(for: anim)
   let q = try #require(await quad(AnimatedImage(anim).scaledToFill(), key: a | ImagePayload.animatedBit))
-  let cell = try #require(store.resolve(a, maxPixel: 100, time: 0))
+  let cell = try #require(store.resolve(a, maxPixel: 100, animated: true))
   let span = cell.uv1 - cell.uv0
   #expect(q.size == SIMD2(100, 100))
   #expect(abs(q.uv0.x - (cell.uv0.x + span.x / 4)) < 1e-6 && abs(q.uv1.x - (cell.uv0.x + span.x * 3 / 4)) < 1e-6)

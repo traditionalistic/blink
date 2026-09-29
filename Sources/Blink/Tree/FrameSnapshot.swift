@@ -231,6 +231,9 @@ public struct FrameSnapshot: Sendable {
   /// Тон шаблонных картинок (решение 3 плана 21): по одному на `.image`-op с битом шаблона, в порядке op'ов —
   /// DisplayListBuilder идёт по ним подряд. `paint.fill` ноды.
   public internal(set) var imageTints: ContiguousArray<RGBA> = []
+  /// Длительность `fadeIn` картинок (решение 4 плана 21): по одной на `.image`-op с битом затухания, в порядке op'ов —
+  /// как `imageTints`. Из `RenderTree.imageFades`.
+  public internal(set) var imageFades: ContiguousArray<Float> = []
   public internal(set) var scrolls: ContiguousArray<ScrollInfo> = []
   public internal(set) var hits: ContiguousArray<HitTarget> = []
   /// Accessibility кадра (решения 2–4 плана 7): пусто, пока сцене не включили accessibility.
@@ -274,6 +277,7 @@ public struct FrameSnapshot: Sendable {
     paint.removeAll(keepingCapacity: true)
     texts.removeAll(keepingCapacity: true)
     imageTints.removeAll(keepingCapacity: true)
+    imageFades.removeAll(keepingCapacity: true)
     scrolls.removeAll(keepingCapacity: true)
     hits.removeAll(keepingCapacity: true)
     accessibility.removeAll(keepingCapacity: true)
@@ -541,6 +545,7 @@ public enum SnapshotBuilder {
       if tree.nodes[n].payload != RenderTree.none, box.intersects(drawClip) {
         out.ops.append(Op(kind: .image, node: i, paint: tree.nodes[n].payload, opacity: inner, frame: frame, transform: xform))
         if ImagePayload.isTemplate(tree.nodes[n].payload) { out.imageTints.append(p.fill) }
+        if ImagePayload.isFading(tree.nodes[n].payload) { out.imageFades.append(tree.imageFades[i] ?? 0) }
       }
       return
     case .island:

@@ -122,9 +122,9 @@ private func near(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 1e-
   let store = ImageStore(device: ctx.device, textures: table)
   let id = ImageRegistry.shared.id(for: .data(makeGIF(rgb, delays: [0.1, 0.2, 0.3])))
   store.beginFrame()
-  #expect(store.resolve(id, maxPixel: 64, time: 0.05) == nil)
+  #expect(store.resolve(id, maxPixel: 64, animated: true, time: 0.05) == nil)
   await settle(store, id | ImagePayload.animatedBit)
-  let r = [0.05, 0.15, 0.45, 0.65].map { store.resolve(id, maxPixel: 64, time: $0) }
+  let r = [0.05, 0.15, 0.45, 0.65].map { store.resolve(id, maxPixel: 64, animated: true, time: $0) }
   #expect(r.map { $0?.frame } == [0, 1, 2, 0])                                // 0.65 — второй круг
   #expect(near(r[0]?.next, 0.1) && near(r[1]?.next, 0.3) && near(r[2]?.next, 0.6) && near(r[3]?.next, 0.7))
   #expect(r.allSatisfy { $0?.slot == r[0]?.slot } && table.freeSlots == TextureTable.capacity - 1)   // один слот на все кадры
