@@ -588,15 +588,16 @@ public enum SnapshotBuilder {
       // Под трансформом — образ того, что рисуется (тень, раздутая обводка, квадрат круга — аудит PA5), а не всей рамки.
       if transformedHere { bound = bound == frame ? box : entry.cull.bounds(bound) }
       drawn = bound.intersects(drawClip)
-      // У overlay до детей — только тень и заливка (угловой градиент — рамки, он уходит с ней); нечего — op'а нет.
+      // У overlay до детей — только тень и заливка (градиент рамки — угловой, линейный обводки — уходит с ней); нечего —
+      // op'а нет.
       if drawn, !overlay || p.hasShadow || p.fill.a > 0
-        || p.gradientAxis != 0 && p.gradientAxis != 3 && (p.fill2.a > 0 || p.gradient != 0) {
+        || p.gradientAxis != 0 && !p.gradientIsBorder && (p.fill2.a > 0 || p.gradient != 0) {
         out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
                           transform: xform))
         out.paint.append(p)
         if overlay {                                 // рамка — после детей (правка на месте: без копии paint)
           out.paint[out.paint.count - 1].borderWidth = 0
-          if p.gradientAxis == 3 {
+          if p.gradientIsBorder {
             out.paint[out.paint.count - 1].gradientAxis = 0; out.paint[out.paint.count - 1].gradient = 0
           }
         }
@@ -647,7 +648,7 @@ public enum SnapshotBuilder {
     if overlay, drawn {
       var b = p                                      // только рамка: заливка и тень уже нарисованы под детьми
       b.fill = .clear; b.shadowColor = .clear; b.shadowBlur = 0
-      if b.gradientAxis != 3 { b.gradientAxis = 0; b.fill2 = .clear; b.gradient = 0 }
+      if !b.gradientIsBorder { b.gradientAxis = 0; b.fill2 = .clear; b.gradient = 0 }
       if outset > 0 { b.radii += SIMD4<Float>(repeating: 0).replacing(with: outset, where: p.radii .> 0) }
       out.ops.append(Op(kind: .rect, node: i, paint: Int32(out.paint.count), opacity: inner, frame: paintFrame,
                         transform: xform))

@@ -38,6 +38,8 @@ import Testing
   #expect(MemoryLayout<Uniforms>.offset(of: \._pad) == 12)
   #expect(MemoryLayout<Uniforms>.offset(of: \.origin) == 16 && MemoryLayout<Uniforms>.offset(of: \.scene) == 24)
   #expect(MemoryLayout<GradientStop>.stride == 32 && MemoryLayout<GradientStop>.offset(of: \.location) == 16)
+  #expect(MemoryLayout<GradientStop>.offset(of: \.dash) == 20 && MemoryLayout<GradientStop>.offset(of: \.gap) == 24)
+  #expect(MemoryLayout<GradientStop>.offset(of: \.phase) == 28)
   #expect(MemoryLayout<Sampling>.stride == 64)
   #expect(MemoryLayout<Sampling>.offset(of: \.step) == 32 && MemoryLayout<Sampling>.offset(of: \.saturation) == 48)
   #expect(MemoryLayout<Affine2D>.stride == 24)

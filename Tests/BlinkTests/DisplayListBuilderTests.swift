@@ -199,7 +199,7 @@ private func textOpWithDecorations(_ shaped: ShapedText, opacity: Float = 1) -> 
 /// индекса таблицы, color1 — fill2. Иначе шейдер читал бы за концом буфера.
 @Test func gradientIDOutsideTheTableFallsBackToTwoColors() {
   var t = RenderTree()
-  let id = t.internGradient(_GradientEntry(stops: Gradient(colors: [.white, .black, .white]).stops, radial: .zero))
+  let id = t.internGradient(_GradientEntry(stops: Gradient(colors: [.white, .black, .white]).stops, header: .zero))
   func rect(_ gradient: Int32, table: ContiguousArray<GradientStop>? = nil) -> RectInstance {
     var s = snapshot(PaintProps(fill: .white, fill2: .black, gradientAxis: 1, gradient: gradient))
     s.gradients = table ?? t.gradients   // заголовок 0, стопы 1–3

@@ -714,7 +714,8 @@ public struct RenderTree: Sendable {
     if let id = gradientIDs[g] { return id }
     precondition(gradients.count + g.stops.count < 1 << 24, "таблица градиентов: id не влезает в 24 бита style")
     let id = Int32(gradients.count + 1)
-    gradients.append(GradientStop(color: g.radial, location: Float(g.stops.count)))
+    gradients.append(GradientStop(color: g.header, location: Float(g.stops.count), dash: g.dash.x, gap: g.dash.y,
+                                  phase: g.dash.z))
     var k = 0
     while k < g.stops.count {
       let c = g.stops[k].color

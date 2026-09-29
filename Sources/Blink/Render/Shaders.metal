@@ -12,15 +12,17 @@ struct RectInstance {
   uint transform; uint shape; float trimFrom; float trimTo;
 };
 
-// style (решение 4 плана 19): биты 0–2 — вид градиента (0 нет, 1 по x, 2 по y, 3 угловой рамки, 4 радиальный), бит 3 —
-// линейный в пространстве сцены, бит 4 — круглые концы дуги, биты 8–31 — индекс заголовка в буфере стопов + 1.
+// style (решение 4 плана 19): биты 0–2 — вид градиента (0 нет, 1 по x, 2 по y, 3 угловой рамки, 4 радиальный, 5 линейный
+// по точкам, 6 он же рамки — Task 9 плана 21), бит 3 — линейный в пространстве сцены, бит 4 — круглые концы дуги и
+// штрихов, биты 8–31 — индекс заголовка в буфере стопов + 1.
 constant uint kGradientKind = 7u;
 constant uint kSceneSpace = 8u;
 constant uint kRoundCap = 16u;
 
-// Запись буфера стопов (решение 4 плана 19): зеркало Swift GradientStop, 32 байта. Заголовок: color — (центр x, центр y
-// в долях рамки, начальный и конечный радиусы в points), location — число стопов; стоп: color premultiplied, location.
-struct GradientStop { float4 color; float location; };
+// Запись буфера стопов (решение 4 плана 19): зеркало Swift GradientStop, 32 байта. Заголовок: color — у радиального (центр
+// x, центр y в долях рамки, начальный и конечный радиусы в points), у линейного по точкам (x0, y0, x1, y1) в долях;
+// location — число стопов; dash, gap, phase — штрих обводки круга в points (0 — нет). Стоп: color premultiplied, location.
+struct GradientStop { float4 color; float location; float dash; float gap; float phase; };
 
 struct QuadInstance {
   float2 origin; float2 size; float2 uv0; float2 uv1;
@@ -145,8 +147,9 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
   float4 fill = premultiplied(r.color0);
   float4 border = premultiplied(r.borderColor);
   uint kind = r.style & kGradientKind;
+  uint table = r.style >> 8;
+  bool toBorder = kind == 3u || kind == 6u;
   if (kind != 0u) {
-    uint table = r.style >> 8;
     float t;
     if (kind == 3u) {
       // Угловой рамки (решение 2 плана 17): от 3 часов по часовой, привязан к форме, а не к дуге (как у SwiftUI).
@@ -162,13 +165,21 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
       bool scene = (r.style & kSceneSpace) != 0u;
       float2 q = scene ? in.position.xy / u.scale + u.origin : in.local;
       float2 extent = scene ? u.scene : r.size;
-      t = kind == 1u ? q.x / extent.x : q.y / extent.y;
+      if (kind >= 5u) {
+        // По точкам (Task 9 плана 21): проекция на отрезок начало → конец в points, как у SwiftUI; без таблицы — из
+        // левого верхнего угла в правый нижний.
+        float4 h = table != 0u ? stops[table - 1u].color : float4(0.0, 0.0, 1.0, 1.0);
+        float2 a = h.xy * extent, v = (h.zw - h.xy) * extent;
+        t = dot(q - a, v) / max(dot(v, v), 1e-8);
+      } else {
+        t = kind == 1u ? q.x / extent.x : q.y / extent.y;
+      }
     }
     t = saturate(t);
     // Таблица: стопы вместо пары цветов, color1.a — opacity (решение 4 плана 19). Два цвета — к color1.
     float4 c = table != 0u ? gradient_at(stops, table - 1u, t) * r.color1.a
-                           : mix(kind == 3u ? border : fill, premultiplied(r.color1), t);
-    if (kind == 3u) border = c; else fill = c;
+                           : mix(toBorder ? border : fill, premultiplied(r.color1), t);
+    if (toBorder) border = c; else fill = c;
   }
   if (kOpaque) {
     return float4(fill.rgb, 1.0);                 // без AA и без blending, см. ponytail в Renderer
@@ -182,6 +193,23 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
   } else {
     alpha = saturate(0.5 - d / px);               // 1px AA
     if (r.borderWidth > 0.0) {
+      // Штрих обводки круга (Task 9 плана 21): по длине дуги средней линии кольца (радиус rc) от начала дуги (без trim —
+      // от 3 часов) со сдвигом phase; гасит только рамку. dd — расстояние вдоль линии до середины ближайшего штриха минус
+      // полштриха (< 0 внутри); круглые концы — капсула радиуса w вокруг штриха. Доля оборота rel — в окне вокруг дуги,
+      // точки зазора дуги — к ближайшему её концу (диски концов дуги).
+      if (table != 0u && stops[table - 1u].dash + stops[table - 1u].gap > 0.0) {
+        constant GradientStop& h = stops[table - 1u];
+        float w = r.borderWidth * 0.5, rc = min(halfSize.x, halfSize.y) - w;
+        float from = saturate(r.trimFrom), span = saturate(r.trimTo) - from;
+        float rel = turn_of(p) - from;
+        rel -= floor(rel + 0.5 * (1.0 - span));
+        float period = h.dash + h.gap;
+        float s = rel * 2.0 * M_PI_F * rc + h.phase + 0.5 * (period - h.dash);
+        float dd = abs(s - period * floor(s / period) - 0.5 * period) - 0.5 * h.dash;
+        float on = saturate(0.5 - dd / px);
+        if ((r.style & kRoundCap) != 0u) on = max(on, saturate(0.5 - (length(float2(max(dd, 0.0), length(p) - rc)) - w) / px));
+        border *= on;
+      }
       float inner = saturate(0.5 - (d + r.borderWidth) / px);
       fill = mix(border, fill, inner);
     }

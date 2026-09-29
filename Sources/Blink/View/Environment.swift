@@ -12,8 +12,8 @@ public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
 }
 
 /// Окружение (спек §8). Слот 0 в ElementStore.environments — окружение корня: значения по умолчанию, поверх которых
-/// host пишет направление, Dynamic Type, Reduce Motion, Reduce Transparency и тему (Scene.updateEnvironment, решение 1
-/// плана 10, решение I1 финальной волны плана 12, решение 6 плана 14).
+/// host пишет направление, Dynamic Type, Reduce Motion, Reduce Transparency, Differentiate Without Color и тему
+/// (Scene.updateEnvironment, решение 1 плана 10, решение I1 финальной волны плана 12, решение 6 плана 14, Task 9 плана 21).
 public struct EnvironmentValues: Equatable, Sendable {
   public var font = Font.body
   public var foregroundColor = RGBA.white
@@ -25,6 +25,9 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var accessibilityReduceMotion = false
   /// Reduce Transparency (решение I1 финальной волны плана 12): материалы — непрозрачная тонировка без подложки.
   public var accessibilityReduceTransparency = false
+  /// Differentiate Without Color (Task 9 плана 21): различать не только цветом — например, штрихом
+  /// (`StrokeStyle(dash:)`) у просмотренных сегментов кольца. Host пишет из `UIAccessibility`.
+  public var accessibilityDifferentiateWithoutColor = false
   /// Тема (решение 6 плана 14): host пишет из `userInterfaceStyle`; материалы берут тонировку по ней.
   public var colorScheme = ColorScheme.light
   /// Выравнивание строк текста (решение 6 плана 15): `Text._reconcile` кладёт в `TextProps.alignment`.

@@ -33,6 +33,17 @@ import UIKit
   #expect(await eventually { scene.environment.colorScheme == .light })
 }
 
+/// Differentiate Without Color (Task 9 плана 21): host переписывает окружение корня системной настройкой.
+@MainActor
+@Test func hostPushesDifferentiateWithoutColorIntoSceneEnvironment() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Rectangle(fill: .white)) }
+  defer { loop.stop() }
+  let system = UIAccessibility.shouldDifferentiateWithoutColor
+  await Task { @UIActor in scene.updateEnvironment { $0.accessibilityDifferentiateWithoutColor = !system } }.value
+  view.syncEnvironment()
+  #expect(await eventually { scene.environment.accessibilityDifferentiateWithoutColor == system })
+}
+
 private struct RightToLeftStrip: View {
   var body: some View {
     ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 300) }

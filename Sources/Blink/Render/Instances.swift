@@ -108,11 +108,17 @@ import simd
 }
 
 /// Запись буфера стопов (решение 4 плана 19, `RenderTree.gradients`): зеркало `GradientStop` в Shaders.metal, 32 байта.
-/// Градиент — заголовок и за ним его стопы: у заголовка color — (центр x, центр y в долях рамки, начальный и конечный
-/// радиусы в points; у линейного и углового — 0), location — число стопов; у стопа color — premultiplied, location —
-/// доля в [0, 1], не убывает.
+/// Градиент — заголовок и за ним его стопы: у заголовка color — `_GradientEntry.header` (радиальный: центр x, центр y в
+/// долях рамки, начальный и конечный радиусы в points; линейный по точкам: x0, y0, x1, y1 в долях; прочие — 0), location —
+/// число стопов, dash/gap/phase — штрих обводки круга в points (Task 9 плана 21; 0 — нет); у стопа color —
+/// premultiplied, location — доля в [0, 1], не убывает, штрих — 0. Штрих — в бывшем хвостовом паддинге (stride 32).
 @frozen public struct GradientStop: Equatable, Sendable {
   public var color: SIMD4<Float>          // 0
   public var location: Float              // 16
-  public init(color: SIMD4<Float>, location: Float) { self.color = color; self.location = location }
+  public var dash: Float                  // 20
+  public var gap: Float                   // 24
+  public var phase: Float                 // 28
+  public init(color: SIMD4<Float>, location: Float, dash: Float = 0, gap: Float = 0, phase: Float = 0) {
+    self.color = color; self.location = location; self.dash = dash; self.gap = gap; self.phase = phase
+  }
 }

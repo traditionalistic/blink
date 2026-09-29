@@ -55,6 +55,55 @@ private let white = RGBA(r: 1, g: 1, b: 1)
   #expect(near(p[0, 5], 255, 0, 0, tol: 6))
 }
 
+// MARK: - Линейный любого направления (Task 9 плана 21)
+
+/// `.topLeading` → `.bottomTrailing`: t — проекция на отрезок между точками рамки (изолинии перпендикулярны ему в points,
+/// как у SwiftUI). Квадрат 41: угол — первый цвет, противоположный — последний, центр — середина; (20, 0) и (0, 20) — на
+/// одной изолинии. Рамка 81×41: у (80, 0) t = 0.794 (в долях рамки было бы 0.5 — второй цвет).
+@Test @UIActor func diagonalGradientRunsFromCornerToCorner() throws {
+  let g = LinearGradient(colors: [red, green, blue], startPoint: .topLeading, endPoint: .bottomTrailing)
+  let p = try render(Rectangle(fill: .clear).frame(width: 41, height: 41).background(g), size: (41, 41))
+  #expect(near(p[0, 0], 255, 0, 0, tol: 8) && near(p[40, 40], 0, 0, 255, tol: 8))
+  #expect(near(p[20, 20], 0, 255, 0))
+  #expect(near(p[20, 0], 124, 131, 0, tol: 4) && near(p[0, 20], Int(p[20, 0].r), Int(p[20, 0].g), 0, tol: 1))
+  let wide = try render(Rectangle(fill: .clear).frame(width: 81, height: 41).background(g), size: (81, 41))
+  #expect(near(wide[0, 0], 255, 0, 0, tol: 8) && near(wide[80, 40], 0, 0, 255, tol: 8) && near(wide[40, 20], 0, 255, 0))
+  #expect(near(wide[80, 0], 0, 105, 150, tol: 4))
+}
+
+/// `axis:` — частный случай точек: те же точки дают тот же paint (два цвета — быстрый путь, без таблицы), а обратное
+/// направление с обратными цветами (проекция на вектор, таблица) — те же пиксели.
+@Test @UIActor func axisIsTheSpecialCaseOfStartAndEndPoints() throws {
+  for (axis, start, end) in [(Axis.horizontal, UnitPoint.leading, UnitPoint.trailing), (.vertical, .top, .bottom)] {
+    let old = LinearGradient(colors: [red, blue], axis: axis)
+    #expect(old.startPoint == start && old.endPoint == end)
+    func rect(_ g: LinearGradient) -> some View { Rectangle(fill: .clear).frame(width: 41, height: 41).background(g) }
+    let same = LinearGradient(colors: [red, blue], startPoint: start, endPoint: end)
+    #expect(firstPaint(snapshot(rect(same))) == firstPaint(snapshot(rect(old))))
+    let a = try render(rect(old), size: (41, 41))
+    let b = try render(rect(LinearGradient(colors: [blue, red], startPoint: end, endPoint: start)), size: (41, 41))
+    for k in stride(from: 0, to: 41, by: 4) {
+      let (x, y) = axis == .horizontal ? (k, 20) : (20, k)
+      #expect(near(b[x, y], Int(a[x, y].r), Int(a[x, y].g), Int(a[x, y].b), tol: 1), "\(axis) \(k)")
+    }
+  }
+}
+
+/// Обводка кольца диагональным градиентом (кольца сторис): круг 40 с отступом 10, линия ρ ∈ [18, 22], центр (30, 30).
+/// Левая верхняя часть — ближе к первому цвету, правая нижняя — к последнему, правая верхняя — середина; внутри пусто.
+/// Сплошная обводка поверх — градиента больше нет.
+@Test @UIActor func ringStrokedWithALinearGradient() throws {
+  let g = LinearGradient(colors: [red, blue], startPoint: .topLeading, endPoint: .bottomTrailing)
+  let p = try render(Circle().stroke(g, lineWidth: 4).frame(width: 40, height: 40).padding(10), size: (60, 60))
+  #expect(p[15, 15].r > 180 && p[15, 15].b < 75)
+  #expect(p[44, 44].b > 180 && p[44, 44].r < 75)
+  #expect(near(p[44, 15], 128, 0, 128, tol: 6))
+  #expect(near(p[30, 30], 0, 0, 0) && near(p[3, 3], 0, 0, 0))
+  let solid = firstPaint(snapshot(Circle().stroke(g, style: StrokeStyle(lineWidth: 4)).stroke(blue, lineWidth: 2)
+    .frame(width: 40, height: 40)))
+  #expect(solid.gradientAxis == 0 && solid.gradient == 0 && solid.borderColor == blue)
+}
+
 // MARK: - Радиальный
 
 /// Рамка 41×41: центр (20.5, 20.5) — центр пикселя 20. Радиус 20: пиксель (30, 20) — ровно на половине, угол — за краем.
@@ -136,10 +185,10 @@ private let white = RGBA(r: 1, g: 1, b: 1)
 
 @Test func internGivesTheSameIDForTheSameGradient() {
   var t = RenderTree()
-  let three = _GradientEntry(stops: Gradient(colors: [red, green, blue]).stops, radial: .zero)
+  let three = _GradientEntry(stops: Gradient(colors: [red, green, blue]).stops, header: .zero)
   let a = t.internGradient(three)
-  let b = t.internGradient(_GradientEntry(stops: Gradient(colors: [red, green, blue]).stops, radial: .zero))
-  let c = t.internGradient(_GradientEntry(stops: Gradient(colors: [red, green, blue]).stops, radial: SIMD4(0.5, 0.5, 0, 10)))
+  let b = t.internGradient(_GradientEntry(stops: Gradient(colors: [red, green, blue]).stops, header: .zero))
+  let c = t.internGradient(_GradientEntry(stops: Gradient(colors: [red, green, blue]).stops, header: SIMD4(0.5, 0.5, 0, 10)))
   #expect(a == 1 && a == b && c != a)
   #expect(t.gradients.count == 8)                  // два заголовка по три стопа: повтор не дописывает
 }

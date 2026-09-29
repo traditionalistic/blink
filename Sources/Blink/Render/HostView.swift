@@ -120,14 +120,16 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     metalLayer.maximumDrawableCount = 3
     metalLayer.presentsWithTransaction = false
     // Окружение корня (решение 1 плана 10): направление, Dynamic Type и тема (решение 6 плана 14) — traits,
-    // Reduce Motion — уведомление. Reduce Transparency (решение I1 финальной волны плана 12) — так же, отдельным
-    // уведомлением.
+    // Reduce Motion — уведомление. Reduce Transparency (решение I1 финальной волны плана 12) и Differentiate Without
+    // Color (Task 9 плана 21) — так же, отдельными уведомлениями.
     _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self],
                                 action: #selector(environmentChanged))
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
                                            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
                                            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
+                                           name: UIAccessibility.differentiateWithoutColorDidChangeNotification, object: nil)
     // Клавиатура (решение 6 плана 10): вставка сцены и открытие поля; селекторные наблюдатели снимаются сами.
     let nc = NotificationCenter.default
     nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -287,7 +289,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   @objc private func environmentChanged() { syncEnvironment() }
 
-  /// Main: направление, Dynamic Type, тема, Reduce Motion и Reduce Transparency из UIKit → окружение корня сцены
+  /// Main: направление, Dynamic Type, тема, Reduce Motion, Reduce Transparency и Differentiate Without Color из UIKit →
+  /// окружение корня сцены
   /// (прыжком на UIActor; не изменилось — сцена ничего не делает). internal: тесты зовут напрямую.
   func syncEnvironment() {
     guard let scene else { return }
@@ -296,6 +299,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let scheme: ColorScheme = traitCollection.userInterfaceStyle == .dark ? .dark : .light
     let reduceMotion = UIAccessibility.isReduceMotionEnabled
     let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+    let withoutColor = UIAccessibility.shouldDifferentiateWithoutColor
     Task { @UIActor in
       scene.updateEnvironment { e in
         e.layoutDirection = direction
@@ -303,6 +307,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         e.colorScheme = scheme
         e.accessibilityReduceMotion = reduceMotion
         e.accessibilityReduceTransparency = reduceTransparency
+        e.accessibilityDifferentiateWithoutColor = withoutColor
       }
     }
   }

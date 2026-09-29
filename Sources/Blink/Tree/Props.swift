@@ -90,7 +90,9 @@
   public var opacity: Float             // умножается на альфу примитивов поддерева (спек §6, v1)
   /// 0 нет, 1 горизонтально, 2 вертикально (fill → fill2); 3 — угловой градиент обводки (решение 2 плана 17):
   /// borderColor на 3 часах (+x) → fill2 по часовой, как у SwiftUI; заливка — fill как есть; 4 — радиальный заливки
-  /// (решение 4 плана 19): стопы и параметры — в таблице `gradient`; без неё — fill → fill2 до вписанного круга.
+  /// (решение 4 плана 19): стопы и параметры — в таблице `gradient`; без неё — fill → fill2 до вписанного круга;
+  /// 5 — линейный заливки от точки к точке, 6 — он же у обводки (borderColor → fill2) (Task 9 плана 21): точки — в
+  /// заголовке таблицы, без неё — из левого верхнего угла в правый нижний.
   public var gradientAxis: UInt8
   public var clipsChildren: Bool        // clip поддерева по собственному frame и форме radii (скруглённый край — SDF, план 11)
   /// Края, где заливка и подложка тянутся до края экрана, если нода его касается (решение 3 плана 14); [] — нет.
@@ -147,7 +149,8 @@
   public enum GradientFlag {
     /// Линейный по точке в сцене на весь её размер, а не по рамке ноды (`LinearGradient(space: .scene)`).
     public static let scene: UInt8 = 8
-    /// Круглые концы дуги (`StrokeStyle(lineCap: .round)`): диски радиуса borderWidth/2 на средней линии кольца.
+    /// Круглые концы дуги и штрихов (`StrokeStyle(lineCap: .round)`): диски радиуса borderWidth/2 на средней линии
+    /// кольца.
     public static let roundCap: UInt8 = 16
   }
   /// Стекло (решение 3 плана 20, `.glassEffect`): подложка (`backdropBlur` > 0) композитится со сдвигом выборки у края
@@ -177,6 +180,8 @@
   @inlinable public var hasFill: Bool {
     fill.a > 0 || gradient != 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)
   }
+  /// Градиент красит рамку, а не заливку: угловой (3) и линейный обводки (6).
+  @inlinable public var gradientIsBorder: Bool { gradientAxis == 3 || gradientAxis == 6 }
   @inlinable public var hasShadow: Bool { shadowBlur > 0 && shadowColor.a > 0 }
   @inlinable public var isVisible: Bool { hasFill || hasShadow }
 }
