@@ -10,8 +10,8 @@ struct LayerTexture {
 }
 
 /// Как читать текстуру слоя или источник размытия (решение 4 плана 12): uv = origin + uv·size, зажатый в [lo, hi] —
-/// занятую часть текстуры без полутекселя у края. step, sigma, radius, saturation — только у размытия. Зеркало
-/// `Sampling` в Shaders.metal, 64 байта.
+/// занятую часть текстуры без полутекселя у края. step, sigma, radius, saturation — только у размытия; refraction, rim —
+/// только у композита стекла (решение 3 плана 20, `glass_fragment`). Зеркало `Sampling` в Shaders.metal, 64 байта.
 struct Sampling {
   var origin: SIMD2<Float>
   var size: SIMD2<Float>
@@ -21,9 +21,9 @@ struct Sampling {
   var sigma: Float = 0
   var radius: Int32 = 0
   var saturation: Float = 1
-  var _pad0: Float = 0
-  var _pad1: Float = 0
-  var _pad2: Float = 0
+  var refraction: Float = 0
+  var rim: Float = 0
+  var _pad: Float = 0
 
   init(origin: SIMD2<Float>, size: SIMD2<Float>, lo: SIMD2<Float>, hi: SIMD2<Float>) {
     self.origin = origin; self.size = size; self.lo = lo; self.hi = hi
@@ -60,6 +60,8 @@ public final class Renderer: @unchecked Sendable {
   private let quadBlend: MTLRenderPipelineState
   /// Композит слоя (решение 4 плана 12): quad_vertex + текстура слоя напрямую.
   private let layerBlend: MTLRenderPipelineState
+  /// Композит подложки-стекла (решение 3 плана 20): преломление и кромка у края её формы.
+  private let glassBlend: MTLRenderPipelineState
   /// Размытие (решение 4 плана 12): треугольник на весь viewport, без depth и blending.
   private let downsample: MTLRenderPipelineState
   private let blurPass: MTLRenderPipelineState
@@ -120,6 +122,7 @@ public final class Renderer: @unchecked Sendable {
     rectBlend = try pipeline("rect.blend", vertex: "rect_vertex", fragment: "rect_fragment", opaque: false)
     quadBlend = try pipeline("quad.blend", vertex: "quad_vertex", fragment: "quad_fragment", opaque: false)
     layerBlend = try pipeline("layer.blend", vertex: "quad_vertex", fragment: "layer_fragment", opaque: false)
+    glassBlend = try pipeline("glass.blend", vertex: "quad_vertex", fragment: "glass_fragment", opaque: false)
 
     func fsPipeline(_ label: String, fragment: String) throws -> MTLRenderPipelineState {
       let desc = MTLRenderPipelineDescriptor()
@@ -333,8 +336,13 @@ public final class Renderer: @unchecked Sendable {
       k += 1
       if batch.kind == .layer {
         // Слой без текстуры (живой, но ни одного прохода — все элементы под пустым clip'ом) не композитится.
-        guard let t = layerTextures[Int(frame.quads[Int(batch.start)].slot)] else { continue }
+        let slot = Int(frame.quads[Int(batch.start)].slot)
+        guard let t = layerTextures[slot] else { continue }
         var s = Sampling(texture: t)
+        if frame.layers[slot].backdrop {   // стекло (решение 3 плана 20); у материала — нули, layer_fragment их не читает
+          s.refraction = frame.layers[slot].parameters.x
+          s.rim = frame.layers[slot].parameters.y
+        }
         enc.setFragmentTexture(t.texture, index: 0)
         enc.setFragmentBytes(&s, length: MemoryLayout<Sampling>.stride, index: 5)
       }
@@ -362,6 +370,10 @@ public final class Renderer: @unchecked Sendable {
                                    time: Float(frame.time.truncatingRemainder(dividingBy: 3600)))
           enc.setFragmentBytes(&e, length: MemoryLayout<BlinkLayerEffect>.stride, index: 6)
           enc.setRenderPipelineState(p)
+          current = nil
+        } else if l.backdrop, l.parameters != .zero {
+          // Стекло (решение 3 плана 20): свой композит, параметры — в Sampling (выше).
+          enc.setRenderPipelineState(glassBlend)
           current = nil
         }
       }

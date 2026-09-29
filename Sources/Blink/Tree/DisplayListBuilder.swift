@@ -65,14 +65,16 @@ public enum DisplayListBuilder {
         list.popGroup(scale: scale)
       case .backdrop:
         // Подложка (решение 6 плана 12): композит — по образу рамки; скругление или неосевое преобразование — форма
-        // (SDF режет край композита), как у clip'а.
+        // (SDF режет край композита), как у clip'а. У стекла (решение 3 плана 20) форма — всегда: из неё SDF края. Код —
+        // здесь: вынос в @inline(never)-функцию, как pushGroup, стоил `effects 2k` +12 %.
         let e = s.effects[Int(op.paint)]
         let m = list.transforms[Int(op.transform)]
         let k = abs(m.c0.x * m.c1.y - m.c1.x * m.c0.y).squareRoot()
         let axisAligned = m.c0.y == 0 && m.c1.x == 0
-        let shape = e.radii != .zero || !axisAligned ? ShapeClip(frame: frame, radii: e.radii, screen: m) : nil
+        let glass = SIMD2(e.parameters.x, e.parameters.y)
+        let shape = e.radii != .zero || !axisAligned || glass != .zero ? ShapeClip(frame: frame, radii: e.radii, screen: m) : nil
         list.addBackdrop(op.transform == 0 ? frame : m.bounds(frame), shape: shape, blur: e.blur * k,
-                         saturation: e.saturation, opacity: op.opacity, scale: scale)
+                         saturation: e.saturation, opacity: op.opacity, scale: scale, glass: glass)
       case .rect:
         let xf = UInt32(op.transform)
         let p = s.paint[Int(op.paint)]

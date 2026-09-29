@@ -241,9 +241,9 @@ fragment float4 quad_fragment(QuadVarying in [[stage_in]],
 
 // Как читать текстуру слоя или источник размытия (решение 4 плана 12): uv = origin + uv·size, зажатый в [lo, hi] —
 // занятую часть текстуры без полутекселя у края (пул выдаёт текстуры с запасом). step, sigma, radius, saturation —
-// только у размытия. Зеркало Swift Sampling, 64 байта.
+// только у размытия; refraction, rim — только у стекла (решение 3 плана 20). Зеркало Swift Sampling, 64 байта.
 struct Sampling { float2 origin; float2 size; float2 lo; float2 hi; float2 step; float sigma; int radius; float saturation;
-                  float pad0; float pad1; float pad2; };
+                  float refraction; float rim; float pad; };
 
 static inline float2 sample_uv(constant Sampling& s, float2 uv) { return clamp(s.origin + uv * s.size, s.lo, s.hi); }
 
@@ -258,6 +258,49 @@ fragment float4 layer_fragment(QuadVarying in [[stage_in]],
   QuadInstance q = quads[in.iid];
   float4 t = tex.sample(quad_sampler, sample_uv(s, in.uv));   // premultiplied
   float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale + u.origin, u.scale) : 1.0;
+  return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
+}
+
+// Нормаль sd_rounded_box (единичный градиент, наружу), тот же выбор радиуса: у угла — от центра скругления, у стороны —
+// ось ближайшей стороны. Без NaN: в центре — ось, на осях симметрии знак +.
+static inline float2 sd_rounded_box_normal(float2 p, float2 halfSize, float4 radii) {
+  float rad = (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y)
+                          : ((p.x < 0.0) ? radii.w : radii.z);
+  rad = min(rad, min(halfSize.x, halfSize.y));
+  float2 q = abs(p) - halfSize + rad;
+  float2 n = max(q.x, q.y) > 0.0 ? normalize(max(q, 0.0)) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+  return copysign(n, p);
+}
+
+// Стекло (решение 3 плана 20): композит подложки (захват под рамкой, малое размытие, насыщенность) по SDF её формы
+// (`shapes[q.shape]`, радиусы стекла). d — расстояние до края (< 0 внутри), полоса band = saturate(1 + d / edge),
+// edge = min(12 pt, половина меньшей стороны). Преломление: выборка на strength · band² · 8 pt внутрь вдоль нормали —
+// у края линза увеличивает, в центре сдвига нет. Кромка: + белый · rim · 0.35 · saturate(1 − |d| / 1.5 pt), ярче
+// сверху-слева (0.6 + 0.4 · dot(n, (−1, −1)/√2)). Тон — rect ноды поверх композита (как у материала), покрытие — формой.
+// ponytail: сдвиг и кромка — в points формы (под масштабом трансформа не масштабируются); выборка — из захвата с
+// запасом 3σ, сдвиг внутрь из него не выходит. Калибровка (8 pt, 0.35, 1.5 pt, 12 pt) — на глаз, ручки здесь.
+fragment float4 glass_fragment(QuadVarying in [[stage_in]],
+                               constant QuadInstance* quads [[buffer(0)]],
+                               constant Uniforms& u [[buffer(1)]],
+                               constant ShapeClip* shapes [[buffer(4)]],
+                               constant Sampling& s [[buffer(5)]],
+                               texture2d<float> tex [[texture(0)]]) {
+  QuadInstance q = quads[in.iid];
+  float2 sp = in.position.xy / u.scale + u.origin;              // точка экрана, points
+  constant ShapeClip& c = shapes[q.shape];
+  float2 hs = c.size * 0.5;
+  float2 lp = apply(c.inv, sp) - hs;                             // от центра формы, points формы
+  float d = sd_rounded_box(lp, hs, c.radii);
+  float2 n = sd_rounded_box_normal(lp, hs, c.radii);
+  n = float2(dot(c.inv.c0, n), dot(c.inv.c1, n));               // градиент в экран: Jᵀ·n (J — линейная часть inv)
+  n *= rsqrt(max(dot(n, n), 1e-8));
+  float band = saturate(1.0 + d / min(12.0, min(hs.x, hs.y)));
+  float2 shift = -n * (s.refraction * band * band * 8.0);       // внутрь, points экрана
+  float2 uv = in.uv + shift * (q.uv1 - q.uv0) / q.size;         // квад — box экрана, uv0…uv1 — он же в захвате
+  float4 t = tex.sample(quad_sampler, sample_uv(s, uv));        // premultiplied
+  float rim = s.rim * 0.35 * saturate(1.0 - abs(d) / 1.5) * (0.6 + 0.4 * dot(n, float2(-M_SQRT1_2_F, -M_SQRT1_2_F)));
+  t = min(t + rim, 1.0);                                         // свет: rgb ≤ a сохраняется
+  float cov = clip_coverage(shapes, q.shape, sp, u.scale);
   return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
 }
 

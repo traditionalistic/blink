@@ -138,6 +138,12 @@
     /// Круглые концы дуги (`StrokeStyle(lineCap: .round)`): диски радиуса borderWidth/2 на средней линии кольца.
     public static let roundCap: UInt8 = 16
   }
+  /// Стекло (решение 3 плана 20, `.glassEffect`): подложка (`backdropBlur` > 0) композитится со сдвигом выборки у края
+  /// формы `radii` (преломление, сила 1) и светлой кромкой яркости (glass − 1) / 100; 0 — обычный материал. В хвостовом
+  /// паддинге (stride 144, size 142).
+  // ponytail: один байт — сила преломления у обоих пресетов одна (1). Второй байт (size 143) стоил `anim 2k transform`
+  // UIActor +6 % (A/B против size 142 — без разницы с базой); своя сила — когда понадобится, упаковкой в этот байт.
+  public var glass: UInt8
   public init(fill: RGBA = .clear, fill2: RGBA = .clear, gradientAxis: UInt8 = 0, radii: SIMD4<Float> = .zero,
               borderColor: RGBA = .clear, borderWidth: Float = 0,
               shadowColor: RGBA = .clear, shadowBlur: Float = 0, shadowOffset: SIMD2<Float> = .zero,
@@ -145,7 +151,7 @@
               hitMask: GestureMask = [], hitAxis: UInt8 = 0, hitDuration: Float = 0,
               compositingGroup: Bool = false, blur: Float = 0, backdropBlur: Float = 0, backdropSaturation: Float = 1,
               isCircle: Bool = false, trimFrom: Float = 0, trimTo: Float = 1, centeredStroke: Bool = false,
-              gradient: Int32 = 0, gradientFlags: UInt8 = 0) {
+              gradient: Int32 = 0, gradientFlags: UInt8 = 0, glass: UInt8 = 0) {
     self.radii = radii; self.fill = fill; self.fill2 = fill2; self.borderColor = borderColor
     self.shadowColor = shadowColor; self.shadowOffset = shadowOffset; self.borderWidth = borderWidth
     self.shadowBlur = shadowBlur; self.opacity = opacity; self.gradientAxis = gradientAxis; self.clipsChildren = clipsChildren
@@ -154,6 +160,7 @@
     self.compositingGroup = compositingGroup; self.blur = blur; self.backdropBlur = backdropBlur
     self.backdropSaturation = backdropSaturation; self.isCircle = isCircle; self.trimFrom = trimFrom; self.trimTo = trimTo
     self.gradient = gradient; self.gradientFlags = gradientFlags
+    self.glass = glass
   }
   @inlinable public var hasFill: Bool {
     fill.a > 0 || gradient != 0 || (gradientAxis != 0 && fill2.a > 0) || (borderWidth > 0 && borderColor.a > 0)

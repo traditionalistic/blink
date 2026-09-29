@@ -165,7 +165,8 @@ public struct FrameSnapshot: Sendable {
   /// радиусы и насыщенность подложки, σ. Рамка ноды — у самого `Op` (`op.frame`), здесь её не дублируем (решение M6
   /// финальной волны плана 12: DisplayListBuilder всегда берёт рамку из op'а, поле было мёртвым). `Op.paint` — индекс сюда.
   /// Эффект слоя (решение 2 плана 20) — у .pushGroup: функция (id в `effectFunctions`, 0 — нет), параметры и запас выборки
-  /// в points ноды (`inset`): слой — рамка ноды, раздутая на него.
+  /// в points ноды (`inset`): слой — рамка ноды, раздутая на него. Стекло (решение 3 плана 20) — у .backdrop: `parameters.x` —
+  /// сила преломления, `.y` — яркость кромки; нули — материал.
   public struct EffectInfo: Equatable, Sendable {
     public var radii: SIMD4<Float>
     public var blur: Float
@@ -459,10 +460,13 @@ public enum SnapshotBuilder {
     let outset: Float = p.centeredStroke ? p.borderWidth * 0.5 : 0
     if outset > 0 { paintFrame = paintFrame.insetBy(-outset) }
     // Подложка (решение 6 плана 12): перед группой и своим rect'ом — размывает нарисованное под нодой раньше.
+    // Стекло (решение 3 плана 20, `PaintProps.glass`): преломление (сила 1) и кромка — в `parameters`. Код — здесь, не в
+    // @inline(never)-функции: вынос (с paint или полями аргументами) стоил `anim 2k transform` UIActor +6 %.
     if p.backdropBlur > 0, box.intersects(clip) {
       out.ops.append(Op(kind: .backdrop, node: i, paint: Int32(out.effects.count), opacity: a, frame: paintFrame,
                         transform: xform))
-      out.effects.append(FrameSnapshot.EffectInfo(radii: p.radii, blur: p.backdropBlur, saturation: p.backdropSaturation))
+      out.effects.append(FrameSnapshot.EffectInfo(radii: p.radii, blur: p.backdropBlur, saturation: p.backdropSaturation,
+                                                  parameters: p.glass == 0 ? .zero : SIMD4(1, Float(p.glass - 1) / 100, 0, 0)))
     }
     // Группа (решение 5 плана 12): поддерево — в свою текстуру; op'ы внутри — с opacity относительно группы, её opacity —
     // у .pushGroup. Размытое поддерево культится по clip'у, раздутому на 3σ: содержимое за краем попадает в размытие.

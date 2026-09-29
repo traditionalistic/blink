@@ -30,7 +30,8 @@ public struct DisplayList: Sendable {
     public var item: Int32
     /// Эффект слоя (решение 2 плана 20): id функции в `effectFunctions` (0 — обычный композит), её параметры и запас —
     /// от левого верхнего угла `rect` до образа рамки ноды, экранные points. Рамка такого слоя задана заранее
-    /// (`pushEffect`), текстура — ровно она: uv функции [0, 1] ложится на неё.
+    /// (`pushEffect`), текстура — ровно она: uv функции [0, 1] ложится на неё. У подложки `parameters` — стекло
+    /// (решение 3 плана 20): x — сила преломления, y — яркость кромки; нули — материал (`addBackdrop`).
     public var effect: Int32 = 0
     public var parameters: SIMD4<Float> = .zero
     public var inset: SIMD2<Float> = .zero
@@ -270,8 +271,9 @@ public struct DisplayList: Sendable {
   /// образа ноды), размытое на σ = blur экранных points с насыщенностью saturation. Композит — квад по box с opacity;
   /// shape (форма ноды на экране, если есть) режет его край, её родитель — текущая форма. Захват — рамка box с запасом
   /// 3σ по целым пикселям scale (за краем цели Renderer повторяет крайний пиксель). box вне текущего clip — ничего.
+  /// glass — стекло (решение 3 плана 20): сила преломления и яркость кромки у края shape (без формы края нет — материал).
   public mutating func addBackdrop(_ box: Rect, shape: ShapeClip?, blur: Float, saturation: Float, opacity: Float,
-                                   scale: Float) {
+                                   scale: Float, glass: SIMD2<Float> = .zero) {
     guard box.intersects(currentClip) else { return }
     let pad = 3 * blur
     // Захват ограничен clip'ом и экраном (решение C1 финальной волны плана 12): без этого высокий ScrollView-контент
@@ -282,8 +284,10 @@ public struct DisplayList: Sendable {
                                    scale: scale)
     region.size = pointwiseMin(region.size, SIMD2(repeating: Float(Self.maxLayerPixels) / scale))
     let index = Int32(layers.count)
-    layers.append(Layer(rect: region, blur: blur, saturation: saturation, parent: currentLayer, backdrop: true,
-                        item: Int32(items.count)))
+    var layer = Layer(rect: region, blur: blur, saturation: saturation, parent: currentLayer, backdrop: true,
+                      item: Int32(items.count))
+    if shape != nil { layer.parameters = SIMD4(glass.x, glass.y, 0, 0) }
+    layers.append(layer)
     layerBounds.append(.zero)
     layerOuter.append(currentClip)
     var q = QuadInstance(origin: box.origin, size: box.size, uv0: (box.origin - region.origin) / region.size,

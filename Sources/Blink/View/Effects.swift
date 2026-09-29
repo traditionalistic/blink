@@ -65,3 +65,75 @@ extension View {
   /// Свой шейдер по текстуре поддерева — см. `LayerEffect`: `.layerEffect(.dissolve(progress: p))`.
   public func layerEffect(_ e: LayerEffect) -> _LayerEffectModifier<Self> { .init(effect: e, content: self) }
 }
+
+/// Стекло (решение 3 плана 20, как `Glass` у SwiftUI iOS 26 — но своим Metal, работает и на iOS 18): подложка под формой
+/// (захват нарисованного раньше, как у `Material`) с малым размытием и насыщенностью; у края — преломление (выборка
+/// сдвинута внутрь, сильнее у самого края — линза) и тонкая светлая кромка, ярче сверху-слева; поверх — тон. `.regular` —
+/// σ 3 pt, насыщенность 1.3; `.clear` — σ 1 pt, насыщенность 1.1, кромка и тон легче. Тон и кромка — свои у тёмной темы.
+/// ponytail: калибровочные ручки (тона, кромка тёмной темы × 0.6) — на глаз, Apple значений не публикует; без «жидкого»
+/// слияния соседних стёкол (`GlassEffectContainer`) и без реакции на касание (`interactive`).
+public struct Glass: Equatable, Sendable {
+  let blur: Float
+  let saturation: Float
+  /// Яркость кромки; сила преломления у обоих пресетов — 1 (см. `PaintProps.glass`).
+  let rim: Float
+  let lightTint: RGBA
+  let darkTint: RGBA
+  /// `.tint(_:)`: поверх тона стекла со своей альфой; nil — нет.
+  var custom: RGBA? = nil
+
+  public static let regular = Glass(blur: 3, saturation: 1.3, rim: 1, lightTint: RGBA(r: 1, g: 1, b: 1, a: 0.12),
+                                    darkTint: RGBA(r: 0.08, g: 0.08, b: 0.1, a: 0.2))
+  public static let clear = Glass(blur: 1, saturation: 1.1, rim: 0.8, lightTint: RGBA(r: 1, g: 1, b: 1, a: 0.05),
+                                  darkTint: RGBA(r: 0.08, g: 0.08, b: 0.1, a: 0.1))
+
+  /// Тон c поверх стекла со своей альфой (`.regular.tint(c)`); повторный — заменяет прежний.
+  public func tint(_ c: RGBA) -> Glass {
+    var g = self
+    g.custom = c
+    return g
+  }
+
+  /// Тон темы с `custom` поверх (straight alpha: «over»).
+  func tint(for scheme: ColorScheme) -> RGBA {
+    let b = scheme == .dark ? darkTint : lightTint
+    guard let c = custom else { return b }
+    let a = c.a + b.a * (1 - c.a)
+    guard a > 0 else { return .clear }
+    let k = b.a * (1 - c.a)
+    return RGBA(r: (c.r * c.a + b.r * k) / a, g: (c.g * c.a + b.g * k) / a, b: (c.b * c.a + b.b * k) / a, a: a)
+  }
+
+  /// Кромка темы: в тёмной — мягче (на тёмном фоне та же яркость режет глаз).
+  func rim(for scheme: ColorScheme) -> Float { scheme == .dark ? rim * 0.6 : rim }
+}
+
+/// `.glassEffect` (решение 3 плана 20): обёртка .zstack, как `_MaterialModifier` — подложка-стекло и тон по форме под
+/// содержимым, содержимое поверх как есть (формой не режется). Тему и Reduce Transparency читает из окружения в reconcile.
+public struct _GlassModifier<Content: View>: PrimitiveView {
+  let glass: Glass
+  let shape: ClipShape
+  let content: Content
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let env = r.store.environments[Int(r.env)]
+    var paint = PaintProps(fill: view.glass.tint(for: env.colorScheme), radii: view.shape.radii)
+    if env.accessibilityReduceTransparency {
+      paint.fill.a = 1   // как у материала (решение I1 плана 12): непрозрачный тон, подложки нет
+    } else {
+      paint.backdropBlur = view.glass.blur
+      paint.backdropSaturation = view.glass.saturation
+      paint.glass = UInt8(clamping: 1 + Int((view.glass.rim(for: env.colorScheme) * 100).rounded()))
+    }
+    r.container(Self.self, kind: .zstack, paint: paint, content: view.content)
+  }
+}
+
+extension View {
+  /// Стекло под содержимым по форме (как `.glassEffect(_:in:)` у SwiftUI iOS 26) — см. `Glass`. Форма режет только
+  /// стекло: содержимое рисуется как есть (как у `.background(_: Material)`). Reduce Transparency — сплошной тон.
+  /// ponytail (как у материала): острова под стеклом не преломляются; внутри группы (`.compositingGroup()`, `.blur`)
+  /// подложка видит только содержимое группы.
+  public func glassEffect(_ glass: Glass = .regular, in shape: ClipShape = .capsule) -> _GlassModifier<Self> {
+    .init(glass: glass, shape: shape, content: self)
+  }
+}
