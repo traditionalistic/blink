@@ -2,9 +2,10 @@ import CoreText
 import Foundation
 import Synchronization
 
-/// Шрифт v1: размер, вес 100…900 (как CSS), курсив и дизайн (решение 1 плана 15). Hashable — ключ кэшей шейпинга и
-/// FontTable. textStyle ≠ nil — размер следует Dynamic Type (решение 4 плана 10): `size` — при `.large`, настоящий даёт
-/// `resolved(for:)`; в TextProps и FontTable идут только разрешённые (textStyle nil).
+/// Шрифт v1: размер, вес 100…900 (как CSS), курсив и дизайн (решение 1 плана 15), своё семейство (решение 1 плана 21).
+/// Hashable — ключ кэшей шейпинга и FontTable. textStyle ≠ nil — размер следует Dynamic Type (решение 4 плана 10):
+/// `size` — при `.large`, настоящий даёт `resolved(for:)`; в TextProps и FontTable идут только разрешённые
+/// (textStyle nil).
 public struct Font: Hashable, Sendable {
   /// Дизайн системного шрифта: обычный (SF) или моноширинный (SF Mono).
   public enum Design: UInt8, Hashable, Sendable { case `default`, monospaced }
@@ -17,6 +18,9 @@ public struct Font: Hashable, Sendable {
   public var textStyle: TextStyle?
   public var italic: Bool
   public var design: Design
+  /// Семейство (`Font.custom`); nil — системный шрифт. Часть ключа таблицы шрифтов. С дизайном `.monospaced` (спан
+  /// `monospaced`) не действует — моноширинный системный, как `Font.monospaced()` у SwiftUI без такого начертания.
+  public var family: String?
   /// Фиксированный размер (как `.system(size:)` у SwiftUI) или, с relativeTo, свой размер, масштабируемый как стиль.
   public init(size: Float = 17, weight: Float = 400, relativeTo style: TextStyle? = nil, italic: Bool = false,
               design: Design = .default) {
@@ -24,6 +28,15 @@ public struct Font: Hashable, Sendable {
   }
   public static func system(size: Float, weight: Float = 400, italic: Bool = false, design: Design = .default) -> Font {
     Font(size: size, weight: weight, italic: italic, design: design)
+  }
+  /// Своё семейство: начертание — ближайшее по весу, курсив — курсивное начертание или синтетический наклон;
+  /// relativeTo — Dynamic Type, как у системного. Семейства нет — системный шрифт (и одно сообщение в лог на
+  /// семейство). Файлы шрифта регистрирует приложение (`CTFontManagerRegisterFontsForURL`).
+  public static func custom(_ family: String, size: Float, weight: Float = 400, relativeTo style: TextStyle? = nil,
+                            italic: Bool = false) -> Font {
+    var f = Font(size: size, weight: weight, relativeTo: style, italic: italic)
+    f.family = family
+    return f
   }
   /// Системный шрифт стиля: размер стиля при `.large`, вес стиля (headline — 600) или свой; масштабируется Dynamic Type.
   public static func system(_ style: TextStyle, weight: Float? = nil, italic: Bool = false,
@@ -48,8 +61,10 @@ public struct Font: Hashable, Sendable {
   public func resolved(for d: DynamicTypeSize) -> Font {
     guard let style = textStyle else { return self }
     let row = Int(style.rawValue) * 12
-    return Font(size: size * Font.sizes[row + Int(d.rawValue)] / Font.sizes[row + Int(DynamicTypeSize.large.rawValue)],
-                weight: weight, italic: italic, design: design)
+    var f = self
+    f.size = size * Font.sizes[row + Int(d.rawValue)] / Font.sizes[row + Int(DynamicTypeSize.large.rawValue)]
+    f.textStyle = nil
+    return f
   }
 
   /// Размеры стилей (HIG, iOS): по 12 на стиль в порядке TextStyle, внутри — xSmall … accessibility5.
@@ -84,15 +99,20 @@ public final class FontTable: Sendable {
     static func == (a: Key, b: Key) -> Bool { CFEqual(a.font, b.font) }
     func hash(into h: inout Hasher) { h.combine(CFHash(font)) }
   }
-  private struct State { var entries: [Entry] = []; var byFont: [Key: UInt16] = [:]; var byDesc: [Font: UInt16] = [:] }
+  private struct State {
+    var entries: [Entry] = []; var byFont: [Key: UInt16] = [:]; var byDesc: [Font: UInt16] = [:]
+    var missingFamilies: Set<String> = []   // о них уже сообщено в лог
+  }
   private let state = Mutex(State())
 
   private init() {}
 
   /// Системный шрифт (SF) с весом через дескриптор — без UIKit, работает и на macOS в тестах. Моноширинный — системный
-  /// дизайн monospaced (SF Mono) тем же дескриптором; нет его — `kCTFontUIFontUserFixedPitch` (Menlo/Courier). Курсив —
-  /// symbolic trait; у шрифта без курсивного начертания — прямой.
-  static func makeCTFont(_ f: Font) -> CTFont {
+  /// дизайн monospaced (SF Mono) тем же дескриптором; нет его — `kCTFontUIFontUserFixedPitch` (Menlo/Courier).
+  /// Своё семейство — дескриптор семейства и веса; CoreText вернул другое семейство (такого нет) — системный шрифт и
+  /// одно сообщение в лог на семейство (`missing` — о каких уже сообщено). Курсив — курсивное начертание (symbolic
+  /// trait); нет его — синтетический наклон матрицей сдвига tan 12°, как у Stratoapp.
+  static func makeCTFont(_ f: Font, missing: inout Set<String>) -> CTFont {
     let size = CGFloat(f.size)
     // Шкала CT: −1…1, regular 0, bold 0.4. 100 → −0.8, 300 → −0.27, 600 → 0.27, 700 → 0.4, 900 → 0.67.
     let w = f.weight <= 400 ? (f.weight - 400) / 375 : (f.weight - 400) / 750
@@ -100,6 +120,21 @@ public final class FontTable: Sendable {
     func copy(_ ui: CTFontUIFontType) -> CTFont {
       let desc = CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute: traits] as CFDictionary)
       return CTFontCreateCopyWithAttributes(CTFontCreateUIFontForLanguage(ui, size, nil)!, size, nil, desc)
+    }
+    func slanted(_ font: CTFont) -> CTFont {
+      guard f.italic else { return font }
+      if let face = CTFontCreateCopyWithSymbolicTraits(font, 0, nil, .traitItalic, .traitItalic) { return face }
+      var shear = CGAffineTransform(a: 1, b: 0, c: 0.2126, d: 1, tx: 0, ty: 0)
+      return CTFontCreateCopyWithAttributes(font, 0, &shear, nil)
+    }
+    if let family = f.family, f.design == .default {
+      let desc = CTFontDescriptorCreateWithAttributes(
+        [kCTFontFamilyNameAttribute: family, kCTFontTraitsAttribute: traits] as CFDictionary)
+      let font = CTFontCreateWithFontDescriptor(desc, size, nil)
+      if (CTFontCopyFamilyName(font) as String).caseInsensitiveCompare(family) == .orderedSame { return slanted(font) }
+      if missing.insert(family).inserted {
+        Signposts.diagnostics.error("FontTable: семейства «\(family, privacy: .public)» нет — системный шрифт")
+      }
     }
     // Ключ дизайна — тот, что ставит UIFontDescriptor.withDesign(.monospaced); публичной CT-константы у него нет.
     let design = "NSCTFontUIFontDesignTrait" as CFString
@@ -109,8 +144,7 @@ public final class FontTable: Sendable {
       traits[design] = nil
       font = copy(.userFixedPitch)
     }
-    if f.italic { font = CTFontCreateCopyWithSymbolicTraits(font, 0, nil, .traitItalic, .traitItalic) ?? font }
-    return font
+    return slanted(font)
   }
 
   /// Слот для Font (создаёт CTFont при первом обращении).
@@ -121,7 +155,7 @@ public final class FontTable: Sendable {
   public func slot(for f: Font) -> UInt16 {
     state.withLock { s in
       if let i = s.byDesc[f] { return i }
-      let i = register(FontTable.makeCTFont(f), &s)
+      let i = register(FontTable.makeCTFont(f, missing: &s.missingFamilies), &s)
       s.byDesc[f] = i
       return i
     }
