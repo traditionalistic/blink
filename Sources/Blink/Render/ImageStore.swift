@@ -16,8 +16,8 @@ import os   // Logger: интерполяция OSLogMessage требует им
 public final class ImageStore: @unchecked Sendable {
   enum Status: Equatable { case absent, loading, ready, failed }
   private enum State {
-    /// wanted — кадр, на котором картинку последний раз просили; asked — maxPixel декода; missed — квад был в кадре.
-    case loading(wanted: UInt64, asked: Int, missed: Bool)
+    /// wanted — кадр, на котором картинку последний раз просили; missed — квад был в кадре.
+    case loading(wanted: UInt64, missed: Bool)
     case ready(Entry)
     case failed
   }
@@ -29,8 +29,8 @@ public final class ImageStore: @unchecked Sendable {
     var bytes: Int
     var used: UInt64
     var frames: Frames?
-    /// maxPixel, под который декодирована текстура; больше исходника она не бывает — сравнение с запросом, не с size,
-    /// иначе маленький исходник передекодировался бы на каждом кадре.
+    /// maxPixel, под который декодирована текстура (`DecodedImage.maxPixel`, у fill — покрывающий); больше исходника
+    /// она не бывает — сравнение с запросом, не с size, иначе маленький исходник передекодировался бы на каждом кадре.
     var asked: Int
     /// maxPixel идущего передекода; 0 — нет.
     var pending = 0
@@ -121,8 +121,8 @@ public final class ImageStore: @unchecked Sendable {
   /// следующее — подтверждает, что картинка ещё нужна. `animated` — кадр по времени показа `time` (решение 3 плана 17).
   /// Её запись отдельна от статичной из того же источника: ключ — id с битом анимации. `template` — шаблон (решение 3
   /// плана 21): растр белый, запись тоже своя — ключ с битом шаблона; передекод идёт под тем же ключом.
-  /// `fill` — рамка в px у `scaledToFill` (передано из Task 2 в решение 4): пропорции w/h известны после первого
-  /// декода, дальше запрос — покрывающий: max(px.x, px.y·w/h) × max(px.y, px.x·h/w), его бо́льшая сторона.
+  /// `fill` — рамка в px у `scaledToFill` (передано из Task 2 в решение 4): запрос — покрывающий
+  /// (`ImageDecoder.cover`); первый декод считает его по пропорциям источника, готовая — по своим.
   /// `visible` — квад в кадре: пропуск (не готова) запоминается для затухания, первый показ после него — `shown`.
   func resolve(_ id: ImageID, maxPixel: Int, fill: SIMD2<Float>? = nil, animated: Bool = false, time: Double = 0,
                template: Bool = false, visible: Bool = true) -> Resolved? {
@@ -130,16 +130,12 @@ public final class ImageStore: @unchecked Sendable {
     switch states[key] {
     case .ready(var e):
       e.used = frame
-      var want = maxPixel
-      if let px = fill {
-        let k = e.size.x / e.size.y
-        want = max(want, Int(max(px.y * k, px.x / k).rounded(.up)))
-      }
+      let want = fill.map { ImageDecoder.cover(maxPixel, $0, e.size.x / e.size.y) } ?? maxPixel
       if e.pending != 0 {
         queue.touch(key, frame: frame)
       } else if want > e.asked && 2 * want >= 3 * e.asked {
         e.pending = want
-        queue.request(key, source: ImageRegistry.shared.source(id), maxPixel: want, frame: frame)
+        queue.request(key, source: ImageRegistry.shared.source(id), maxPixel: want, fill: fill, frame: frame)
       }
       if visible && e.shown == .infinity { e.shown = time }
       states[key] = .ready(e)
@@ -147,15 +143,15 @@ public final class ImageStore: @unchecked Sendable {
       if animated, let frames = e.frames { r = frames.at(time, slot: e.slot) }
       r.shown = e.shown
       return r
-    case .loading(_, let asked, let missed):
-      states[key] = .loading(wanted: frame, asked: asked, missed: missed || visible)
+    case .loading(_, let missed):
+      states[key] = .loading(wanted: frame, missed: missed || visible)
       queue.touch(key, frame: frame)
       return nil
     case .failed:
       return nil
     case nil:
-      states[key] = .loading(wanted: frame, asked: maxPixel, missed: visible)
-      queue.request(key, source: ImageRegistry.shared.source(id), maxPixel: maxPixel, frame: frame)
+      states[key] = .loading(wanted: frame, missed: visible)
+      queue.request(key, source: ImageRegistry.shared.source(id), maxPixel: maxPixel, fill: fill, frame: frame)
       return nil
     }
   }
@@ -192,7 +188,7 @@ public final class ImageStore: @unchecked Sendable {
         changed = swap(id, e, outcome) || changed
         continue
       }
-      guard case .loading(let wanted, let asked, let missed)? = states[id] else { continue }     // уже не ждём
+      guard case .loading(let wanted, let missed)? = states[id] else { continue }     // уже не ждём
       switch outcome {
       case .dropped:
         states[id] = nil                                                  // устарел в очереди: запросится при появлении
@@ -216,7 +212,7 @@ public final class ImageStore: @unchecked Sendable {
           states[id] = nil
           continue                                                        // иначе не в счёт — см. доку метода
         }
-        guard let e = register(img, asked: asked, shown: missed ? .infinity : -.infinity) else {
+        guard let e = register(img, shown: missed ? .infinity : -.infinity) else {
           states[id] = nil
           continue                                                        // тоже ретраится — тоже не в счёт
         }
@@ -238,7 +234,7 @@ public final class ImageStore: @unchecked Sendable {
     defer { states[id] = .ready(e) }
     guard case .decoded(let decoded) = outcome else { return false }
     e.asked = old.pending
-    guard let img = decoded, textures.freeSlots > 0, let new = register(img, asked: old.pending, shown: old.shown) else {
+    guard let img = decoded, textures.freeSlots > 0, let new = register(img, shown: old.shown) else {
       return false
     }
     textures.retire(old.slot, frame: frame)
@@ -248,7 +244,7 @@ public final class ImageStore: @unchecked Sendable {
   }
 
   /// Текстура декода в свободный слот TextureTable — запись готовой картинки (размер — кадра у анимированной).
-  private func register(_ img: DecodedImage, asked: Int, shown: Double) -> Entry? {
+  private func register(_ img: DecodedImage, shown: Double) -> Entry? {
     guard let t = upload(img) else {
       if !warnedNoTexture {
         warnedNoTexture = true
@@ -263,7 +259,8 @@ public final class ImageStore: @unchecked Sendable {
     let frames = img.delays.isEmpty ? nil
       : Frames(delays: img.delays, total: img.delays.reduce(0, +), cols: img.cols,
                cell: SIMD2(Float(img.cell.x), Float(img.cell.y)), atlas: atlas)
-    return Entry(slot: slot, size: frames?.cell ?? atlas, bytes: b, used: frame, frames: frames, asked: asked, shown: shown)
+    return Entry(slot: slot, size: frames?.cell ?? atlas, bytes: b, used: frame, frames: frames, asked: img.maxPixel,
+                 shown: shown)
   }
 
   private func upload(_ img: DecodedImage) -> MTLTexture? {
@@ -323,6 +320,7 @@ final class DecodeQueue: Sendable {
     var id: ImageID
     var source: ImageSource
     var maxPixel: Int
+    var fill: SIMD2<Float>?
   }
   private struct State {
     var stack: [Request] = []
@@ -335,10 +333,10 @@ final class DecodeQueue: Sendable {
 
   init(deliver: @escaping @Sendable (ImageID, Outcome) -> Void) { self.deliver = deliver }
 
-  /// Render thread: новый запрос; воркер заводится, если их меньше `workers`.
-  func request(_ id: ImageID, source: ImageSource, maxPixel: Int, frame: UInt64) {
+  /// Render thread: новый запрос; воркер заводится, если их меньше `workers`. `fill` — см. `ImageDecoder.decode`.
+  func request(_ id: ImageID, source: ImageSource, maxPixel: Int, fill: SIMD2<Float>? = nil, frame: UInt64) {
     let spawn = state.withLock { s -> Bool in
-      s.stack.append(Request(id: id, source: source, maxPixel: maxPixel))
+      s.stack.append(Request(id: id, source: source, maxPixel: maxPixel, fill: fill))
       s.wanted[id] = frame
       guard s.running < DecodeQueue.workers else { return false }
       s.running += 1
@@ -377,7 +375,8 @@ final class DecodeQueue: Sendable {
       let (r, fresh) = next
       // Ключ ImageStore: id с битами анимации и шаблона.
       let animated = r.id & ImagePayload.animatedBit != 0, template = r.id & ImagePayload.templateBit != 0
-      deliver(r.id, fresh ? .decoded(ImageDecoder.decode(r.source, maxPixel: r.maxPixel, animated: animated, template: template))
+      deliver(r.id, fresh ? .decoded(ImageDecoder.decode(r.source, maxPixel: r.maxPixel, fill: r.fill, animated: animated,
+                                                         template: template))
                           : .dropped)
     }
   }

@@ -84,7 +84,8 @@ public enum ImagePayload {
 /// BGRA premultiplied, готово в текстуру. Анимированная (решение 3 плана 17): `bytes` — атлас-сетка кадров, `delays` —
 /// длительности кадров (с), `cell` — размер кадра в px, `cols` — кадров в ряду. Кадр k — ячейка (k % cols, k / cols)
 /// с шагом cell + 2: вокруг кадра рамка в 1 px — копия его края, чтобы билинейная выборка у края не брала соседа.
-/// Статичная — `delays` пуст.
+/// Статичная — `delays` пуст. `maxPixel` — запрос, под который декодирована (у fill — покрывающий, решение 4 плана 21):
+/// с ним ImageStore сравнивает следующие запросы.
 struct DecodedImage: Sendable {
   var width: Int
   var height: Int
@@ -92,6 +93,7 @@ struct DecodedImage: Sendable {
   var delays: [Double] = []
   var cell = SIMD2<Int>.zero
   var cols = 1
+  var maxPixel = 0
 }
 
 enum ImageDecoder {
@@ -106,8 +108,12 @@ enum ImageDecoder {
   /// все кадры в атлас (`frames`), иначе первый кадр: многокадровые ICO/TIFF/HEIF — не анимация (M4 ревью Task 3).
   /// nil — источник не читается. ponytail: vImage — когда decode покажется в профиле.
   /// `template` (решение 3 плана 21) — растр белый с альфой источника: цвет даёт тон квада.
-  static func decode(_ s: ImageSource, maxPixel: Int, animated: Bool = false, template: Bool = false) -> DecodedImage? {
-    guard var d = raster(s, maxPixel: maxPixel, animated: animated, template: template) else { return nil }
+  /// `fill` — рамка в px у `scaledToFill` (решение 4 плана 21): пропорции источника известны до декода (заголовок
+  /// ImageIO, размер символа), и запрос сразу покрывающий — `cover`: видимая после обрезки часть в полном разрешении
+  /// рамки одним декодом.
+  static func decode(_ s: ImageSource, maxPixel: Int, fill: SIMD2<Float>? = nil, animated: Bool = false,
+                     template: Bool = false) -> DecodedImage? {
+    guard var d = raster(s, maxPixel: maxPixel, fill: fill, animated: animated, template: template) else { return nil }
     if template {
       d.bytes.withUnsafeMutableBytes { p in   // premultiplied белый: B = G = R = A
         var i = 0
@@ -117,14 +123,32 @@ enum ImageDecoder {
     return d
   }
 
-  private static func raster(_ s: ImageSource, maxPixel: Int, animated: Bool, template: Bool) -> DecodedImage? {
+  /// Запрос покрывающего декода (`scaledToFill`, решение 4 плана 21): рамка `px` картинкой с пропорциями k = w/h —
+  /// max(px.x, px.y·k) × max(px.y, px.x/k); запрос — его большая сторона, не меньше `maxPixel`.
+  static func cover(_ maxPixel: Int, _ px: SIMD2<Float>, _ k: Float) -> Int {
+    max(maxPixel, Int(max(px.y * k, px.x / k).rounded(.up)))
+  }
+
+  /// Пропорции w/h, в которых картинку отдаст thumbnail (EXIF-ориентации 5–8 — с поворотом на 90°, стороны
+  /// меняются местами); nil — в заголовке нет размера.
+  private static func aspect(_ src: CGImageSource) -> Float? {
+    guard let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+          let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
+    else { return nil }
+    return (p[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 ? Float(h) / Float(w) : Float(w) / Float(h)
+  }
+
+  private static func raster(_ s: ImageSource, maxPixel: Int, fill: SIMD2<Float>?, animated: Bool,
+                             template: Bool) -> DecodedImage? {
     let src: CGImageSource?
     switch s {
     case .file(let u): src = CGImageSourceCreateWithURL(u as CFURL, nil)
     case .data(let d): src = CGImageSourceCreateWithData(d as CFData, nil)
-    case .symbol, .asset: return vector(s, maxPixel: maxPixel, template: template)
+    case .symbol, .asset: return vector(s, maxPixel: maxPixel, fill: fill, template: template)
     }
-    guard let src, let first = thumbnail(src, 0, maxPixel) else { return nil }
+    guard let src else { return nil }
+    let maxPixel = fill.flatMap { px in aspect(src).map { cover(maxPixel, px, $0) } } ?? maxPixel
+    guard let first = thumbnail(src, 0, maxPixel) else { return nil }
     let w = first.width, h = first.height
     let count = CGImageSourceGetCount(src)
     if animated, count > 1, w + 2 <= maxAtlasSide, h + 2 <= maxAtlasSide, delay(src, 0) != nil,
@@ -132,7 +156,7 @@ enum ImageDecoder {
       return d
     }
     guard let bytes = bitmap(w, h, { $0.draw(first, in: CGRect(x: 0, y: 0, width: w, height: h)) }) else { return nil }
-    return DecodedImage(width: w, height: h, bytes: bytes)
+    return DecodedImage(width: w, height: h, bytes: bytes, maxPixel: maxPixel)
   }
 
   /// Кадры в атлас-сетку ближе к квадрату; каждый n-й, если все не влезают в лимиты (см. `maxFrames`). Лимит байт — на
@@ -180,7 +204,8 @@ enum ImageDecoder {
         k += 1
       }
     }
-    return DecodedImage(width: w, height: h, bytes: bytes, delays: delays, cell: SIMD2(fw, fh), cols: cols)
+    return DecodedImage(width: w, height: h, bytes: bytes, delays: delays, cell: SIMD2(fw, fh), cols: cols,
+                        maxPixel: maxPixel)
   }
 
   /// Длительность кадра i (с) из GIF/APNG/WebP, без клампа ImageIO; меньше 0.02 с — 0.1 с, как у браузеров. nil — у
@@ -200,8 +225,9 @@ enum ImageDecoder {
 
   /// Символ или картинка каталога (решение 3 плана 21): рисуется UIKit (на Mac — AppKit, для тестов) прямо в
   /// BGRA-контекст декода, большей стороной в `maxPixel` — пиксельный размер рамки; вектор (символ, PDF) остаётся резким.
-  private static func vector(_ s: ImageSource, maxPixel: Int, template: Bool) -> DecodedImage? {
+  private static func vector(_ s: ImageSource, maxPixel: Int, fill: SIMD2<Float>?, template: Bool) -> DecodedImage? {
     guard let img = PlatformImage.make(s, template: template), img.size.width > 0, img.size.height > 0 else { return nil }
+    let maxPixel = fill.map { cover(maxPixel, $0, Float(img.size.width / img.size.height)) } ?? maxPixel
     let k = Double(max(1, maxPixel)) / max(img.size.width, img.size.height)
     let w = max(1, Int((img.size.width * k).rounded())), h = max(1, Int((img.size.height * k).rounded()))
     guard let bytes = bitmap(w, h, { ctx in
@@ -218,7 +244,7 @@ enum ImageDecoder {
       NSGraphicsContext.restoreGraphicsState()
       #endif
     }) else { return nil }
-    return DecodedImage(width: w, height: h, bytes: bytes)
+    return DecodedImage(width: w, height: h, bytes: bytes, maxPixel: maxPixel)
   }
 
   private static func thumbnail(_ src: CGImageSource, _ i: Int, _ maxPixel: Int) -> CGImage? {

@@ -149,16 +149,19 @@ private func snapshot(_ id: ImageID, x: Float = 0, side: Float, fill: Bool = fal
   #expect(build(72).map { $0.slot != old.slot } == true)
 }
 
-/// scaledToFill (передано из Task 2): после первого декода известны пропорции — запрос покрывающего размера
-/// max(px.x, px.y·w/h) × max(px.y, px.x·h/w): 2:1 в рамке 40×40 — 80×40, видимая половина в полном разрешении рамки.
-@Test func fillRequestsTheCoveringSize() async throws {
+/// scaledToFill (передано из Task 2): запрос покрывающий — max(px.x, px.y·w/h) × max(px.y, px.x·h/w) — уже у первого
+/// декода (пропорции — из заголовка ImageIO), видимая после обрезки часть в полном разрешении рамки, второго декода нет:
+/// 2:1 в рамке 40×40 — 80×40; 4:3 в 30×30 — 40×30 (меньше 1.5× рамки: передекод по порогу его бы не дал).
+@Test(arguments: [(200, 100, 40, 80, 40), (400, 300, 30, 40, 30)])
+func fillDecodesTheCoveringSizeAtOnce(_ c: (w: Int, h: Int, side: Float, dw: Int, dh: Int)) async throws {
   let store = try makeStore()
-  let id = ImageRegistry.shared.id(for: .data(png(200, 100, 0.55)))
+  let id = ImageRegistry.shared.id(for: .data(png(c.w, c.h, 0.55)))
   var list = DisplayList()
-  DisplayListBuilder.build(snapshot(id, side: 40, fill: true), images: store, into: &list)
+  DisplayListBuilder.build(snapshot(id, side: c.side, fill: true), images: store, into: &list)
   await until(store) { store.status(id) != .loading }
-  #expect(store.bytes == 40 * 20 * 4)                 // первый — по большей стороне рамки
-  DisplayListBuilder.build(snapshot(id, side: 40, fill: true), images: store, into: &list)
-  await until(store) { store.bytes == 80 * 40 * 4 }
-  #expect(store.bytes == 80 * 40 * 4)
+  #expect(store.bytes == c.dw * c.dh * 4)
+  DisplayListBuilder.build(snapshot(id, side: c.side, fill: true), images: store, into: &list)
+  await until(store, tries: 40) { store.bytes != c.dw * c.dh * 4 }   // 0.2 с: второго декода нет
+  #expect(store.bytes == c.dw * c.dh * 4)
+  #expect(list.quads.first?.size == SIMD2(c.side, c.side))
 }

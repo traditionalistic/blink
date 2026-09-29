@@ -39,6 +39,21 @@ private struct Gifs: View {
   }
 }
 
+/// Task 4 плана 21: 20 картинок с `fadeIn`, не готовых к первому кадру, — кадры затухания.
+private struct Fades: View {
+  let sources: [Data]
+  let duration: Double
+  var body: some View {
+    VStack(spacing: 4) {
+      ForEach(0..<5) { r in
+        HStack(spacing: 4) {
+          ForEach(0..<4) { c in Image(data: sources[r * 4 + c]).fadeIn(duration: duration).frame(width: 90, height: 90) }
+        }
+      }
+    }
+  }
+}
+
 /// Ревью Task 5 плана 17 (I2): 20 GIF и 1 видео резидентны в одном кадре одновременно.
 private struct GifsAndVideo: View {
   let sources: [ImageSource]
@@ -139,6 +154,56 @@ final class MediaBenchmark: XCTestCase {
       #endif
       #if os(iOS) && !targetEnvironment(simulator)
       XCTAssertLessThan(median, 0.003, "media 20 gif: render thread > 3 ms")
+      #endif
+      sem.signal()
+    }
+    sem.wait()
+  }
+
+  /// План 21, решение 4 (fix round 1 Task 4): 20 картинок проявляются после декода — render thread перестраивает
+  /// кадр на каждом тике затухания без UIActor, 0 malloc в Release (Global Constraints: затухания не аллоцируют).
+  /// Затухание 10 с — все замеры внутри него.
+  func testFadeIn20() throws {
+    let ctx = try MetalContext.make()
+    let store = ImageStore(device: ctx.device, textures: TextureTable(device: ctx.device))
+    let sources = (0..<20).map { gif(seed: 100 + $0, frames: 1) }   // один кадр — статичная картинка
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      let scene = Scene(viewport: SIMD2(393, 852))
+      scene.setContent(Fades(sources: sources, duration: 10))
+      scene.commit()
+      var frame = FrameBatches()
+      var t = 700.0
+      func context() -> FrameContext { FrameContext(targetTime: 0, scale: 3, images: store, nextFrameTime: t) }
+      var attempts = 0
+      while frame.quads.count < 20, attempts < 400 {                         // декоды в фоне; t стоит — начало затухания
+        _ = scene.source.nextFrame(into: &frame, context: context())
+        try? await Task.sleep(for: .milliseconds(5))
+        attempts += 1
+      }
+      for _ in 0..<20 { t += 1.0 / 120; _ = scene.source.nextFrame(into: &frame, context: context()) }   // прогрев
+      var xs: [Double] = [], rebuilt = 0
+      for _ in 0..<61 {
+        t += 1.0 / 120
+        let c = context()
+        xs.append(seconds { if scene.source.nextFrame(into: &frame, context: c) { rebuilt += 1 } })
+      }
+      t += 1.0 / 120
+      let c = context()
+      let allocs = MallocCounter.mallocs { _ = scene.source.nextFrame(into: &frame, context: c) }
+      let alpha = frame.quads.map(\.tint.w).max() ?? 1
+      xs.sort()
+      let median = xs[xs.count / 2]
+      print("media 20 fade: nextFrame mid-fade median \(median * 1000) ms, allocs \(allocs) per frame, "
+            + "quads \(frame.quads.count), max alpha \(alpha)")
+      XCTAssertEqual(frame.quads.count, 20)
+      XCTAssertEqual(rebuilt, 61, "тик затухания не перестроил кадр")
+      XCTAssertTrue(alpha > 0 && alpha < 1, "замер не внутри затухания")
+      #if !DEBUG
+      XCTAssertEqual(allocs, 0, "кадр затухания аллоцирует на render thread")
+      #endif
+      #if os(iOS) && !targetEnvironment(simulator)
+      XCTAssertLessThan(median, 0.003, "media 20 fade: render thread > 3 ms")
       #endif
       sem.signal()
     }
