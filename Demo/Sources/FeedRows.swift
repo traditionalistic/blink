@@ -87,7 +87,7 @@ struct StoryRing: View, Equatable {
 
 /// Своя сторис с кольцом загрузки (инвентарь п. 43, 66–67): прогресс шагами по 4 % за 0.25 с, между шагами — линейно;
 /// дошёл — обычное кольцо. Загрузка идёт при появлении, тап (и действие VoiceOver «Новая история») публикует новую —
-/// загрузка заново. Для VoiceOver кольцо — значение «N %» (у Stratoapp — `ProgressView` через
+/// загрузка с нуля. Для VoiceOver кольцо — значение «N %» (у Stratoapp — `ProgressView` через
 /// `accessibilityRepresentation`; здесь значение того же элемента, представление отложено планом).
 /// ponytail: прогресс — @State строки: строка сторис, ушедшая из окна List, начинает загрузку заново; апгрейд — модель
 /// загрузки вне строки, как у Stratoapp.
@@ -129,9 +129,10 @@ struct OwnStory: View, Equatable {
     .onDisappear { upload?.cancel(); upload = nil }
   }
 
-  /// Новая история: идущая загрузка не перебивается, законченная начинается заново.
+  /// Новая история: загрузка с нуля (идущая — отменяется: её сменяет новая).
   private func newStory() {
-    guard upload == nil else { return }
+    upload?.cancel()
+    upload = nil
     progress = 0
     startUpload()
   }
@@ -144,7 +145,7 @@ struct OwnStory: View, Equatable {
         guard !Task.isCancelled else { return }
         withAnimation(.linear(duration: 0.25)) { progress = min(1, progress + 0.04) }
       }
-      upload = nil
+      if !Task.isCancelled { upload = nil }
     }
   }
 }
@@ -264,7 +265,7 @@ struct HeartBurst: View, Equatable {
 
 /// Видео поста в строке: автоплей по видимости (`.onScrollVisibilityChange`, решение 7) — больше половины рамки в
 /// видимой части ближайшего скролла (у страницы карусели — самой карусели, под лентой и экраном): играет только текущая
-/// страница. Строка ушла из окна List — плеер отпускается.
+/// страница. Строка ушла из окна List — плеер отпускается (если пост не открыт в оверлее, `FeedPlayers.hold`).
 private struct VideoTile: View, Equatable {
   let post: Int
   let player: AVPlayer
@@ -274,6 +275,7 @@ private struct VideoTile: View, Equatable {
     let players = players, post = post
     VideoLayer(player: player)
       .onScrollVisibilityChange(threshold: 0.5) { players.setVisible(post, $0) }
+      .onAppear { players.rowAppeared(post) }
       .onDisappear { players.release(post) }
   }
 }
@@ -452,12 +454,19 @@ struct PostRow: View, Equatable {
     }) { _, p in pageChanged(p) }
     .accessibilityIdentifier("feed.post.\(post.id).carousel")
     .onAppear { restorePage() }
+    .onDisappear { forgetCarousel() }
   }
 
   private func pageChanged(_ raw: Int) {
     let p = min(max(raw, 0), post.media.count - 1)
     book.pages[post.id] = p
     if p != page { withAnimation(.easeInOut(duration: 0.2)) { page = p } }
+  }
+
+  /// Строка ушла из окна List: контроллер её карусели больше не нужен (страница — в `pages`). Только свой: запись могла
+  /// уже поставить новая строка того же поста.
+  private func forgetCarousel() {
+    if book.carousels[post.id] === carousel { book.carousels[post.id] = nil }
   }
 
   private func restorePage() {

@@ -200,10 +200,13 @@ struct FeedPost: Identifiable, Equatable, Sendable {
   var mediaFrames: [Int: Rect] = [:]
   /// Рамка ⋯ поста в координатах сцены — якорь меню.
   var menuFrames: [Int: Rect] = [:]
-  /// Контроллер карусели строки: просмотр, закрытый на другой странице, листает на неё строку.
+  /// Контроллер карусели строки, пока строка в окне List (снимается в `.onDisappear`, страница остаётся в `pages`):
+  /// просмотр, закрытый на другой странице, листает на неё строку.
   var carousels: [Int: ScrollController] = [:]
   /// Номер сеанса оверлея (зум, hero): completion прежнего сеанса не снимает новый.
   var sessions = 0
+  /// Масштаб и сдвиг идущего зума — вне @State экрана: кадр щипка пересобирает только оверлей.
+  let zoom = FeedZoomDriver()
   /// Оттяжка ленты за верх, pt (точная, без квантования `FeedScreen.pull`).
   var pull: Float = 0
   /// Прогресс скрытия навбара 0…1 на 72 pt прокрутки (инвентарь п. 7).
@@ -216,11 +219,17 @@ struct FeedPost: Identifiable, Equatable, Sendable {
 /// показывали — зум, hero и просмотр показывают тот же плеер). `AVQueuePlayer` + `AVPlayerLooper` — петля, как у чата.
 /// Звук — один на всю ленту, по умолчанию выключен (инвентарь п. 29). Плеер живёт, пока пост в окне List: и на паузе
 /// он держит декодер с его тредами — десятки плееров пролистанной ленты раздували процесс до сотни тредов CoreMedia.
+/// Исключение — пост, открытый в оверлее (`hold`): его плеер показывает зум, hero или просмотр, и строка, ушедшая из
+/// окна тем временем, его не отпускает — отпустит закрытие оверлея.
 @UIActor final class FeedPlayers {
   private struct Entry { let player: AVQueuePlayer; let looper: AVPlayerLooper }
   private var entries: [Int: Entry] = [:]
   /// Посты, чьё видео сейчас видно (`onScrollVisibilityChange`): их возобновляет возврат на сцену.
   private var visible: Set<Int> = []
+  /// Посты, чья строка с видео сейчас в окне List.
+  private var rows: Set<Int> = []
+  /// Пост, открытый в оверлее.
+  private var held: Int?
   private var muted = true
   nonisolated init() {}
 
@@ -233,9 +242,25 @@ struct FeedPost: Identifiable, Equatable, Sendable {
     return q
   }
 
-  /// Пост ушёл из окна List: плеер и декодер отпускаются, вернётся — заведётся новый (с начала ролика).
+  /// Строка поста с видео вошла в окно List.
+  func rowAppeared(_ post: Int) { rows.insert(post) }
+
+  /// Строка ушла из окна List: плеер и декодер отпускаются (вернётся — заведётся новый, с начала ролика), если пост не
+  /// открыт в оверлее.
   func release(_ post: Int) {
+    rows.remove(post)
     visible.remove(post)
+    if post != held { drop(post) }
+  }
+
+  /// Пост открыт в оверлее (nil — закрыт). Закрытый, чья строка уже ушла из окна, отпускается.
+  func hold(_ post: Int?) {
+    let old = held
+    held = post
+    if let old, old != post, !rows.contains(old) { drop(old) }
+  }
+
+  private func drop(_ post: Int) {
     guard let e = entries.removeValue(forKey: post) else { return }
     e.looper.disableLooping()
     e.player.pause()
@@ -502,7 +527,7 @@ struct FeedScreen: View {
   /// страницу), шторка с затемнением, меню с ловушкой тапа мимо.
   private var overlays: some View {
     ZStack(alignment: .topLeading) {
-      if let zoom { FeedZoomOverlay(zoom: zoom, media: overlayMedia(zoom.post, zoom.kind)) }
+      if let zoom { FeedZoomOverlay(zoom: zoom, media: overlayMedia(zoom.post, zoom.kind), driver: book.zoom) }
       if let viewing, let p = post(viewing.post) {
         FeedViewer(post: p, startPage: viewing.page, rect: viewerRect(p), width: root.width, library: library,
                    player: p.hasVideo ? player(p.id) : nil, palette: palette,
@@ -561,32 +586,35 @@ struct FeedScreen: View {
   }
 
   /// Щипок по странице (инвентарь п. 25): первый кадр поднимает её в оверлей по рамке медиа — тем же commit'ом она
-  /// прозрачна в строке; дальше масштаб в [1, 4] вокруг точки начала и сдвиг за центром касаний.
+  /// прозрачна в строке; дальше масштаб в [1, 4] вокруг точки начала и сдвиг за центром касаний. @State экрана
+  /// меняется только на начале и конце сеанса: кадры щипка идут через `FeedZoomDriver` в @State самого оверлея.
   private func zoomChanged(_ id: Int, _ k: Int, _ v: PinchValue) {
-    if zoom == nil || zoom?.ending == true {
+    let driver = book.zoom
+    if zoom == nil || driver.ending {
       guard hero == nil, viewing == nil, let p = post(id), let f = book.mediaFrames[id], !f.isEmpty else { return }
       book.sessions += 1
       let a = (v.center - f.origin) / f.size
+      driver.begin()
       zoom = FeedZoom(session: book.sessions, post: id, page: k, kind: p.media[k], frame: local(f),
                       anchor: UnitPoint(x: min(max(a.x, 0), 1), y: min(max(a.y, 0), 1)), start: v.center)
+      players.hold(id)
     }
-    guard var z = zoom, z.post == id else { return }
-    z.scale = min(max(v.scale, 1), FeedZoom.maxScale)
-    z.shift = v.center - z.start
-    zoom = z
+    guard let z = zoom, z.post == id else { return }
+    driver.update(scale: min(max(v.scale, 1), FeedZoom.maxScale), shift: v.center - z.start)
   }
 
   /// Отпустил — пружиной назад; страница возвращается в строку в completion (решение 8: по осадке, не по таймеру).
   private func zoomEnded(_ id: Int) {
-    guard var z = zoom, z.post == id, !z.ending else { return }
+    let driver = book.zoom
+    guard let z = zoom, z.post == id, !driver.ending else { return }
     let session = z.session
+    driver.ending = true
     withAnimation(overlayAnimation, completionCriteria: .removed) {
-      z.scale = 1
-      z.shift = .zero
-      z.ending = true
-      zoom = z
+      driver.update(scale: 1, shift: .zero)
     } completion: {
-      if zoom?.session == session { zoom = nil }
+      guard zoom?.session == session else { return }
+      zoom = nil
+      players.hold(nil)
     }
   }
 
@@ -612,6 +640,7 @@ struct FeedScreen: View {
     book.sessions += 1
     hero = FeedHero(session: book.sessions, post: id, page: k, kind: p.media[k], rect: rect,
                     from: pose(of: local(f), in: rect), to: FeedPose(), opening: true)
+    players.hold(id)
   }
 
   /// Полёт копии из `from` в `to`. По его концу (completion, `.removed` — пружина осела): туда — открыть просмотр
@@ -624,7 +653,12 @@ struct FeedScreen: View {
       hero?.arrived = true
     } completion: {
       guard let h = hero, h.session == session else { return }
-      if h.opening { viewing = Viewing(post: h.post, page: h.page) } else { hero = nil }
+      if h.opening {
+        viewing = Viewing(post: h.post, page: h.page)
+      } else {
+        hero = nil
+        players.hold(nil)
+      }
     }
   }
 
@@ -633,6 +667,7 @@ struct FeedScreen: View {
   private func closeViewer(_ from: FeedPose, _ page: Int) {
     guard let v = viewing, let p = post(v.post), let f = book.mediaFrames[p.id], !f.isEmpty else {
       viewing = nil
+      players.hold(nil)
       return
     }
     if page != book.pages[p.id] ?? 0 {

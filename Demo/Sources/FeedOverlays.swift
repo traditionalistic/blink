@@ -7,7 +7,8 @@ import Blink
 // (`FeedBook.mediaFrames`, `menuFrames` — `.onGeometryChange`, координаты сцены) минус начало корня.
 
 /// Сеанс зума (инвентарь п. 25–27): страница поднята из строки в корневой оверлей по своей рамке; масштаб — от щипка в
-/// пределах [1, 4] вокруг точки, где он начался, смещение — за центром касаний.
+/// пределах [1, 4] вокруг точки, где он начался, смещение — за центром касаний. Меняется только на начале и конце
+/// сеанса (@State экрана); масштаб и сдвиг каждого кадра — в `FeedZoomDriver`.
 struct FeedZoom: Equatable {
   let session: Int
   let post: Int
@@ -17,13 +18,34 @@ struct FeedZoom: Equatable {
   let frame: Rect
   let anchor: UnitPoint
   let start: SIMD2<Float>
-  var scale: Float = 1
-  var shift: SIMD2<Float> = .zero
-  /// Щипок отпущен, идёт возврат: новый щипок начинает новый сеанс.
-  var ending = false
 
   static let maxScale: Float = 4
   static let maxDim: Float = 0.8
+}
+
+/// Масштаб и сдвиг идущего зума. Кадры щипка пишут их сюда (класс вне @State, как `FeedBook`), а `apply` переносит их
+/// в @State самого оверлея: кадр пересобирает только оверлей, не экран с его `List`. Возврат — та же запись внутри
+/// `withAnimation`: анимируется @State оверлея, и completion транзакции ждёт его.
+@UIActor final class FeedZoomDriver {
+  private(set) var scale: Float = 1
+  private(set) var shift: SIMD2<Float> = .zero
+  /// Щипок отпущен, идёт возврат: новый щипок начинает новый сеанс.
+  var ending = false
+  /// Запись в @State оверлея: ставит его `.onAppear`, снимает `.onDisappear`.
+  var apply: (@UIActor (Float, SIMD2<Float>) -> Void)?
+  nonisolated init() {}
+
+  func begin() {
+    scale = 1
+    shift = .zero
+    ending = false
+  }
+
+  func update(scale s: Float, shift d: SIMD2<Float>) {
+    scale = s
+    shift = d
+    apply?(s, d)
+  }
 }
 
 /// Зум (инвентарь п. 26): затемнение до 0.8 растёт с масштабом (полное — к ×2), копия страницы — тот же источник
@@ -32,16 +54,33 @@ struct FeedZoom: Equatable {
 struct FeedZoomOverlay: View, Equatable {
   let zoom: FeedZoom
   let media: FeedMediaView
+  let driver: FeedZoomDriver
+  @State private var scale: Float = 1
+  @State private var shift: SIMD2<Float> = .zero
+
+  nonisolated static func == (a: FeedZoomOverlay, b: FeedZoomOverlay) -> Bool {
+    a.zoom == b.zoom && a.media == b.media && a.driver === b.driver
+  }
+
   var body: some View {
     let f = zoom.frame
     ZStack(alignment: .topLeading) {
-      Rectangle(fill: .black).opacity(min(1, max(0, zoom.scale - 1)) * FeedZoom.maxDim).ignoresSafeArea()
+      Rectangle(fill: .black).opacity(min(1, max(0, scale - 1)) * FeedZoom.maxDim).ignoresSafeArea()
       media.frame(width: f.width, height: f.height)
-        .scaleEffect(zoom.scale, anchor: zoom.anchor)
-        .offset(x: f.x + zoom.shift.x, y: f.y + zoom.shift.y)
+        .scaleEffect(scale, anchor: zoom.anchor)
+        .offset(x: f.x + shift.x, y: f.y + shift.y)
     }
     .allowsHitTesting(false)
     .accessibilityHidden(true)
+    .onAppear {
+      scale = driver.scale
+      shift = driver.shift
+      driver.apply = { s, d in
+        scale = s
+        shift = d
+      }
+    }
+    .onDisappear { driver.apply = nil }
   }
 }
 
@@ -91,11 +130,11 @@ struct FeedHeroOverlay: View, Equatable {
 }
 
 /// Просмотр поста (инвентарь п. 16–18): чёрный фон, медиа по центру (карусель — пейджинг), закрыть, счётчик, описание.
-/// Закрытие — горизонтальный `.onDrag` всего просмотра с сопротивлением 0.55 (медиа едет и сжимается до 0.9 за 420 pt,
-/// фон светлеет); коммит — 28 % ширины (и прогноз броска `predictedEndTranslation` по ту же сторону: бросок назад
-/// отменяет) или скорость 800 pt/с. Карусель отдаёт край жесту закрытия (`.scrollEdgeHandoff(.horizontal)`, задача 6):
-/// с первой страницы вправо и с последней влево её pan не начинается — свайп получает закрытие, как у
-/// `FeedDismissPanArbitration` Stratoapp (там — только первая страница).
+/// Закрытие — как `FeedDismissPanGesture` Stratoapp: только вправо, горизонтальный `.onDrag` всего просмотра, сдвиг —
+/// `max(0, x) · 0.55` (медиа едет и сжимается до 0.9 за 420 pt, фон светлеет); коммит — 28 % ширины (и прогноз броска
+/// `predictedEndTranslation` правее нуля: бросок назад отменяет) или скорость вправо 800 pt/с. Карусель отдаёт жесту
+/// закрытия только начальный край (`.scrollEdgeHandoff(.leading)`, задача 6): с первой страницы вправо её pan не
+/// начинается, как у `FeedDismissPanArbitration`; с последней влево — обычная резинка карусели.
 struct FeedViewer: View, Equatable {
   let post: FeedPost
   let startPage: Int
@@ -123,8 +162,8 @@ struct FeedViewer: View, Equatable {
       && a.player === b.player && a.palette == b.palette
   }
 
-  private var progress: Float { min(1, abs(dx) / max(width, 1)) }
-  private var scale: Float { 1 - 0.1 * min(1, abs(dx) / 420) }
+  private var progress: Float { min(1, dx / max(width, 1)) }
+  private var scale: Float { 1 - 0.1 * min(1, dx / 420) }
   private var dim: Float { 1 - progress * 0.7 }
 
   var body: some View {
@@ -137,7 +176,8 @@ struct FeedViewer: View, Equatable {
         .padding(Insets(top: rect.y, leading: rect.x))   // место — раскладкой: зеркало UIScrollView карусели там же
       chrome.opacity(1 - progress)
     }
-    .onDrag(axis: .horizontal, changed: { v in dx = v.translation.x * FeedViewer.resistance }, ended: { ended($0) })
+    .onDrag(axis: .horizontal, changed: { v in dx = max(0, v.translation.x) * FeedViewer.resistance },
+            ended: { ended($0) })
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { close() }
     .onAppear { appear() }
@@ -153,7 +193,7 @@ struct FeedViewer: View, Equatable {
       .scrollTargetBehavior(.paging)
       .scrollIndicators(.hidden)
       .scrollBounceBehavior(.basedOnSize)
-      .scrollEdgeHandoff(.horizontal)
+      .scrollEdgeHandoff(.leading)
       .scrollController(pager)
       .onScrollGeometryChange(for: Int.self, of: { g in
         g.containerSize.x > 0 ? Int((g.contentOffset.x / g.containerSize.x).rounded()) : 0
@@ -213,10 +253,9 @@ struct FeedViewer: View, Equatable {
   }
 
   private func ended(_ v: DragValue) {
-    let d = v.translation.x * FeedViewer.resistance
-    let end = v.predictedEndTranslation.x * FeedViewer.resistance
-    let far = abs(d) >= width * FeedViewer.commitFraction && end * d > 0
-    let thrown = abs(v.velocity.x) >= FeedViewer.commitVelocity && v.velocity.x * d > 0
+    let d = max(0, v.translation.x) * FeedViewer.resistance
+    let far = d >= width * FeedViewer.commitFraction && v.predictedEndTranslation.x > 0
+    let thrown = d > 0 && v.velocity.x >= FeedViewer.commitVelocity
     if !v.isCancelled && (far || thrown) {
       close()
     } else {
