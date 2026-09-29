@@ -1,6 +1,14 @@
 import QuartzCore
 import Synchronization
 
+/// Наблюдатель зеркала — полем структуры, а не значением `Mutex` напрямую (задача 11a): `Mutex<(() -> Void)?>`
+/// на каждом `withLock { $0 }` переабстрагирует замыкание в обобщённое хранилище и обратно и пишет его назад в двух
+/// новых thunk'ах — вызов уходил на +2 кадра стека за каждое прошлое чтение, и минуты прокрутки переполняли стек.
+/// Поле структуры хранится в своей конкретной абстракции: структура проходит через `inout` как есть. Читать — целиком,
+/// `withLock { $0 }.call`: замыкание, возвращённое из `withLock` само (`{ $0.call }`), идёт через обобщённый
+/// результат и в Release аллоцирует thunk на каждое чтение.
+private struct MirrorObserver { var call: (@Sendable () -> Void)? }
+
 /// Владелец дерева на UIActor. commit() — кадр UI-стадий: tick анимаций → build dirty-элементов → layout грязного →
 /// snapshot → publish в SnapshotSource. Ничего не изменилось → commit() ничего не делает, и render thread не рисует.
 /// Пока анимации идут, commit'ы просит и render thread — на каждом vsync'е, под время показа следующего кадра.
@@ -63,7 +71,7 @@ import Synchronization
   private var stopsScratch = ContiguousArray<Double>()
   /// Геометрия скроллов, о которой уже сообщили наблюдателю зеркала (решение 9 плана 5, решение 6 плана 7).
   private var notifiedScrolls = ContiguousArray<FrameSnapshot.ScrollInfo>()
-  private nonisolated let mirrorObserver = Mutex<(@Sendable () -> Void)?>(nil)
+  private nonisolated let mirrorObserver = Mutex(MirrorObserver())
   /// Острова сцены (решение 7 плана 7): реконсиляция пишет, host на main читает.
   public nonisolated let islands = IslandRegistry()
   /// Отложенные действия (onAppear/onDisappear, действия наблюдателей скролла) и реестры наблюдателей и refresh
@@ -259,7 +267,7 @@ import Synchronization
   /// Кого звать, когда устарело то, что main зеркалит UIKit'ом (решение 6 плана 7): геометрия скроллов (появились,
   /// исчезли, переехали, сменили размер контента), острова, а пока accessibility включена — любой новый snapshot.
   /// Зовётся на UIActor из commit; прыжок на main и его коалесцирование — забота наблюдателя.
-  public nonisolated func observeMirror(_ f: (@Sendable () -> Void)?) { mirrorObserver.withLock { $0 = f } }
+  public nonisolated func observeMirror(_ f: (@Sendable () -> Void)?) { mirrorObserver.withLock { $0.call = f } }
 
   public nonisolated var isAccessibilityEnabled: Bool { accessibilityWanted.load(ordering: .relaxed) }
 
@@ -403,7 +411,7 @@ import Synchronization
         changed = true
       }
     }
-    if changed { mirrorObserver.withLock { $0 }?() }
+    if changed { mirrorObserver.withLock { $0 }.call?() }
   }
 
   /// true, если snapshot пересобран и опубликован.

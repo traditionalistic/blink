@@ -44,7 +44,10 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// Анимации (решение 6 плана 6): пока сцена анимирует, render thread на каждом nextFrame зовёт onFrame со временем
   /// показа следующего кадра, и UIActor пересобирает snapshot под него. Флаг — Atomic: читается каждый vsync без замка.
   private let animating = Atomic<Bool>(false)
-  private let frameHook = Mutex<(@Sendable (Double) -> Void)?>(nil)
+  /// Хук — полем структуры, а не значением `Mutex` напрямую: иначе каждое чтение оборачивало бы его в thunk'и
+  /// (задача 11a, см. `MirrorObserver` в Scene.swift).
+  private struct FrameHook { var call: (@Sendable (Double) -> Void)? }
+  private let frameHook = Mutex(FrameHook())
   /// Скретч и память hit-test'ов main'а (hitTest, isCovered; решение M5 финальной волны плана 14, решения 3 и 5
   /// финальной волны плана 16): ёмкости держатся между касаниями. Под ним — только `scrollOffsets` (как под `render`);
   /// `latest` к этому моменту уже отпущен.
@@ -102,7 +105,7 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// (`FrameContext.nextFrameTime > 0`; 0 — headless). Пока сцена не подключена к FrameLoop, vsync'ов нет: presentation
   /// замирает и догоняет одним шагом при re-attach или на любом commit'е по часам. internal: слот один, и чужой
   /// подписчик молча отключил бы анимации сцены.
-  func onFrame(_ f: (@Sendable (Double) -> Void)?) { frameHook.withLock { $0 = f } }
+  func onFrame(_ f: (@Sendable (Double) -> Void)?) { frameHook.withLock { $0.call = f } }
 
   /// UIActor (Scene.commit): идут ли анимации.
   func setAnimating(_ on: Bool) { animating.store(on, ordering: .relaxed) }
@@ -114,7 +117,7 @@ public final class SnapshotSource: FrameSource, Sendable {
     // Сначала snapshot, потом хук: commit, который хук заводит, считает кадр под время следующего vsync'а. Успей он
     // опубликовать до чтения latest, этот кадр показал бы содержимое на кадр раньше срока, а следующий — то же ещё раз.
     let s = latest.withLock { $0 }
-    if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }) {
+    if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }).call {
       f(context.nextFrameTime)
     }
     return render.withLock { r in
