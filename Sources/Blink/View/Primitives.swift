@@ -249,12 +249,29 @@ extension Text {
 /// Картинка (нода .image): заполняет constraints — размер задаёт .frame(); по умолчанию растягивается,
 /// scaledToFit() вписывает по центру, scaledToFill() покрывает рамку, лишнее срезается по центру (решение 2 плана 21).
 /// Декод — в фоне по первому появлению на экране (решение 8).
+/// Символ (`Image(systemName:)`, решение 3 плана 21) — со своим размером от размера и веса шрифта окружения и вписан;
+/// по умолчанию шаблон: растр белый, цвет — `foregroundColor` окружения. Картинка каталога и файл — оригинал;
+/// `.renderingMode(_:)` меняет режим.
 public struct Image: PrimitiveView, Equatable {
+  /// Режим цвета (как у SwiftUI): `.template` — только альфа картинки, цвет — `foregroundColor` окружения;
+  /// `.original` — свои цвета.
+  public enum TemplateRenderingMode: Hashable, Sendable { case template, original }
+
   public var source: ImageSource
   public var fit = false
   public var fill = false
+  /// nil — по источнику: у символа `.template`, у остальных `.original`.
+  public var renderingMode: TemplateRenderingMode?
   public nonisolated init(url: URL) { source = .file(url) }
   public nonisolated init(data: Data) { source = .data(data) }
+  /// SF Symbol. Размер и вес — шрифта окружения при реконсиляции (здесь нули); нет такого символа — пустая картинка
+  /// нулевого размера и одно сообщение в лог.
+  public nonisolated init(systemName: String) { source = .symbol(name: systemName, pointSize: 0, weight: 0); fit = true }
+  /// Картинка asset catalog бандла (`Assets.car`; nil — `.main`), как `Image(_:bundle:)` у SwiftUI. Файл бандла по
+  /// имени с расширением — `Image(named:)`.
+  public nonisolated init(_ name: String, bundle: Bundle? = nil) {
+    source = .asset(name: name, bundlePath: (bundle ?? .main).bundlePath)
+  }
   /// Ресурс бандла по имени с расширением ("logo.png"). Нет такого — лог и пустой источник: картинка не рисуется
   /// (раньше молча уходили в путь относительно текущей папки процесса).
   public nonisolated init(named name: String, bundle: Bundle = .main) {
@@ -269,8 +286,18 @@ public struct Image: PrimitiveView, Equatable {
   /// Покрыть рамку с сохранением пропорций: лишнее срезается по центру через uv (как `VideoLayer` с `.fill`), без
   /// `.clipped()`.
   public nonisolated func scaledToFill() -> Image { var i = self; i.fill = true; i.fit = false; return i }
+  public nonisolated func renderingMode(_ mode: TemplateRenderingMode) -> Image { var i = self; i.renderingMode = mode; return i }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
-    r.image(Self.self, id: ImageRegistry.shared.id(for: view.source), fit: view.fit, fill: view.fill)
+    var source = view.source, size: SIMD2<Float>? = nil, mode = view.renderingMode ?? .original
+    if case .symbol(let name, _, _) = source {   // размер и вес — шрифта окружения; по умолчанию шаблон
+      let env = r.store.environments[Int(r.env)]
+      let f = env.font.resolved(for: env.dynamicTypeSize)
+      source = .symbol(name: name, pointSize: f.size, weight: f.weight)
+      size = PlatformImage.symbolSize(source)
+      mode = view.renderingMode ?? .template
+    }
+    r.image(Self.self, id: ImageRegistry.shared.id(for: source), fit: view.fit, fill: view.fill,
+            tint: mode == .template ? r.store.environments[Int(r.env)].foregroundColor : nil, size: size)
   }
 }
 

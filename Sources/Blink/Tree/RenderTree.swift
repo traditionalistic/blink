@@ -262,22 +262,23 @@ public struct RenderTree: Sendable {
       && texts[t].props.trailingReserve == p.trailingReserve
   }
 
-  /// Нода .image: payload = ImageID | fit | fill | animated | video (ImagePayload). Без intrinsic size — заполняет constraints
-  /// (решение 8). video — id из VideoRegistry (решение 4 плана 17).
+  /// Нода .image: payload = ImageID | fit | fill | animated | video | template (ImagePayload). Без intrinsic size —
+  /// заполняет constraints (решение 8); свой размер (символ, решение 3 плана 21) — конечный `LayoutProps.maxSize` ноды.
+  /// video — id из VideoRegistry (решение 4 плана 17). template — тон квада из `paint.fill` (решение 3 плана 21).
   public mutating func makeImage(_ id: ImageID, fit: Bool = false, fill: Bool = false, animated: Bool = false,
-                                 video: Bool = false, paint p: PaintProps = PaintProps()) -> Int32 {
+                                 video: Bool = false, template: Bool = false, paint p: PaintProps = PaintProps()) -> Int32 {
     if !video { RenderTree.checkImage(id) }
     let n = makeNode(.image, paint: p)
-    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video)
+    nodes[Int(n)].payload = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video, template: template)
     return n
   }
 
   /// Смена картинки/режима не меняет layout — только paintGeneration.
   public mutating func setImage(_ i: Int32, _ id: ImageID, fit: Bool = false, fill: Bool = false, animated: Bool = false,
-                                video: Bool = false) {
+                                video: Bool = false, template: Bool = false) {
     precondition(nodes[Int(i)].kind == .image, "setImage на ноде \(nodes[Int(i)].kind)")
     if !video { RenderTree.checkImage(id) }
-    let p = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video)
+    let p = ImagePayload.encode(id: id, fit: fit, fill: fill, animated: animated, video: video, template: template)
     guard nodes[Int(i)].payload != p else { return }
     nodes[Int(i)].payload = p
     paintGeneration &+= 1

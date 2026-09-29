@@ -21,7 +21,9 @@ extension RenderTree {
     case .rect: size = c.biggest
     case .spacer: size = c.min                       // в стеке растёт через flexGrow, см. layoutStack
     case .text: size = layoutText(n, c)
-    case .image: size = c.biggest                   // без intrinsic size (решение 8): как rect
+    case .image:                                    // без intrinsic size (решение 8): как rect; символ — свой размер
+      let own = layoutProps[n].maxSize              // (решение 3 плана 21, `Reconciler.image`)
+      size = own.x.isFinite ? c.constrain(own) : c.biggest
     case .island:                                   // свой размер (решение 3 плана 16), без него — заполняет
       size = islandSizes[UInt32(bitPattern: nodes[n].payload)].map { c.constrain($0) } ?? c.biggest
     case .padding: size = layoutPadding(n, c)

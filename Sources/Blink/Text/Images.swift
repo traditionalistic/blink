@@ -2,13 +2,23 @@ import Foundation
 import ImageIO
 import CoreGraphics
 import Synchronization
+import os   // Logger: интерполяция OSLogMessage требует импорта в файле вызова
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Источник картинки. ponytail: .data хешируется/сравнивается по содержимому при каждом сопоставлении — для больших
 /// данных предпочитать .file. Байты `.data` держит ImageRegistry до конца процесса (аудит памяти MA3): анимированные
 /// GIF/APNG/WebP велики — для них тем более `.file`.
+/// `.symbol` — SF Symbol с размером (pt) и весом (CSS 100…900) шрифта окружения, `.asset` — картинка asset catalog бандла
+/// (решение 3 плана 21): растеризуются в фоне декода под размер рамки.
 public enum ImageSource: Hashable, Sendable {
   case file(URL)
   case data(Data)
+  case symbol(name: String, pointSize: Float, weight: Float)
+  case asset(name: String, bundlePath: String)
 }
 
 public typealias ImageID = UInt32
@@ -25,7 +35,7 @@ public final class ImageRegistry: Sendable {
   public func id(for s: ImageSource) -> ImageID {
     state.withLock { st in
       if let i = st.ids[s] { return i }
-      // Потолок id — ImagePayload.maxID (2^28 − 1): биты 28–31 payload'а — флаги.
+      // Потолок id — ImagePayload.maxID (2^27 − 1): биты 27–31 payload'а — флаги.
       precondition(st.sources.count <= Int(ImagePayload.maxID), "ImageRegistry переполнен")
       st.sources.append(s)
       let i = ImageID(st.sources.count - 1)
@@ -40,19 +50,23 @@ public final class ImageRegistry: Sendable {
   func isRegistered(_ id: ImageID) -> Bool { state.withLock { Int(id) < $0.sources.count } }
 }
 
-/// Node.payload картинки: ImageID в битах 0–27, бит 31 — fit (вписать с сохранением пропорций), бит 30 — анимированная
+/// Node.payload картинки: ImageID в битах 0–26, бит 31 — fit (вписать с сохранением пропорций), бит 30 — анимированная
 /// (решение 3 плана 17), бит 29 — видео (решение 4): id тогда — из VideoRegistry, бит 28 — fill (покрыть рамку, лишнее
-/// срезать по центру через uv; решение 2 плана 21). Отсюда потолок id — `maxID`, его держат оба реестра.
+/// срезать по центру через uv; решение 2 плана 21), бит 27 — шаблон (растр белый, цвет — тон квада; решение 3). Отсюда
+/// потолок id — `maxID`, его держат оба реестра.
 public enum ImagePayload {
   static let fitBit: UInt32 = 1 << 31
   static let animatedBit: UInt32 = 1 << 30
   static let videoBit: UInt32 = 1 << 29
   static let fillBit: UInt32 = 1 << 28
-  public static let maxID: ImageID = (1 << 28) - 1
+  static let templateBit: UInt32 = 1 << 27
+  public static let maxID: ImageID = (1 << 27) - 1
 
-  public static func encode(id: ImageID, fit: Bool, fill: Bool = false, animated: Bool = false, video: Bool = false) -> Int32 {
+  public static func encode(id: ImageID, fit: Bool, fill: Bool = false, animated: Bool = false, video: Bool = false,
+                            template: Bool = false) -> Int32 {
     precondition(id <= maxID, "ImageID \(id) выше потолка payload'а")
-    return Int32(bitPattern: id | (fit ? fitBit : 0) | (fill ? fillBit : 0) | (animated ? animatedBit : 0) | (video ? videoBit : 0))
+    return Int32(bitPattern: id | (fit ? fitBit : 0) | (fill ? fillBit : 0) | (animated ? animatedBit : 0) | (video ? videoBit : 0)
+                 | (template ? templateBit : 0))
   }
   public static func decode(_ payload: Int32) -> (id: ImageID, fit: Bool) {
     let raw = UInt32(bitPattern: payload)
@@ -61,6 +75,7 @@ public enum ImagePayload {
   public static func isAnimated(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & animatedBit != 0 }
   public static func isVideo(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & videoBit != 0 }
   public static func isFill(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & fillBit != 0 }
+  public static func isTemplate(_ payload: Int32) -> Bool { UInt32(bitPattern: payload) & templateBit != 0 }
 }
 
 /// BGRA premultiplied, готово в текстуру. Анимированная (решение 3 плана 17): `bytes` — атлас-сетка кадров, `delays` —
@@ -87,11 +102,24 @@ enum ImageDecoder {
   /// же делает premultiply. `animated`, больше одного кадра и у кадра 0 словарь анимации (GIF/APNG/WebP — `delay`) —
   /// все кадры в атлас (`frames`), иначе первый кадр: многокадровые ICO/TIFF/HEIF — не анимация (M4 ревью Task 3).
   /// nil — источник не читается. ponytail: vImage — когда decode покажется в профиле.
-  static func decode(_ s: ImageSource, maxPixel: Int, animated: Bool = false) -> DecodedImage? {
+  /// `template` (решение 3 плана 21) — растр белый с альфой источника: цвет даёт тон квада.
+  static func decode(_ s: ImageSource, maxPixel: Int, animated: Bool = false, template: Bool = false) -> DecodedImage? {
+    guard var d = raster(s, maxPixel: maxPixel, animated: animated, template: template) else { return nil }
+    if template {
+      d.bytes.withUnsafeMutableBytes { p in   // premultiplied белый: B = G = R = A
+        var i = 0
+        while i < p.count { p[i] = p[i + 3]; p[i + 1] = p[i + 3]; p[i + 2] = p[i + 3]; i += 4 }
+      }
+    }
+    return d
+  }
+
+  private static func raster(_ s: ImageSource, maxPixel: Int, animated: Bool, template: Bool) -> DecodedImage? {
     let src: CGImageSource?
     switch s {
     case .file(let u): src = CGImageSourceCreateWithURL(u as CFURL, nil)
     case .data(let d): src = CGImageSourceCreateWithData(d as CFData, nil)
+    case .symbol, .asset: return vector(s, maxPixel: maxPixel, template: template)
     }
     guard let src, let first = thumbnail(src, 0, maxPixel) else { return nil }
     let w = first.width, h = first.height
@@ -167,6 +195,29 @@ enum ImageDecoder {
     return nil
   }
 
+  /// Символ или картинка каталога (решение 3 плана 21): рисуется UIKit (на Mac — AppKit, для тестов) прямо в
+  /// BGRA-контекст декода, большей стороной в `maxPixel` — пиксельный размер рамки; вектор (символ, PDF) остаётся резким.
+  private static func vector(_ s: ImageSource, maxPixel: Int, template: Bool) -> DecodedImage? {
+    guard let img = PlatformImage.make(s, template: template), img.size.width > 0, img.size.height > 0 else { return nil }
+    let k = Double(max(1, maxPixel)) / max(img.size.width, img.size.height)
+    let w = max(1, Int((img.size.width * k).rounded())), h = max(1, Int((img.size.height * k).rounded()))
+    guard let bytes = bitmap(w, h, { ctx in
+      #if canImport(UIKit)
+      UIGraphicsPushContext(ctx)
+      ctx.translateBy(x: 0, y: CGFloat(h))   // UIKit рисует с y вниз
+      ctx.scaleBy(x: 1, y: -1)
+      img.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+      UIGraphicsPopContext()
+      #else
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+      img.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+      NSGraphicsContext.restoreGraphicsState()
+      #endif
+    }) else { return nil }
+    return DecodedImage(width: w, height: h, bytes: bytes)
+  }
+
   private static func thumbnail(_ src: CGImageSource, _ i: Int, _ maxPixel: Int) -> CGImage? {
     let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                  kCGImageSourceCreateThumbnailWithTransform: true,
@@ -187,5 +238,55 @@ enum ImageDecoder {
       return true
     }
     return ok ? bytes : nil
+  }
+}
+
+/// SF Symbols и asset catalog (решение 3 плана 21): платформенная картинка источника (любой тред) и собственный размер
+/// символа — для раскладки на UIActor.
+enum PlatformImage {
+  /// nil — не `.symbol`/`.asset` или такой картинки нет. Символ-оригинал — многоцветный, где он есть (как у SwiftUI).
+  #if canImport(UIKit)
+  static func make(_ s: ImageSource, template: Bool = true) -> UIImage? {
+    switch s {
+    case .symbol(let name, let size, let weight):
+      let w = UIImage.SymbolWeight(rawValue: Int(min(9, max(1, (weight / 100).rounded())))) ?? .regular   // 100 → 1 … 900 → 9
+      let c = UIImage.SymbolConfiguration(pointSize: CGFloat(size), weight: w)
+      return UIImage(systemName: name, withConfiguration: template ? c : c.applying(UIImage.SymbolConfiguration.preferringMulticolor()))
+    case .asset(let name, let path):
+      return Bundle(path: path).flatMap { UIImage(named: name, in: $0, with: nil) }
+    case .file, .data: return nil
+    }
+  }
+  #else
+  static func make(_ s: ImageSource, template: Bool = true) -> NSImage? {
+    switch s {
+    case .symbol(let name, let size, let weight):
+      let c = NSImage.SymbolConfiguration(pointSize: CGFloat(size), weight: NSFont.Weight(FontTable.ctWeight(weight)))
+      return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(c)
+    case .asset(let name, let path):
+      return Bundle(path: path)?.image(forResource: name)
+    case .file, .data: return nil
+    }
+  }
+  #endif
+
+  private struct Sizes { var known: [ImageSource: SIMD2<Float>] = [:]; var missing: Set<String> = [] }
+  private static let sizes = Mutex(Sizes())
+
+  /// Собственный размер символа в points, кэш по источнику — (имя, размер, вес). Нет такого символа — ноль и одно
+  /// сообщение в лог на имя. ponytail: кэш только растёт, как FontTable, — анимация размера шрифта заводит запись на
+  /// каждое промежуточное значение (и id в ImageRegistry); апгрейд — квантовать размер.
+  static func symbolSize(_ s: ImageSource) -> SIMD2<Float> {
+    if let known = sizes.withLock({ $0.known[s] }) { return known }
+    let size = make(s).map { SIMD2(Float($0.size.width), Float($0.size.height)) } ?? .zero   // UIImage — вне замка
+    let log = sizes.withLock { st -> Bool in
+      st.known[s] = size
+      guard size == .zero, case .symbol(let name, _, _) = s else { return false }
+      return st.missing.insert(name).inserted
+    }
+    if log, case .symbol(let name, _, _) = s {
+      Signposts.diagnostics.error("Image(systemName:): символа \(name, privacy: .public) нет — пустая картинка")
+    }
+    return size
   }
 }

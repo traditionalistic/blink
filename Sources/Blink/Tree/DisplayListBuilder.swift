@@ -26,6 +26,7 @@ public enum DisplayListBuilder {
     // Индексный цикл, а не for-in: в Debug for-in по ContiguousArray идёт через witness-корутину
     // `Collection.subscript`, и её кадр — malloc на элемент. Конкретный `s.ops[i]` — обычный getter.
     var i = 0
+    var tinted = 0   // следующий тон шаблона в s.imageTints
     while i < s.ops.count {
       let op = s.ops[i]
       i += 1
@@ -149,6 +150,13 @@ public enum DisplayListBuilder {
                                     radii: .zero, color0: color(dec.color, tint, t.colors, a), transform: xf))
         }
       case .image:
+        // Шаблон (решение 3 плана 21): растр белый, цвет — тон квада. До любого break: тоны идут подряд по op'ам.
+        let template = ImagePayload.isTemplate(op.paint)
+        var tint = SIMD4<Float>(1, 1, 1, op.opacity)
+        if template {
+          tint *= s.imageTints[tinted].simd
+          tinted += 1
+        }
         guard let images else { break }
         let (id, fit) = ImagePayload.decode(op.paint)
         let xf = UInt32(op.transform)
@@ -168,7 +176,7 @@ public enum DisplayListBuilder {
           // 21) просить max(px.x, px.y · w/h) у альбомной, max(px.y, px.x · h/w) у портретной по img.size.
           let px = frame.size * scale
           resolved = images.resolve(id, maxPixel: Int(max(px.x, px.y).rounded(.up)),
-                                    time: ImagePayload.isAnimated(op.paint) ? time : nil)
+                                    time: ImagePayload.isAnimated(op.paint) ? time : nil, template: template)
         }
         guard let img = resolved, visible else { break }   // декод запрошен или готов, квад — только на экране
         list.nextImageFrame = min(list.nextImageFrame, img.next)   // вне экрана не тикает
@@ -195,8 +203,8 @@ public enum DisplayListBuilder {
         case 3: (uv0, uv1) = (SIMD2(1 - uv0.y, uv0.x), SIMD2(1 - uv1.y, uv1.x)); slot |= QuadInstance.transposeUV
         default: break
         }
-        list.addQuad(QuadInstance(origin: f.origin, size: f.size, uv0: uv0, uv1: uv1, tint: SIMD4(1, 1, 1, op.opacity),
-                                  slot: slot, transform: xf))
+        list.addQuad(QuadInstance(origin: f.origin, size: f.size, uv0: uv0, uv1: uv1, tint: tint, slot: slot,
+                                  transform: xf))
       }
     }
   }

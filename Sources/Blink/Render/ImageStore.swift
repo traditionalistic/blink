@@ -86,7 +86,7 @@ public final class ImageStore: @unchecked Sendable {
 
   deinit { queue.cancelAll() }
 
-  /// Состояние записи; у анимированной ключ — `id | ImagePayload.animatedBit` (см. `resolve`).
+  /// Состояние записи; у анимированной ключ — `id | ImagePayload.animatedBit`, у шаблона — `| templateBit` (см. `resolve`).
   func status(_ id: ImageID) -> Status {
     switch states[id] {
     case nil: .absent
@@ -99,8 +99,9 @@ public final class ImageStore: @unchecked Sendable {
   /// Что рисовать, либо nil (грузится / не декодировалась). Первое обращение ставит декод в очередь; каждое
   /// следующее — подтверждает, что картинка ещё нужна. `time` задан — картинка анимированная (решение 3 плана 17):
   /// кадр по времени показа `time`. Её запись отдельна от статичной из того же источника: ключ — id с битом анимации.
-  func resolve(_ id: ImageID, maxPixel: Int, time: Double? = nil) -> Resolved? {
-    let key = time == nil ? id : id | ImagePayload.animatedBit
+  /// `template` — шаблон (решение 3 плана 21): растр белый, запись тоже своя — ключ с битом шаблона.
+  func resolve(_ id: ImageID, maxPixel: Int, time: Double? = nil, template: Bool = false) -> Resolved? {
+    let key = (time == nil ? id : id | ImagePayload.animatedBit) | (template ? ImagePayload.templateBit : 0)
     switch states[key] {
     case .ready(let slot, let size, let bytes, _, let frames):
       states[key] = .ready(slot: slot, size: size, bytes: bytes, used: frame, frames: frames)
@@ -304,8 +305,10 @@ final class DecodeQueue: Sendable {
       }
       guard let next else { return }
       let (r, fresh) = next
-      let animated = r.id & ImagePayload.animatedBit != 0         // ключ ImageStore: id с битом анимации
-      deliver(r.id, fresh ? .decoded(ImageDecoder.decode(r.source, maxPixel: r.maxPixel, animated: animated)) : .dropped)
+      // Ключ ImageStore: id с битами анимации и шаблона.
+      let animated = r.id & ImagePayload.animatedBit != 0, template = r.id & ImagePayload.templateBit != 0
+      deliver(r.id, fresh ? .decoded(ImageDecoder.decode(r.source, maxPixel: r.maxPixel, animated: animated, template: template))
+                          : .dropped)
     }
   }
 }

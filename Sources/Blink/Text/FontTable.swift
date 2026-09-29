@@ -107,6 +107,13 @@ public final class FontTable: Sendable {
 
   private init() {}
 
+  /// Вес CSS 100…900 в шкалу CT (она же `NSFont.Weight`): −1…1, regular 0, bold 0.4. 100 → −0.8, 300 → −0.27,
+  /// 600 → 0.27, 700 → 0.4, 900 → 0.67.
+  static func ctWeight(_ weight: Float) -> CGFloat {
+    let w = weight <= 400 ? (weight - 400) / 375 : (weight - 400) / 750
+    return CGFloat(max(-1, min(1, w)))
+  }
+
   /// Системный шрифт (SF) с весом через дескриптор — без UIKit, работает и на macOS в тестах. Моноширинный — системный
   /// дизайн monospaced (SF Mono) тем же дескриптором; нет его — `kCTFontUIFontUserFixedPitch` (Menlo/Courier).
   /// Своё семейство — дескриптор семейства и веса; CoreText вернул другое семейство (такого нет) — системный шрифт и
@@ -114,9 +121,7 @@ public final class FontTable: Sendable {
   /// trait); нет его — синтетический наклон матрицей сдвига tan 12°, как у Stratoapp.
   static func makeCTFont(_ f: Font, missing: inout Set<String>) -> CTFont {
     let size = CGFloat(f.size)
-    // Шкала CT: −1…1, regular 0, bold 0.4. 100 → −0.8, 300 → −0.27, 600 → 0.27, 700 → 0.4, 900 → 0.67.
-    let w = f.weight <= 400 ? (f.weight - 400) / 375 : (f.weight - 400) / 750
-    var traits: [CFString: Any] = [kCTFontWeightTrait: CGFloat(max(-1, min(1, w)))]
+    var traits: [CFString: Any] = [kCTFontWeightTrait: ctWeight(f.weight)]
     func copy(_ ui: CTFontUIFontType) -> CTFont {
       let desc = CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute: traits] as CFDictionary)
       return CTFontCreateCopyWithAttributes(CTFontCreateUIFontForLanguage(ui, size, nil)!, size, nil, desc)

@@ -286,11 +286,16 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     finish(e)
   }
 
-  /// Лист .image: payload = id | fit | fill | animated.
-  mutating func image<V: View>(_: V.Type, id: ImageID, fit: Bool, fill: Bool = false, animated: Bool = false) {
-    let (e, _) = match(V.self, node: .image) { nil }
+  /// Лист .image: payload = id | fit | fill | animated | template. Шаблон (решение 3 плана 21) — `tint` задан: тон квада
+  /// в paint.fill, как цвет текста (смена анимируется). `size` — собственный размер (символ) в `maxSize` layout-props
+  /// ноды; nil — прежние бесконечные: картинка заполняет constraints.
+  mutating func image<V: View>(_: V.Type, id: ImageID, fit: Bool, fill: Bool = false, animated: Bool = false,
+                               tint: RGBA? = nil, size: SIMD2<Float>? = nil) {
+    let (e, created) = match(V.self, node: .image) { nil }
     let n = store.elements[Int(e)].node
-    tree.setImage(n, id, fit: fit, fill: fill, animated: animated)
+    tree.setImage(n, id, fit: fit, fill: fill, animated: animated, template: tint != nil)
+    if let tint { setPaint(n, PaintProps(fill: tint), created: created) }
+    tree.setLayout(n, LayoutProps(maxSize: size ?? SIMD2(.infinity, .infinity)))   // равные — не пишутся
     place(n)
     finish(e)
   }

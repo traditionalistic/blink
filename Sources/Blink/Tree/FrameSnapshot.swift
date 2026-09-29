@@ -21,7 +21,7 @@ public struct FrameSnapshot: Sendable {
     /// поколения дерева, из которого снят snapshot; вне UIActor — непрозрачный токен. Hit-test адресует цели по
     /// PaintProps.hitID, а не по node.
     public var node: Int32
-    /// .rect: индекс в paint; .text: индекс в texts; .image: payload ноды (ImageID | fit); .pushScroll/.popScroll:
+    /// .rect: индекс в paint; .text: индекс в texts; .image: payload ноды (ImagePayload); .pushScroll/.popScroll:
     /// индекс в scrolls; .hit: индекс в hits; .pushClip — индекс в clipShapes или −1 (решение 4 плана 11); иначе -1.
     /// .pushGroup/.backdrop — индекс в effects (решения 5, 6 плана 12); .pushSticky/.popSticky — индекс в stickies.
     public var paint: Int32
@@ -228,6 +228,9 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var ops: ContiguousArray<Op> = []
   public internal(set) var paint: ContiguousArray<PaintProps> = []
   public internal(set) var texts: ContiguousArray<TextRun> = []
+  /// Тон шаблонных картинок (решение 3 плана 21): по одному на `.image`-op с битом шаблона, в порядке op'ов —
+  /// DisplayListBuilder идёт по ним подряд. `paint.fill` ноды.
+  public internal(set) var imageTints: ContiguousArray<RGBA> = []
   public internal(set) var scrolls: ContiguousArray<ScrollInfo> = []
   public internal(set) var hits: ContiguousArray<HitTarget> = []
   /// Accessibility кадра (решения 2–4 плана 7): пусто, пока сцене не включили accessibility.
@@ -270,6 +273,7 @@ public struct FrameSnapshot: Sendable {
     ops.removeAll(keepingCapacity: true)
     paint.removeAll(keepingCapacity: true)
     texts.removeAll(keepingCapacity: true)
+    imageTints.removeAll(keepingCapacity: true)
     scrolls.removeAll(keepingCapacity: true)
     hits.removeAll(keepingCapacity: true)
     accessibility.removeAll(keepingCapacity: true)
@@ -536,6 +540,7 @@ public enum SnapshotBuilder {
       // Квад на весь frame; слот/декод — render thread (решение 8 плана 4). Свой rect не рисует.
       if tree.nodes[n].payload != RenderTree.none, box.intersects(drawClip) {
         out.ops.append(Op(kind: .image, node: i, paint: tree.nodes[n].payload, opacity: inner, frame: frame, transform: xform))
+        if ImagePayload.isTemplate(tree.nodes[n].payload) { out.imageTints.append(p.fill) }
       }
       return
     case .island:
