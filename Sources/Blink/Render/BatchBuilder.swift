@@ -45,8 +45,8 @@ public struct FrameBatches: Sendable {
   /// Таблица градиентов кадра (решение 4 плана 19): ссылка на `DisplayList.gradients`; Renderer — буфером стопов.
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
   public internal(set) var gradientsVersion: UInt64 = 0
-  /// Имена функций эффектов слоя и время показа кадра (решение 2 плана 20): из `DisplayList`, Renderer'у.
-  public internal(set) var effectFunctions: ContiguousArray<String> = []
+  /// Функции эффектов слоя и время показа кадра (решение 2 плана 20): из `DisplayList`, Renderer'у.
+  public internal(set) var effectFunctions: ContiguousArray<EffectFunction> = []
   public internal(set) var time: Double = 0
   public internal(set) var layers: ContiguousArray<DisplayList.Layer> = []
   /// Живой слой (решение 2 плана 12): непустая рамка, живой родитель, композит не под пустым clip'ом. Слой 0 — всегда.

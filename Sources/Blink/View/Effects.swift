@@ -1,7 +1,11 @@
+import Foundation   // Bundle
+
 /// Эффект слоя (решение 2 плана 20, как `.layerEffect` у SwiftUI): поддерево рисуется в свою текстуру (группа плана 12)
 /// на рамку ноды, раздутую на `maxSampleOffset` с каждой стороны, и композитится своей фрагментной функцией Metal вместо
-/// обычного композита. Функция ищется в библиотеке Blink (встроенные: `blink_dissolve`), затем в библиотеке приложения
-/// (`device.makeDefaultLibrary()`); нет нигде — обычный композит и одно предупреждение в лог на имя. Сигнатура:
+/// обычного композита. Функция ищется в библиотеке Blink (встроенные: `blink_dissolve`, `blink_alpha_threshold`), затем
+/// в библиотеке приложения (`device.makeDefaultLibrary()`); с `bundle` — только в `default.metallib` этого бандла (как
+/// `ShaderLibrary.bundle(_:)` у SwiftUI: `.metal` модуля SwiftPM — `bundle: .module`); нет — обычный композит и одно
+/// предупреждение в лог на пару (бандл, имя). Сигнатура:
 ///
 ///     fragment float4 f(BlinkLayerVarying in [[stage_in]], texture2d<float> layer [[texture(0)]], constant BlinkLayerEffect& e [[buffer(6)]])
 ///
@@ -24,14 +28,21 @@
 /// острова поддерева видят раздутый clip. Апгрейд — отдельный clip рисования в `SnapshotBuilder.visit`.
 public struct LayerEffect: Equatable, Sendable {
   public var function: String
+  /// Бандл, в чьём `default.metallib` функция (Task 10 плана 21); nil — библиотека Blink, затем главного бандла.
+  public var bundle: Bundle?
   public var parameters: SIMD4<Float>
   public var maxSampleOffset: SIMD2<Float>
   /// Тождество при `parameters.x ≤ 0` (встроенное растворение): слой не заводится — обёртка рисуется, как без эффекта.
   /// Иначе каждый пузырь ленты с `.dissolve(progress: 0)` жил бы в своей текстуре.
   var identityAtZero = false
+  /// Тень по альфе (`.contentShadow`, Task 10 плана 21): σ размытой копии слоя (шаг размытия плана 12) и её сдвиг,
+  /// points ноды. Функции — texture(1) и её карта в buffer 5 (`Sampling`, уже со сдвигом); σ 0 — копия резкая.
+  var blur: Float = 0
+  var offset: SIMD2<Float> = .zero
 
-  public init(function: String, parameters: SIMD4<Float> = .zero, maxSampleOffset: SIMD2<Float> = .zero) {
-    self.function = function; self.parameters = parameters; self.maxSampleOffset = maxSampleOffset
+  public init(function: String, bundle: Bundle? = nil, parameters: SIMD4<Float> = .zero,
+              maxSampleOffset: SIMD2<Float> = .zero) {
+    self.function = function; self.bundle = bundle; self.parameters = parameters; self.maxSampleOffset = maxSampleOffset
   }
 
   /// Растворение «Танос»: содержимое распадается на ячейки ≈ 2.5 pt, у каждой свой порог и направление (вверх-вправо с
@@ -42,6 +53,21 @@ public struct LayerEffect: Equatable, Sendable {
     e.identityAtZero = true
     return e
   }
+
+  /// Порог альфы (Task 10 плана 21), «липкие» капли: альфа — smoothstep от `t − smoothing` до `t + smoothing`, цвет — без
+  /// альфы (un-premultiply). Внутри — размытие: `beads.blur(radius: σ).layerEffect(.alphaThreshold(margin: 3 * σ))`;
+  /// `margin` — запас выборки (`maxSampleOffset`), не меньше 3σ размытия внутри: за ним хвост размытия обрезается.
+  public static func alphaThreshold(_ t: Float = 0.5, smoothing: Float = 0.04, margin: Float) -> LayerEffect {
+    LayerEffect(function: "blink_alpha_threshold", parameters: SIMD4(t, smoothing, 0, 0),
+                maxSampleOffset: SIMD2(margin, margin))
+  }
+}
+
+/// Функция эффекта слоя — имя и бандл (Task 10 плана 21): ключ таблицы `RenderTree.effectFunctions` и кэша pipeline'ов
+/// Renderer'а — одно имя в разных бандлах — разные функции.
+public struct EffectFunction: Hashable, Sendable {
+  public var name: String
+  public var bundle: Bundle?
 }
 
 /// `.layerEffect` (решение 2 плана 20): нода .effect вокруг content; параметры анимируются (`AnimatableProperty.effect`).
@@ -64,6 +90,22 @@ public struct _LayerEffectModifier<Content: View>: PrimitiveView {
 extension View {
   /// Свой шейдер по текстуре поддерева — см. `LayerEffect`: `.layerEffect(.dissolve(progress: p))`.
   public func layerEffect(_ e: LayerEffect) -> _LayerEffectModifier<Self> { .init(effect: e, content: self) }
+
+  /// Тень по альфе содержимого (Task 10 плана 21, п. 20 анализа ленты): поддерево — в слой эффекта, под ним — размытая
+  /// (σ = radius, шаг размытия плана 12) альфа слоя цветом color со сдвигом (x, y) — тень у сердца, иконки, текста по их
+  /// форме. Цвет анимируется (параметры эффекта). `.shadow` — дешёвая тень по радиусам обёртки, без слоя.
+  /// ponytail: слой на каждую тень (текстура + размытие) — для единиц на экране, не для каждой строки List; под поворотом
+  /// слой — по bbox образа (как у `layerEffect`), содержимое за рамкой ноды дальше 3σ + |сдвиг| обрезается.
+  public func contentShadow(color: RGBA = RGBA(r: 0, g: 0, b: 0, a: 0.33), radius: Float, x: Float = 0,
+                            y: Float = 0) -> _LayerEffectModifier<Self> {
+    let r = max(0, radius)
+    var e = LayerEffect(function: "blink_content_shadow",
+                        parameters: SIMD4(color.r * color.a, color.g * color.a, color.b * color.a, color.a),
+                        maxSampleOffset: SIMD2(3 * r + abs(x), 3 * r + abs(y)))
+    e.blur = r
+    e.offset = SIMD2(x, y)
+    return .init(effect: e, content: self)
+  }
 }
 
 /// Стекло (решение 3 плана 20, как `Glass` у SwiftUI iOS 26 — но своим Metal, работает и на iOS 18): подложка под формой

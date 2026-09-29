@@ -380,6 +380,28 @@ fragment float4 blink_dissolve(BlinkLayerVarying in [[stage_in]], texture2d<floa
   return layer.sample(effect_sampler, src / e.size) * (1.0 - t);
 }
 
+// Порог альфы (Task 10 плана 21, `LayerEffect.alphaThreshold`, «липкие» капли поверх размытия): parameters.x — порог,
+// .y — полуширина сглаживания (не меньше 1e-4: у smoothstep с равными краями результат не определён). Альфа —
+// smoothstep порога, цвет — без альфы (un-premultiply); результат — premultiplied.
+fragment float4 blink_alpha_threshold(BlinkLayerVarying in [[stage_in]], texture2d<float> layer [[texture(0)]],
+                                      constant BlinkLayerEffect& e [[buffer(6)]]) {
+  float4 c = layer.sample(effect_sampler, in.uv);
+  float w = max(e.parameters.y, 1e-4);
+  float a = smoothstep(e.parameters.x - w, e.parameters.x + w, c.a);
+  return c.a > 1e-4 ? float4(c.rgb * (a / c.a), a) : float4(0.0);
+}
+
+// Тень по альфе (Task 10 плана 21, `.contentShadow`): под содержимым слоя (over) — альфа его размытой копии (texture(1),
+// шаг размытия плана 12; карта в buffer 5 — со сдвигом тени), тонированная parameters — цветом тени, premultiplied.
+// Копия за своим краем зажата в крайний тексель — он прозрачен: запас слоя — 3σ + |сдвиг|.
+fragment float4 blink_content_shadow(BlinkLayerVarying in [[stage_in]], texture2d<float> layer [[texture(0)]],
+                                     texture2d<float> blurred [[texture(1)]], constant Sampling& s [[buffer(5)]],
+                                     constant BlinkLayerEffect& e [[buffer(6)]]) {
+  float4 c = layer.sample(effect_sampler, in.uv);
+  float a = blurred.sample(quad_sampler, sample_uv(s, in.uv)).a;
+  return c + e.parameters * (a * (1.0 - c.a));
+}
+
 // Тестовая функция эффекта (решение 2 плана 20): инверсия rgb при той же альфе (premultiplied: a − rgb). Ищется по имени
 // тем же путём, что функции приложения: тест композита через функцию.
 fragment float4 blink_test_invert(BlinkLayerVarying in [[stage_in]], texture2d<float> layer [[texture(0)]],

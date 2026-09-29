@@ -13,7 +13,8 @@ let package = Package(
     // на горячих дженериках — решение отдельным подпроектом, когда появится внешний потребитель.
     .target(name: "Blink", resources: [.process("Render/Shaders.metal")],
             swiftSettings: [.unsafeFlags(["-cross-module-optimization"], .when(configuration: .release))]),
-    // Resources — asset catalog для `Image(_:bundle:)` (Task 3 плана 21).
+    // Resources — asset catalog для `Image(_:bundle:)` (Task 3 плана 21) и TestEffects.metal: SwiftPM собирает его в
+    // default.metallib бандла ресурсов тестов — функция для `LayerEffect(function:bundle: .module)` (Task 10 плана 21).
     .testTarget(name: "BlinkTests", dependencies: ["Blink"], resources: [.process("Resources")]),
     .testTarget(name: "BlinkBenchmarks", dependencies: ["Blink"]),
   ],

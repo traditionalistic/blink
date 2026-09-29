@@ -233,15 +233,17 @@ public enum DisplayListBuilder {
                                 _ list: inout DisplayList) {
     let e = s.effects[Int(op.paint)]
     let m = list.transforms[Int(op.transform)]
-    if e.function != 0 {
-      // Эффект слоя: слой — образ рамки ноды, раздутой на запас выборки (под трансформом — ограничивающий прямоугольник).
-      let wide = frame.insetBy(-e.inset)
-      list.pushEffect(op.transform == 0 ? wide : m.bounds(wide), frame: op.transform == 0 ? frame : m.bounds(frame),
-                      function: e.function, parameters: e.parameters, scale: scale)
-      return
-    }
     // σ в экранных points (решение 5 плана 12): × масштаб экранного преобразования √|det|.
     let k = abs(m.c0.x * m.c1.y - m.c1.x * m.c0.y).squareRoot()
+    if e.function != 0 {
+      // Эффект слоя: слой — образ рамки ноды, раздутой на запас выборки (под трансформом — ограничивающий прямоугольник);
+      // у размытой копии (`.contentShadow`) сдвиг — образ сдвига ноды.
+      let wide = frame.insetBy(-e.inset)
+      list.pushEffect(op.transform == 0 ? wide : m.bounds(wide), frame: op.transform == 0 ? frame : m.bounds(frame),
+                      function: e.function, parameters: e.parameters, scale: scale, blur: e.blur * k,
+                      offset: m.linear(e.offset))
+      return
+    }
     list.pushGroup(opacity: op.opacity, blur: e.blur * k)
   }
 

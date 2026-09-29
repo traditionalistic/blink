@@ -86,15 +86,18 @@ public final class Renderer: @unchecked Sendable {
   let pool: TexturePool
   /// Текстура слоя кадра по индексу слоя; nil — ещё не нарисован.
   private var layerTextures: ContiguousArray<LayerTexture?> = []
+  /// Размытая копия слоя эффекта с `blur` > 0 (тень по альфе, Task 10 плана 21) по индексу слоя: texture(1) его функции.
+  private var blurredTextures: ContiguousArray<LayerTexture?> = []
   private var depthTexture: MTLTexture?
   /// Один дескриптор на весь срок жизни: per-frame MTLRenderPassDescriptor() — это аллокация в горячем цикле.
   private let pass = MTLRenderPassDescriptor()
-  /// Pipeline'ы эффектов слоя по имени функции (решение 2 плана 20): quad_vertex + функция из библиотеки Blink, иначе из
-  /// библиотеки приложения; nil — функции нет нигде (композит обычный, предупреждение в лог — один раз на имя). Ключ —
-  /// имя, а не id: id — индекс таблицы своего дерева, а Renderer может рисовать сцены разных деревьев.
-  private var effectPipelines: [String: MTLRenderPipelineState?] = [:]
-  /// Библиотека приложения (`makeDefaultLibrary()`), загружается при первом имени, которого нет у Blink; nil — её нет.
-  private var appLibrary: MTLLibrary??
+  /// Pipeline'ы эффектов слоя по функции (решение 2 плана 20, бандл — Task 10 плана 21): quad_vertex + функция из
+  /// библиотеки Blink, иначе из библиотеки приложения, а с бандлом — из его библиотеки; nil — функции там нет (композит
+  /// обычный, предупреждение в лог — один раз на функцию). Ключ — функция, а не id: id — индекс таблицы своего дерева, а
+  /// Renderer может рисовать сцены разных деревьев.
+  private var effectPipelines: [EffectFunction: MTLRenderPipelineState?] = [:]
+  /// `default.metallib` бандлов (главного — у функций без бандла), загружается при первой функции из него; nil — его нет.
+  private var libraries: [Bundle: MTLLibrary?] = [:]
 
   private struct FrameBuffers {
     let rects: MTLBuffer
@@ -177,17 +180,19 @@ public final class Renderer: @unchecked Sendable {
     return desc
   }
 
-  /// Pipeline эффекта слоя с функцией name (решение 2 плана 20) — из кэша; впервые — сборка: функция из библиотеки
-  /// Blink, иначе приложения. Нет её (или сборка упала) — nil навсегда и одно предупреждение в лог.
+  /// Pipeline эффекта слоя с функцией fn (решение 2 плана 20) — из кэша; впервые — сборка: функция без бандла — из
+  /// библиотеки Blink, иначе главного бандла; с бандлом — из его `default.metallib` (Task 10 плана 21). Нет её (или сборка
+  /// упала) — nil навсегда и одно предупреждение в лог.
   /// ponytail: сборка — синхронно на render thread в кадре первого эффекта с этой функцией (без кэша шейдеров Metal — до
   /// десятков мс, рывок первого кадра). Апгрейд — асинхронная сборка с обычным композитом, пока pipeline не готов.
-  private func effectPipeline(_ name: String) -> MTLRenderPipelineState? {
-    if let p = effectPipelines[name] { return p }
+  private func effectPipeline(_ fn: EffectFunction) -> MTLRenderPipelineState? {
+    if let p = effectPipelines[fn] { return p }
+    let name = fn.name, b = fn.bundle ?? .main
     let lib = context.library
-    var f = lib.makeFunction(name: name)
+    var f = fn.bundle == nil ? lib.makeFunction(name: name) : nil
     if f == nil {
-      if appLibrary == nil { appLibrary = .some(context.device.makeDefaultLibrary()) }
-      f = appLibrary??.makeFunction(name: name)
+      if libraries[b] == nil { libraries[b] = .some(try? context.device.makeDefaultLibrary(bundle: b)) }
+      f = libraries[b]??.makeFunction(name: name)
     }
     var p: MTLRenderPipelineState? = nil
     if let f, let v = lib.makeFunction(name: "quad_vertex") {
@@ -201,9 +206,12 @@ public final class Renderer: @unchecked Sendable {
           """)
       }
     } else {
-      Signposts.diagnostics.error("layerEffect: функции \(name, privacy: .public) нет в библиотеках — обычный композит")
+      Signposts.diagnostics.error("""
+        layerEffect: функции \(name, privacy: .public) нет в библиотеках (бандл \(b.bundlePath, privacy: .public)) \
+        — обычный композит
+        """)
     }
-    effectPipelines[name] = .some(p)
+    effectPipelines[fn] = .some(p)
     return p
   }
 
@@ -228,8 +236,9 @@ public final class Renderer: @unchecked Sendable {
                                transforms: affines.write(frame.transforms), shapes: shapes.write(frame.shapes),
                                stops: gradientStops(frame.gradients, version: frame.gradientsVersion))
     layerTextures.removeAll(keepingCapacity: true)
+    blurredTextures.removeAll(keepingCapacity: true)
     var i = 0
-    while i < frame.layers.count { layerTextures.append(nil); i += 1 }
+    while i < frame.layers.count { layerTextures.append(nil); blurredTextures.append(nil); i += 1 }
     i = 0
     while i < frame.steps.count {
       let step = frame.steps[i]
@@ -240,13 +249,16 @@ public final class Renderer: @unchecked Sendable {
       case .blur:
         let l = Int(step.index)
         guard let t = layerTextures[l] else { break }
-        layerTextures[l] = blurChain(commandBuffer, source: t.texture, map: Sampling(texture: t), size: t.size,
-                                     sigma: frame.layers[l].blur * u.scale, saturation: 1)
+        let b = blurChain(commandBuffer, source: t.texture, map: Sampling(texture: t), size: t.size,
+                          sigma: frame.layers[l].blur * u.scale, saturation: 1)
+        // У эффекта (тень по альфе, Task 10 плана 21) — копия рядом: функции нужны и слой, и его размытие.
+        if frame.layers[l].effect != 0 { blurredTextures[l] = b } else { layerTextures[l] = b }
       case .capture:
         capture(Int(step.index), frame, u, commandBuffer, target: target)
       }
     }
     layerTextures.removeAll(keepingCapacity: true)
+    blurredTextures.removeAll(keepingCapacity: true)
     pool.endFrame()
   }
 
@@ -370,11 +382,20 @@ public final class Renderer: @unchecked Sendable {
       if batch.kind == .layer {
         // Эффект слоя (решение 2 плана 20): его функция вместо layer_fragment, параметры — в буфер 6. Следующий батч
         // ставит свой pipeline заново (current = nil). Функции нет — остаётся обычный композит.
-        let l = frame.layers[Int(frame.quads[Int(batch.start)].slot)]
+        let slot = Int(frame.quads[Int(batch.start)].slot)
+        let l = frame.layers[slot]
         if l.effect != 0, let p = effectPipeline(frame.effectFunctions[Int(l.effect) - 1]) {
           var e = BlinkLayerEffect(parameters: l.parameters, size: l.rect.size, inset: l.inset,
                                    time: Float(frame.time.truncatingRemainder(dividingBy: 3600)))
           enc.setFragmentBytes(&e, length: MemoryLayout<BlinkLayerEffect>.stride, index: 6)
+          // Размытая копия (тень по альфе, Task 10 плана 21) — texture(1), её карта со сдвигом копии — buffer 5; без
+          // размытия — сам слой. Функции, которым она не нужна, их не читают.
+          if let c = blurredTextures[slot] ?? layerTextures[slot] {
+            var s = Sampling(texture: c)
+            s.origin = -l.offset / l.rect.size * s.size
+            enc.setFragmentTexture(c.texture, index: 1)
+            enc.setFragmentBytes(&s, length: MemoryLayout<Sampling>.stride, index: 5)
+          }
           enc.setRenderPipelineState(p)
           current = nil
         } else if l.backdrop, l.parameters != .zero {

@@ -162,14 +162,18 @@ public struct RenderTree: Sendable {
     public var maxSampleOffset: SIMD2<Float> = .zero
     /// `LayerEffect.identityAtZero`: при `parameters.x ≤ 0` snapshot слоя не заводит.
     public var identityAtZero = false
+    /// Размытая копия слоя (`.contentShadow`, Task 10 плана 21): σ и сдвиг, points ноды.
+    public var blur: Float = 0
+    public var offset: SIMD2<Float> = .zero
   }
   /// Side-массив эффектов (решение 2 плана 20): нода .effect ссылается через Node.payload.
   public internal(set) var effects: ContiguousArray<EffectPayload> = []
   var freeEffects: ContiguousArray<Int32> = []
-  /// Имена функций эффектов (решение 2 плана 20): id — индекс + 1. Snapshot берёт таблицу ссылкой (COW), Renderer по имени
-  /// находит pipeline. ponytail: только растёт — имена ушедших эффектов живут, пока живо дерево (их единицы).
-  public internal(set) var effectFunctions: ContiguousArray<String> = []
-  var effectFunctionIDs: [String: Int32] = [:]
+  /// Функции эффектов (решение 2 плана 20; с бандлом — Task 10 плана 21): id — индекс + 1. Snapshot берёт таблицу ссылкой
+  /// (COW), Renderer по имени и бандлу находит pipeline. ponytail: только растёт — функции ушедших эффектов живут, пока
+  /// живо дерево (их единицы).
+  public internal(set) var effectFunctions: ContiguousArray<EffectFunction> = []
+  var effectFunctionIDs: [EffectFunction: Int32] = [:]
 
   /// Острова по id (решение 3 плана 16): нода листа (ведёт setIsland) и размер от sizeThatFits (setIslandSize). Ключ — id,
   /// а не нода: host знает только id. Словари, а не side-массив по payload: payload острова — сам id (его читают
@@ -817,11 +821,15 @@ public struct RenderTree: Sendable {
     }
     let k = Int(nodes[n].payload)
     let old = effects[k].function
-    let function = old > 0 && effectFunctions[Int(old) - 1] == e.function ? old : internEffectFunction(e.function)
-    if function != old || effects[k].maxSampleOffset != e.maxSampleOffset || effects[k].identityAtZero != e.identityAtZero {
+    let f = EffectFunction(name: e.function, bundle: e.bundle)
+    let function = old > 0 && effectFunctions[Int(old) - 1] == f ? old : internEffectFunction(f)
+    if function != old || effects[k].maxSampleOffset != e.maxSampleOffset || effects[k].identityAtZero != e.identityAtZero
+      || effects[k].blur != e.blur || effects[k].offset != e.offset {
       effects[k].function = function
       effects[k].maxSampleOffset = e.maxSampleOffset
       effects[k].identityAtZero = e.identityAtZero
+      effects[k].blur = e.blur
+      effects[k].offset = e.offset
       paintGeneration &+= 1
     }
     if animation == nil && !nodes[n].flags.contains(.animating) {
@@ -842,11 +850,11 @@ public struct RenderTree: Sendable {
     paintGeneration &+= 1
   }
 
-  /// id имени функции эффекта (решение 2 плана 20): то же имя — тот же id, новое — в конец таблицы.
-  mutating func internEffectFunction(_ name: String) -> Int32 {
-    if let id = effectFunctionIDs[name] { return id }
-    effectFunctions.append(name)
-    effectFunctionIDs[name] = Int32(effectFunctions.count)
+  /// id функции эффекта (решение 2 плана 20): та же (имя и бандл) — тот же id, новая — в конец таблицы.
+  mutating func internEffectFunction(_ f: EffectFunction) -> Int32 {
+    if let id = effectFunctionIDs[f] { return id }
+    effectFunctions.append(f)
+    effectFunctionIDs[f] = Int32(effectFunctions.count)
     return Int32(effectFunctions.count)
   }
 

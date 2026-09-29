@@ -35,6 +35,9 @@ public struct DisplayList: Sendable {
     public var effect: Int32 = 0
     public var parameters: SIMD4<Float> = .zero
     public var inset: SIMD2<Float> = .zero
+    /// У эффекта с `blur` > 0 (`.contentShadow`, Task 10 плана 21) размытие — копия рядом со слоем, а не вместо него (его
+    /// функции — texture(1)); `offset` — сдвиг копии, экранные points.
+    public var offset: SIMD2<Float> = .zero
     public init(rect: Rect, blur: Float, saturation: Float, parent: Int32, backdrop: Bool, item: Int32) {
       self.rect = rect; self.blur = blur; self.saturation = saturation; self.parent = parent
       self.backdrop = backdrop; self.item = item
@@ -76,8 +79,8 @@ public struct DisplayList: Sendable {
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
   /// Версия таблицы (`RenderTree.gradientsVersion`): по ней Renderer узнаёт ту же таблицу.
   public internal(set) var gradientsVersion: UInt64 = 0
-  /// Имена функций эффектов слоя snapshot'а (решение 2 плана 20): ссылка; `Layer.effect` — id в ней (с 1).
-  public internal(set) var effectFunctions: ContiguousArray<String> = []
+  /// Функции эффектов слоя snapshot'а (решение 2 плана 20): ссылка; `Layer.effect` — id в ней (с 1).
+  public internal(set) var effectFunctions: ContiguousArray<EffectFunction> = []
   /// Время показа кадра (`DisplayListBuilder.build(time:)`): функциям эффектов — `BlinkLayerEffect.time`.
   public internal(set) var time: Double = 0
 
@@ -219,20 +222,22 @@ public struct DisplayList: Sendable {
   /// на запас выборки) по целым пикселям scale, не больше maxLayerPixels по стороне; `frame` — образ самой рамки ноды
   /// (запас `inset` — от угла слоя до него). Композит — квад на всю рамку с opacity 1 и без формы: функция эффекта
   /// ни tint, ни форму не видит — opacity уже в содержимом (snapshot), форма снаружи продолжается внутри и режет
-  /// содержимое. Scissor внутри — снаружи, раздутый на запас: частицам нужен источник за краем.
+  /// содержимое. Scissor внутри — снаружи, раздутый на запас: частицам нужен источник за краем. blur > 0 — размытая копия
+  /// слоя рядом с ним со сдвигом offset (`Layer.offset`, тень по альфе — Task 10 плана 21), экранные points.
   /// Не public: `function` — id в `effectFunctions`, а её снаружи модуля не заполнить (`internal(set)`) — чужой id уронил
   /// бы render thread.
   /// ponytail: слой — вся раздутая рамка, без обрезки clip'ом и экраном (uv функции привязан к рамке): эффект на ноде
   /// больше экрана тратит текстуру на невидимое, а зажим в maxLayerPixels (8192 px) по стороне до обрезки экраном
   /// теряет хвост ноды выше 8192 px / scale. Апгрейд — сообщать функции смещение обрезанного слоя.
-  mutating func pushEffect(_ bounds: Rect, frame: Rect, function: Int32, parameters: SIMD4<Float>, scale: Float) {
+  mutating func pushEffect(_ bounds: Rect, frame: Rect, function: Int32, parameters: SIMD4<Float>, scale: Float,
+                           blur: Float = 0, offset: SIMD2<Float> = .zero) {
     let outer = currentClip
     let index = Int32(layers.count)
     var r = Self.pixelAligned(bounds, scale: scale)
     r.size = pointwiseMin(r.size, SIMD2(repeating: Float(Self.maxLayerPixels) / scale))
     let inset = frame.origin - r.origin
-    var layer = Layer(rect: r, blur: 0, saturation: 1, parent: currentLayer, backdrop: false, item: Int32(items.count))
-    layer.effect = function; layer.parameters = parameters; layer.inset = inset
+    var layer = Layer(rect: r, blur: blur, saturation: 1, parent: currentLayer, backdrop: false, item: Int32(items.count))
+    layer.effect = function; layer.parameters = parameters; layer.inset = inset; layer.offset = offset
     layers.append(layer)
     items.append(Item(kind: .layer, index: Int32(quads.count), clip: clipStack[clipStack.count - 1], layer: currentLayer))
     quads.append(QuadInstance(origin: r.origin, size: r.size, tint: SIMD4(1, 1, 1, 1), slot: UInt32(index)))

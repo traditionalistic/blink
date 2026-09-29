@@ -178,6 +178,8 @@ public struct FrameSnapshot: Sendable {
     public var function: Int32 = 0
     public var parameters: SIMD4<Float> = .zero
     public var inset: SIMD2<Float> = .zero
+    /// Сдвиг размытой копии слоя эффекта (`.contentShadow`, Task 10 плана 21; её σ — `blur`), points ноды.
+    public var offset: SIMD2<Float> = .zero
   }
 
   /// Липкий заголовок кадра (решение 3 плана 19). Всё — по y в op-пространстве скролла `scroll` при смещении UIActor:
@@ -262,9 +264,9 @@ public struct FrameSnapshot: Sendable {
   public internal(set) var gradients: ContiguousArray<GradientStop> = []
   /// `RenderTree.gradientsVersion` (решение I1 финальной волны плана 19).
   public internal(set) var gradientsVersion: UInt64 = 0
-  /// Имена функций эффектов слоя (решение 2 плана 20, `RenderTree.effectFunctions`): ссылка (COW); `EffectInfo.function` —
+  /// Функции эффектов слоя (решение 2 плана 20, `RenderTree.effectFunctions`): ссылка (COW); `EffectInfo.function` —
   /// id в ней (с 1).
-  public internal(set) var effectFunctions: ContiguousArray<String> = []
+  public internal(set) var effectFunctions: ContiguousArray<EffectFunction> = []
   /// Скретч SnapshotBuilder (решение 3 плана 19): липкие, отложенные до конца детей своего скролла, — аргументы visit и
   /// рамка ноды. Стек по скроллам; вне build пуст. Без липких не трогается (ни одной аллокации).
   struct PendingSticky: Sendable {
@@ -676,8 +678,8 @@ public enum SnapshotBuilder {
                                   into out: inout FrameSnapshot) -> Rect {
     let e = tree.effects[fx]
     out.ops.append(Op(kind: .pushGroup, node: i, paint: Int32(out.effects.count), opacity: 1, frame: frame, transform: xform))
-    out.effects.append(FrameSnapshot.EffectInfo(radii: .zero, blur: 0, saturation: 1, function: e.function,
-                                                parameters: e.parameters, inset: e.maxSampleOffset))
+    out.effects.append(FrameSnapshot.EffectInfo(radii: .zero, blur: e.blur, saturation: 1, function: e.function,
+                                                parameters: e.parameters, inset: e.maxSampleOffset, offset: e.offset))
     return clip.insetBy(-e.maxSampleOffset)
   }
 

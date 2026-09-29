@@ -66,14 +66,14 @@ private let invert = LayerEffect(function: "blink_test_invert", parameters: SIMD
   // Раскладка — как без эффекта; opacity снаружи — у содержимого, композит — 1 (функция эффекта tint не видит).
   #expect(snap.ops[1].frame == plain.ops[0].frame && snap.ops[1].opacity == 0.5 && snap.ops[0].opacity == 1)
   let e = snap.effects[Int(snap.ops[0].paint)]
-  #expect(snap.effectFunctions == ["blink_test_invert"] && e.function == 1 && e.blur == 0)
+  #expect(snap.effectFunctions.map(\.name) == ["blink_test_invert"] && e.function == 1 && e.blur == 0)
   #expect(e.parameters == SIMD4(1, 2, 3, 4) && e.inset == SIMD2(10, 5))
   // Слой — рамка ноды, раздутая на запас (за экран тоже: uv эффекта привязан к рамке); эффекту — функция и параметры.
   var list = DisplayList()
   DisplayListBuilder.build(snap, scale: 2, into: &list)
   #expect(list.layers.count == 2 && list.layers[1].rect == Rect(x: -10, y: -5, width: 60, height: 30))
   #expect(list.layers[1].effect == 1 && list.layers[1].parameters == SIMD4(1, 2, 3, 4) && list.layers[1].inset == SIMD2(10, 5))
-  #expect(list.effectFunctions == ["blink_test_invert"])
+  #expect(list.effectFunctions.map(\.name) == ["blink_test_invert"])
   let composite = list.quads[Int(list.items[Int(list.layers[1].item)].index)]
   #expect(composite.origin == SIMD2(-10, -5) && composite.size == SIMD2(60, 30) && composite.tint.w == 1)
 }
@@ -124,7 +124,7 @@ private let invert = LayerEffect(function: "blink_test_invert", parameters: SIMD
   #expect(s.tree.effects.count == 1 && s.tree.freeEffects.count == 1)
   s.setContent(Dissolving(progress: 0.3))
   s.commit()
-  #expect(s.tree.effects.count == 1 && s.tree.freeEffects.isEmpty && s.tree.effectFunctions == ["blink_dissolve"])
+  #expect(s.tree.effects.count == 1 && s.tree.freeEffects.isEmpty && s.tree.effectFunctions.map(\.name) == ["blink_dissolve"])
 }
 
 @Test func effectLayerTakesItsFixedRectAndKeepsTheOuterShapeInside() {
@@ -219,4 +219,57 @@ func unknownFunctionFallsBackToThePlainComposite() throws {
   let fx = try pixels(Card(effect: LayerEffect(function: "blink_no_such_function", maxSampleOffset: SIMD2(8, 8))),
                       size: (120, 100))
   #expect(worstDifference(plain, fx) <= 2)
+}
+
+// Функция из бандла (Task 10 плана 21): `test_bundle_green` — в Resources/TestEffects.metal, SwiftPM собирает её в
+// default.metallib бандла ресурсов тестов (`Bundle.module`) — как `.metal` модуля приложения.
+@Test @UIActor func sameFunctionNameInAnotherBundleIsAnotherFunction() {
+  let snap = snapshot(ZStack {
+    Rectangle(fill: .white).frame(width: 10, height: 10).layerEffect(LayerEffect(function: "test_bundle_green"))
+    Rectangle(fill: .white).frame(width: 10, height: 10).layerEffect(LayerEffect(function: "test_bundle_green", bundle: .module))
+  })
+  #expect(snap.effectFunctions == [EffectFunction(name: "test_bundle_green", bundle: nil),
+                                   EffectFunction(name: "test_bundle_green", bundle: .module)])
+}
+
+@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+func functionFromABundleRunsAndIsNotFoundWithoutIt() throws {
+  let plain = try pixels(Card(effect: nil), size: (120, 100))
+  let fx = try pixels(Card(effect: LayerEffect(function: "test_bundle_green", bundle: .module)), size: (120, 100))
+  #expect(near(fx[50, 50], 0, 255, 0) && near(fx[70, 50], 0, 255, 0) && near(fx[30, 50], 0, 0, 0))
+  // Без бандла — библиотеки Blink и главного бандла, там её нет; неизвестное имя в бандле — тоже обычный композит.
+  #expect(worstDifference(plain, try pixels(Card(effect: LayerEffect(function: "test_bundle_green")), size: (120, 100))) <= 2)
+  let unknown = LayerEffect(function: "test_no_such_function", bundle: .module, maxSampleOffset: SIMD2(8, 8))
+  #expect(worstDifference(plain, try pixels(Card(effect: unknown), size: (120, 100))) <= 2)
+}
+
+/// «Липкие» капли (Task 10 плана 21): два красных круга 28 pt с зазором gap, размытие 8 и порог альфы; сцена 160×100.
+private struct Beads: View {
+  var gap: Float
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      HStack(spacing: gap) {
+        Circle().fill(RGBA(r: 1, g: 0, b: 0)).frame(width: 28, height: 28)
+        Circle().fill(RGBA(r: 1, g: 0, b: 0)).frame(width: 28, height: 28)
+      }
+      .blur(radius: 8)
+      .layerEffect(.alphaThreshold(margin: 24))
+      .offset(x: 30, y: 36)
+    }
+    .frame(width: 160, height: 100, alignment: .topLeading)
+  }
+}
+
+@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+func alphaThresholdOfBlurredCirclesMergesCloseOnesWithSharpEdges() throws {
+  // Зазор 6: центры (44, 50) и (78, 50), середина (61, 50) — размытые хвосты в сумме выше порога: капли слились.
+  let close = try pixels(Beads(gap: 6), size: (160, 100))
+  #expect(close[61, 50].r > 128)
+  // Зазор 40: середина (78, 50) в 20 pt от обоих краёв — прозрачна.
+  let far = try pixels(Beads(gap: 40), size: (160, 100))
+  #expect(near(far[78, 50], 0, 0, 0) && near(far[44, 50], 255, 0, 0))
+  // Край резкий: от центра левой капли влево — ступенька порога, а не хвост размытия (у него — десятки pt).
+  var ramp = 0
+  for x in 14...44 where far[x, 50].r > 25 && far[x, 50].r < 230 { ramp += 1 }
+  #expect(ramp <= 3 && near(far[36, 50], 255, 0, 0) && near(far[30, 50], 0, 0, 0))
 }
