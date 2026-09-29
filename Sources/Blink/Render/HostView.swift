@@ -361,17 +361,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     revealFirstResponder()
   }
 
-  /// Рамка keyboardLayoutGuide после раскладки (решение 4 плана 20): перекрытие по ней разошлось с нынешним —
-  /// клавиатуру сдвинули без уведомления (отстыкованную тащат, плавающая, интерактивное закрытие), вставка сцене сразу,
-  /// без анимации: идёт за пальцем. Пристыкованная приходит уведомлением до раскладки — здесь перекрытие уже то же, и
-  /// кривая уведомления не перебивается. Поле не открывает: это делает уведомление. internal: тесты зовут напрямую.
+  /// Рамка keyboardLayoutGuide после раскладки (решение 4 плана 20): перекрытие по ней разошлось с нынешним на полточки и
+  /// больше (дробное расхождение с кадром уведомления не толкает) — вставка сцене с длительностью объемлющего блока
+  /// анимации. В блоке клавиатуры UIKit это её длительность, в каком порядке ни пришли бы раскладка и уведомление; вне
+  /// блока (отстыкованную тащат, плавающая, интерактивное закрытие) — 0: идёт за пальцем, и отложенный второй проход
+  /// открытия поля снимается — он прокрутил бы скролл под пальцем. Поле не открывает: это делает уведомление.
+  /// internal: тесты зовут напрямую.
   func keyboardGuideDidChange(_ frame: CGRect) {
     let overlap = BlinkHostView.keyboardInset(guide: frame, bounds: bounds)
-    guard overlap != keyboardOverlap else { return }
+    guard abs(overlap - keyboardOverlap) >= 0.5 else { return }
     keyboardOverlap = overlap
+    let duration = UIView.inheritedAnimationDuration
+    if duration == 0 { revealPending = false }
     guard let scene else { return }
     let inset = Float(overlap)
-    Task { @UIActor in scene.setKeyboardInset(inset, duration: 0) }
+    Task { @UIActor in scene.setKeyboardInset(inset, duration: duration) }
   }
 
   /// Фокус перешёл в другое поле, пока клавиатура открыта.

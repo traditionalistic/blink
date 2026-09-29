@@ -169,8 +169,9 @@ private struct Card: View {
     #expect(view.keyboardOverlap == 336)
   }
 
-  /// Рамка guide сменилась без уведомления (отстыкованную тащат): вставка сцене сразу, без анимации. Часы сцены стоят,
-  /// кадров vsync нет — анимированная вставка застыла бы на старте (0).
+  /// Рамка guide сменилась без уведомления (отстыкованную тащат): вставка сцене сразу, без анимации; дробное
+  /// расхождение не толкает; в блоке анимации UIKit (клавиатуры) — с его длительностью. Часы сцены стоят, кадров vsync
+  /// нет — анимированная вставка застывает на старте.
   @Test func keyboardGuideMoveSetsTheInsetWithoutAnimation() async throws {
     let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Rectangle(fill: .white)) }
     loop.stop()
@@ -178,8 +179,34 @@ private struct Card: View {
     view.keyboardGuideDidChange(CGRect(x: 0, y: 344, width: 390, height: 300))
     #expect(view.keyboardOverlap == 500)
     #expect(await eventually { scene.keyboardInset == 500 && !scene.source.isAnimating })
+    view.keyboardGuideDidChange(CGRect(x: 0, y: 344.3, width: 390, height: 300))  // пиксельное округление guide
+    #expect(view.keyboardOverlap == 500)
     view.keyboardGuideDidChange(CGRect(x: 35, y: 344, width: 320, height: 250))    // плавающая — не закрывает
     #expect(await eventually { scene.keyboardInset == 0 && !scene.source.isAnimating })
+    UIView.animate(withDuration: 0.25) { view.keyboardGuideDidChange(CGRect(x: 0, y: 544, width: 390, height: 300)) }
+    #expect(view.keyboardOverlap == 300)
+    #expect(await eventually { scene.source.isAnimating && scene.keyboardInset == 0 })   // едет, стоит на старте
+  }
+
+  /// Проводка трекера: host в окне с нижней safe area, перекрытие от уведомления без настоящей клавиатуры — раскладка
+  /// host'а читает рамку трекера (guide внизу, высота 0) и сбрасывает его в 0. Без чтения в layoutSubviews осталось бы
+  /// 336, с usesBottomSafeArea guide стоял бы на safe area — её высота.
+  @Test func hostLayoutReadsTheKeyboardTracker() {
+    let w = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let vc = UIViewController()
+    vc.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0)
+    w.rootViewController = vc
+    w.isHidden = false
+    let view = BlinkHostView(frame: w.bounds)
+    vc.view.addSubview(view)
+    defer { view.removeFromSuperview(); w.rootViewController = nil; w.isHidden = true; hideKeyboard() }
+    w.layoutIfNeeded()
+    #expect(view.safeAreaInsets.bottom >= 34)
+    showKeyboard()
+    #expect(view.keyboardOverlap == 336)
+    view.setNeedsLayout()
+    view.layoutIfNeeded()
+    #expect(view.keyboardOverlap == 0)
   }
 
   /// Поле в горизонтальной карусели: едет вертикальный скролл снаружи, карусель по y не сдвигается.
