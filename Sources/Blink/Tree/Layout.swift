@@ -449,16 +449,19 @@ extension RenderTree {
   }
 
   /// Scroll (решение 1): сам занимает предложенное, дети — стек по его оси с неограниченной main-осью; размер
-  /// стека — contentSize в payload (его прокручивает UIScrollView).
+  /// стека — contentSize в payload (его прокручивает UIScrollView). По неограниченной поперечной оси (горизонтальный
+  /// скролл в строке List или в стеке вертикального скролла) — размер содержимого, как у SwiftUI (задача 11b плана 21).
   private mutating func layoutScroll(_ n: Int, _ c: BoxConstraints) -> SIMD2<Float> {
     let payload = nodes[n].payload
     precondition(payload != RenderTree.none, "scroll-нода \(n) без setScroll")
     let p = Int(payload)
-    let size = c.biggest
-    let main = Int(scrolls[p].axis.rawValue)
-    var cc = BoxConstraints(min: .zero, max: size)
+    var size = c.biggest
+    let main = Int(scrolls[p].axis.rawValue), cross = 1 - main
+    var cc = BoxConstraints(min: .zero, max: c.max)
     cc.max[main] = .infinity
-    scrolls[p].contentSize = layoutStack(n, cc, main: main)
+    let content = layoutStack(n, cc, main: main)
+    scrolls[p].contentSize = content
+    if !c.max[cross].isFinite { size[cross] = c.constrain(content)[cross] }
     return size
   }
 

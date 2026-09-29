@@ -87,3 +87,36 @@ private final class Counter: Sendable {
   }
   #expect(seen)
 }
+
+/// Горизонтальная лента ячеек 72×100 (как лента сторис демо-ленты).
+@UIActor private func rail() -> some View {
+  ScrollView(.horizontal) {
+    HStack(spacing: 8) { ForEach(0..<6) { _ in Rectangle(fill: .white).frame(width: 72, height: 100) } }
+  }
+}
+
+/// Размер первой горизонтальной scroll-ноды дерева.
+@UIActor private func railSize(_ scene: Scene) -> SIMD2<Float>? {
+  let t = scene.tree
+  return t.nodes.indices.first { t.nodes[$0].kind == .scroll && t.scroll(Int32($0)).axis == .horizontal }
+    .map { t.frames[$0].size }
+}
+
+@Test @UIActor func horizontalScrollInListRowHugsContentHeight() {
+  let scene = Scene(viewport: SIMD2(300, 600))
+  scene.setContent(List(0..<1, estimatedRowHeight: 20) { _ in rail() })
+  scene.commit()
+  #expect(railSize(scene) == SIMD2(300, 100))
+}
+
+@Test @UIActor func horizontalScrollInVerticalScrollHugsContentHeightUnlessFramed() {
+  let scene = Scene(viewport: SIMD2(300, 600))
+  scene.setContent(ScrollView { VStack { rail(); Rectangle(fill: .white).frame(height: 50) } })
+  scene.commit()
+  #expect(railSize(scene) == SIMD2(300, 100))
+  #expect(scene.tree.scroll(scrollNode(scene)).contentSize == SIMD2(300, 150))
+  #expect(scene.tree.frames[Int(scrollNode(scene))].size == SIMD2(300, 600))   // вертикальный на весь экран — как был
+  scene.setContent(ScrollView { VStack { rail().frame(height: 60) } })
+  scene.commit()
+  #expect(railSize(scene) == SIMD2(300, 60))
+}

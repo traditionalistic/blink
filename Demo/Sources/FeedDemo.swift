@@ -376,21 +376,8 @@ private struct StoryRail: View, Equatable {
     a.stories == b.stories && a.library == b.library && a.palette == b.palette
   }
 
-  /// ponytail: горизонтальный `ScrollView` в строке List (высота без предела) получает высоту 0 — `layoutScroll` берёт
-  /// `c.biggest` и по поперечной оси, а не высоту содержимого, как SwiftUI. Высота строки — от невидимого образца
-  /// ячейки (подпись растёт с Dynamic Type), лента — накладкой на него (предложение накладке — размер базы). Апгрейд —
-  /// скролл по неограниченной поперечной оси обнимает содержимое.
   var body: some View {
-    VStack(spacing: 4) {
-      Rectangle(fill: .clear).frame(width: 72, height: 72)
-      Text("Ag").lineLimit(1).font(FeedFont.caption)
-    }
-    .padding(Insets(top: 8, leading: 0, bottom: 10, trailing: 0))
-    .frame(maxWidth: .infinity)
-    .opacity(0)
-    .accessibilityHidden(true)
-    .overlay { rail }
-    .overlay(alignment: .topLeading) { if pull > 1 { blob } }
+    rail.overlay(alignment: .topLeading) { if pull > 1 { blob } }
   }
 
   private var rail: some View {
