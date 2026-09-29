@@ -101,6 +101,9 @@ final class EffectsBenchmark: XCTestCase {
     #if !DEBUG
     XCTAssertEqual(allocs, 0, "display list кадра со стёклами аллоцирует")
     #endif
+    #if os(iOS) && !targetEnvironment(simulator)
+    XCTAssertLessThan(median, 0.001, "glass 20: display list + batches > 1 ms")
+    #endif
   }
 
   /// План 20: display list + batches кадра со строкой посреди растворения — 0 malloc.
@@ -110,6 +113,9 @@ final class EffectsBenchmark: XCTestCase {
     XCTAssertEqual(layers, 2)
     #if !DEBUG
     XCTAssertEqual(allocs, 0, "display list кадра с эффектом слоя аллоцирует")
+    #endif
+    #if os(iOS) && !targetEnvironment(simulator)
+    XCTAssertLessThan(median, 0.001, "dissolve row: display list + batches > 1 ms")
     #endif
   }
 
