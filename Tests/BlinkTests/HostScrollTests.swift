@@ -745,4 +745,87 @@ private struct Snapping: View {
     #expect(scene.scrollOffsets.phase(sv.id) == .idle)
   }
 }
+
+/// Задача 6 подпроекта 21: `.scrollBounceBehavior` — резинка по оси самого скролла; `.basedOnSize` снимает
+/// `alwaysBounce…` (UIKit тянет резинку, только когда контент больше контейнера).
+private struct Bouncy: View {
+  var axis: Axis
+  var bounce: ScrollBounceBehavior
+  var body: some View {
+    ScrollView(axis) { Rectangle(fill: .white).frame(width: 50, height: 50) }.scrollBounceBehavior(bounce)
+  }
+}
+
+@MainActor
+@Test func mirrorBouncesAlongItsAxisByTheBehavior() async throws {
+  let cases: [(Axis, ScrollBounceBehavior, Bool)] = [(.horizontal, .basedOnSize, false), (.horizontal, .always, true),
+                                                     (.vertical, .basedOnSize, false), (.vertical, .automatic, true)]
+  for (axis, bounce, bounces) in cases {
+    let (view, scene, loop) = try await host { $0.setContent(Bouncy(axis: axis, bounce: bounce)) }
+    defer { loop.stop(); withExtendedLifetime(scene) {} }
+    let sv = try #require(view.scrollViews.values.first)
+    #expect(await eventuallyOnMain {
+      sv.alwaysBounceHorizontal == (bounces && axis == .horizontal)
+        && sv.alwaysBounceVertical == (bounces && axis == .vertical)
+    })
+  }
+}
+
+/// Лента: карусель 100×40 с кнопкой mute 20×20 в углу, над всем — баннер 100×5 с тапом.
+private struct MutedCarousel: View {
+  var body: some View {
+    ZStack(alignment: .top) {
+      ScrollView {
+        ZStack(alignment: .topLeading) {
+          ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 300) }.frame(height: 40)
+          Rectangle(fill: .black).frame(width: 20, height: 20).onTapGesture {}
+        }
+        Rectangle(fill: .white).frame(height: 500)
+      }
+      Rectangle(fill: .black).frame(height: 5).onTapGesture {}
+    }
+  }
+}
+
+/// Задача 6 подпроекта 21 (пункт 8 анализа): касание на заслоне над внутренним скроллом — ближайшему незакрытому
+/// скроллу-предку (вертикальный свайп с кнопки mute едет лентой; тап кнопки host получает от него же), закрыт и он —
+/// host'у.
+@MainActor
+@Test func touchOnACoverOverAnInnerScrollGoesToTheOuterScroll() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(MutedCarousel()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let outer = try #require(view.scrollViews.values.first { $0.superview === view })
+  let inner = try #require(view.scrollViews.values.first { $0.superview === outer })
+  #expect(inner.frame == CGRect(x: 0, y: 0, width: 100, height: 40))
+  #expect(view.hitTest(CGPoint(x: 10, y: 10), with: nil) === outer)             // кнопка над каруселью
+  #expect(view.hitTest(CGPoint(x: 60, y: 10), with: nil) === inner)
+  #expect(view.hitTest(CGPoint(x: 60, y: 60), with: nil) === outer)
+  #expect(view.hitTest(CGPoint(x: 10, y: 2), with: nil) === view)               // баннер закрывает и ленту
+}
+
+/// Просмотр с закрытием свайпом по x, внутри — карусель 100×40 с контентом 300.
+private struct Viewer: View {
+  var body: some View {
+    ScrollView(.horizontal) { Rectangle(fill: .white).frame(width: 300) }.scrollEdgeHandoff(.leading).frame(height: 40)
+      .onDrag(axis: .horizontal, changed: { _ in })
+  }
+}
+
+/// Задача 6 подпроекта 21: решение `BlinkScrollView.gestureRecognizerShouldBegin` — край из набора зеркала, смещение
+/// UIScrollView, сдвиг от точки касания (`pan.start` host'а) и объемлющая drag-цель из snapshot'а.
+@MainActor
+@Test func carouselHandsItsLeadingEdgeToTheEnclosingDrag() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Viewer()) }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  let sv = try #require(view.scrollViews.values.first)
+  #expect(await eventuallyOnMain { sv.handoff == [.leading] })
+  view.pan.start = CGPoint(x: 50, y: 20)
+  #expect(view.handsOff(sv, at: CGPoint(x: 62, y: 21)))                         // у начала, палец вправо
+  #expect(!view.handsOff(sv, at: CGPoint(x: 38, y: 21)))                        // палец влево — листает
+  sv.contentOffset = CGPoint(x: 100, y: 0)
+  #expect(!view.handsOff(sv, at: CGPoint(x: 62, y: 21)))                        // не у края
+  sv.contentOffset = CGPoint(x: 200, y: 0)
+  #expect(!view.handsOff(sv, at: CGPoint(x: 38, y: 21)))                        // trailing не отдан
+  view.pan.start = nil
+}
 #endif

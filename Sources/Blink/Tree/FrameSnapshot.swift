@@ -82,6 +82,10 @@ public struct FrameSnapshot: Sendable {
     public var paging = false
     public var indicators: ScrollIndicatorVisibility = .automatic
     public var disabled = false
+    /// Резинка и края отдачи жеста (задача 6 подпроекта 21): зеркало ставит `alwaysBounce…` и
+    /// `BlinkScrollView.handoff`.
+    public var bounce: ScrollBounceBehavior = .automatic
+    public var handoff: Edge.Set = []
 
     /// Сдвиг op-пространства при смещении o: экран = op − delta. Разность в Double — и o, и anchor бывают ~10^6.
     public func delta(_ o: SIMD2<Double>) -> SIMD2<Float> { SIMD2<Float>(o - anchor) }
@@ -93,7 +97,7 @@ public struct FrameSnapshot: Sendable {
         && contentSize == o.contentSize && rightToLeft == o.rightToLeft && leading == o.leading && margins == o.margins
         && shift == o.shift && request == o.request && jump == o.jump && refreshable == o.refreshable
         && refreshEpoch == o.refreshEpoch && interactive == o.interactive && paging == o.paging
-        && indicators == o.indicators && disabled == o.disabled
+        && indicators == o.indicators && disabled == o.disabled && bounce == o.bounce && handoff == o.handoff
     }
 
     public static func sameGeometry(_ a: ContiguousArray<ScrollInfo>, _ b: ContiguousArray<ScrollInfo>) -> Bool {
@@ -893,7 +897,7 @@ public enum SnapshotBuilder {
                                                 shift: sp.shift, request: sp.request, target: sp.target, jump: sp.jump,
                                                 refreshable: sp.refreshable, refreshEpoch: sp.refreshEpoch,
                                                 interactive: interactive, paging: sp.paging, indicators: sp.indicators,
-                                                disabled: sp.disabled))
+                                                disabled: sp.disabled, bounce: sp.bounce, handoff: sp.handoff))
     let record = access == -1 ? out.accessibility.count : -1
     if record >= 0 {
       out.accessibility.append(FrameSnapshot.AccessibilityItem(kind: .scroll, node: i, owner: -1, container: parent,

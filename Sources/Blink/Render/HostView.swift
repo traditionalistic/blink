@@ -487,8 +487,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       let indicatorInsets = UIEdgeInsets(top: CGFloat(info.margins.x), left: 0, bottom: CGFloat(info.margins.y), right: 0)
       if v.verticalScrollIndicatorInsets != indicatorInsets { v.verticalScrollIndicatorInsets = indicatorInsets }
       v.axis = info.axis
-      v.alwaysBounceVertical = info.axis == .vertical
-      v.alwaysBounceHorizontal = info.axis == .horizontal
+      // `.scrollBounceBehavior` (задача 6 подпроекта 21): `.basedOnSize` — резинка UIKit, только когда контент больше.
+      let bounces = info.bounce != .basedOnSize
+      v.alwaysBounceVertical = bounces && info.axis == .vertical
+      v.alwaysBounceHorizontal = bounces && info.axis == .horizontal
       // Палец, дошедший при прокрутке до клавиатуры, дальше тянет её вниз и закрывает (вверх — отмена), как в Сообщениях.
       // Только вертикальный: горизонтальная карусель под полем ввода клавиатуру не трогает.
       v.keyboardDismissMode = info.axis == .vertical ? .interactive : .none
@@ -570,6 +572,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         v.refreshControl?.endRefreshing()
       }
       v.rightToLeft = info.rightToLeft
+      v.handoff = info.handoff
     }
   }
 
@@ -794,23 +797,28 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   // MARK: - Жесты (решение 8)
 
   /// Модальная блокировка (решение 8 плана 14): UIKit нашёл UIScrollView зеркала или остров, а над ним нарисовано
-  /// hit-testable — касание host'у (его распознаватели найдут цель по snapshot'у), прокрутка и поле под оверлеем молчат.
-  /// Зеркала, которого в последнем snapshot'е уже нет (isCovered → nil: UIActor его убрал, main ещё не синхронизировал),
-  /// касание тоже не получает — host (аудит concurrency финальной волны плана 14).
-  /// ponytail: вложенный скролл под заслоном внутри внешнего — касание уходит host'у целиком (внешний тоже не едет).
+  /// hit-testable — касание ближайшему незакрытому скроллу-предку (задача 6 подпроекта 21: вертикальный свайп с кнопки
+  /// над каруселью едет лентой), а нет такого — host'у. Распознаватели host'а — предки обоих, цель найдут по
+  /// snapshot'у; прокрутка и поле под заслоном молчат. Зеркала, которого в последнем snapshot'е уже нет (isCovered →
+  /// nil: UIActor его убрал, main ещё не синхронизировал), касание тоже не получает (аудит concurrency финальной волны
+  /// плана 14).
   open override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let v = super.hitTest(point, with: event)
     guard let scene, let v, v !== self else { return v }
     let q = SIMD2(Float(point.x), Float(point.y))
+    var covered = false                                 // первый скролл/остров по пути вверх закрыт — ищем предка
     var u: UIView? = v
     while let w = u, w !== self {
-      if let sv = w as? BlinkScrollView { return scene.source.isCovered(scroll: sv.id, island: nil, at: q) == false ? v : self }
-      if let id = islandIDs[ObjectIdentifier(w)] {
-        return scene.source.isCovered(scroll: nil, island: id, at: q) == false ? v : self
-      }
       u = w.superview
+      let open: Bool
+      if let sv = w as? BlinkScrollView { open = scene.source.isCovered(scroll: sv.id, island: nil, at: q) == false }
+      else if !covered, let id = islandIDs[ObjectIdentifier(w)] {
+        open = scene.source.isCovered(scroll: nil, island: id, at: q) == false
+      } else { continue }
+      if open { return covered ? w : v }
+      covered = true
     }
-    return v
+    return covered ? self : v
   }
 
   private func installGestures() {
@@ -947,14 +955,33 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     return scene?.source.dragTarget(SIMD2(Float(start.x), Float(start.y)), inside: sv.id) ?? false
   }
 
+  /// Отдаёт ли скролл sv pan у края (`.scrollEdgeHandoff`, задача 6 подпроекта 21): палец сейчас в p, касание — в
+  /// `pan.start` (translation(in:) UIKit к этому моменту уже за вычетом порога), drag-цель под касанием — объемлющая
+  /// sv. internal: BlinkScrollView и тесты.
+  func handsOff(_ sv: BlinkScrollView, at p: CGPoint) -> Bool {
+    guard !sv.handoff.isEmpty, let scene, let s = pan.start else { return false }
+    let q = SIMD2(Float(s.x), Float(s.y))
+    let target = scene.source.hitTarget(q, mask: .drag)
+    let enclosing = target != nil && !scene.source.dragTarget(q, inside: sv.id)
+    let inset = sv.adjustedContentInset
+    let vertical = sv.axis == .vertical
+    let lower = vertical ? -inset.top : -inset.left
+    let upper = max(lower, vertical ? sv.contentSize.height + inset.bottom - sv.bounds.height
+                                    : sv.contentSize.width + inset.right - sv.bounds.width)
+    return sv.handoff.handsOff(axis: sv.axis, rightToLeft: sv.rightToLeft,
+                               offset: vertical ? sv.contentOffset.y : sv.contentOffset.x, lower: lower, upper: upper,
+                               pull: vertical ? p.y - s.y : p.x - s.x, target: enclosing ? target?.axis : nil)
+  }
+
   /// Pinch идёт вместе с pan'ом host'а: зум с перемещением (решение 4 плана 16).
   public func gestureRecognizer(_ g: UIGestureRecognizer,
                                 shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
     (g === pinch && other === pan) || (g === pan && other === pinch)
   }
 
-  /// Drag цели (решение 8): отмена системой — конец с `isCancelled` (решение M4 финальной волны плана 16).
-  @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+  /// Drag цели (решение 8): отмена системой — конец с `isCancelled` (решение M4 финальной волны плана 16); скорость —
+  /// `velocity(in:)` (задача 6 подпроекта 21). internal: тесты зовут с заглушкой состояния.
+  @objc func handlePan(_ g: UIPanGestureRecognizer) {
     guard let scene, dragTarget != 0 else { return }
     let kind: GestureEvent.Kind
     switch g.state {
@@ -962,10 +989,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     case .ended, .cancelled, .failed: kind = .dragEnded
     default: return
     }
-    let p = g.location(in: self), t = g.translation(in: self)
+    let p = g.location(in: self), t = g.translation(in: self), v = g.velocity(in: self)
     let q = kind == .dragChanged ? (pan.predicted ?? p) : p
     scene.dispatch(GestureEvent(kind: kind, target: dragTarget, location: SIMD2(Float(p.x), Float(p.y)),
                                 translation: SIMD2(Float(t.x), Float(t.y)), predicted: SIMD2(Float(q.x), Float(q.y)),
+                                velocity: SIMD2(Float(v.x), Float(v.y)),
                                 isCancelled: g.state == .cancelled || g.state == .failed))
     if kind == .dragEnded { dragTarget = 0 }
   }
@@ -1007,6 +1035,8 @@ public final class BlinkScrollView: UIScrollView {
   var mirroring = false
   /// Эпоха pull-to-refresh, снятая с последнего snapshot'а (решение 5 плана 13): сменилась — конец action, снять спиннер.
   var refreshEpoch: UInt32 = 0
+  /// Края `.scrollEdgeHandoff` из последнего snapshot'а (задача 6 подпроекта 21).
+  var handoff: Edge.Set = []
 
   init(id: UInt32) {
     self.id = id
@@ -1024,13 +1054,16 @@ public final class BlinkScrollView: UIScrollView {
 
   /// Два пальца на цели pinch — pinch host'а, не прокрутка (решение 4 плана 16, поправка M1 ревью задачи 3): свой pan
   /// уступает, а не ждёт pinch — ожидание заморозило бы пейджинг одним пальцем до его подъёма (pinch с одним пальцем не
-  /// проваливается). Один палец — прокрутка как была. ponytail: сдвинулся первый палец на порог (10 pt) до касания
-  /// второго — страница уже едет, и pinch проигрывает (асимметричный pinch с неподвижным пальцем тоже может сдвинуть
-  /// центр); апгрейд — отменять прокрутку, когда pinch всё же начался на цели.
+  /// проваливается). Один палец — прокрутка, кроме края `.scrollEdgeHandoff`, тянущего наружу, над объемлющей
+  /// drag-целью (задача 6 подпроекта 21): там свой pan не начинается, и признаётся pan host'а, который он гасил бы.
+  /// ponytail: сдвинулся первый палец на порог (10 pt) до касания второго — страница уже едет, и pinch проигрывает
+  /// (асимметричный pinch с неподвижным пальцем тоже может сдвинуть центр); апгрейд — отменять прокрутку, когда pinch
+  /// всё же начался на цели.
   public override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
     guard super.gestureRecognizerShouldBegin(g) else { return false }
-    guard g === panGestureRecognizer, g.numberOfTouches >= 2, let host = delegate as? BlinkHostView else { return true }
-    return !host.hasTarget(.pinch, at: g.location(in: host))   // центр касаний — та же точка, что у pinch
+    guard g === panGestureRecognizer, let host = delegate as? BlinkHostView else { return true }
+    if g.numberOfTouches >= 2 { return !host.hasTarget(.pinch, at: g.location(in: host)) }   // центр касаний
+    return !host.handsOff(self, at: g.location(in: host))
   }
 }
 

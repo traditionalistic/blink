@@ -14,6 +14,8 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   var targetBehavior: (any ScrollTargetBehavior)? = nil
   var indicatorVisibility: ScrollIndicatorVisibility = .automatic
   var disabled = false
+  var bounce = ScrollBounceBehavior.automatic
+  var handoff: Edge.Set = []
   var isHeader: ((Data.Element) -> Bool)? = nil
 
   public init(_ data: Data, id: KeyPath<Data.Element, ID>, estimatedRowHeight: Float = 44,
@@ -92,6 +94,24 @@ public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: P
   public func scrollDisabled(_ disabled: Bool) -> List {
     var l = self
     l.disabled = disabled
+    return l
+  }
+
+  /// Как `.scrollBounceBehavior(_:)` у SwiftUI (задача 6 подпроекта 21): резинка по оси самого скролла — `.basedOnSize`
+  /// только когда контент больше контейнера. Звать прямо на List.
+  public func scrollBounceBehavior(_ behavior: ScrollBounceBehavior) -> List {
+    var l = self
+    l.bounce = behavior
+    return l
+  }
+
+  /// Отдача жеста у края (задача 6 подпроекта 21): у краёв `edges` (leading/trailing — логические), когда смещение у
+  /// края (до 0.5 pt) и палец тянет наружу, прокрутка не начинается, если под пальцем есть объемлющая drag-цель
+  /// (`.onDrag`) с осью скролла или без оси, — жест получает она: закрытие просмотра свайпом с первой страницы
+  /// карусели, шторка у верха списка. Звать прямо на List.
+  public func scrollEdgeHandoff(_ edges: Edge.Set = .all) -> List {
+    var l = self
+    l.handoff = edges
     return l
   }
 
@@ -206,7 +226,8 @@ extension Reconciler {
       }
     }
     box.configure(&self, scroll: scroll, watches: v.watches, refresh: v.refresh,
-                  behavior: v.targetBehavior, indicators: v.indicatorVisibility, disabled: v.disabled)
+                  behavior: v.targetBehavior, indicators: v.indicatorVisibility, disabled: v.disabled,
+                  bounce: v.bounce, handoff: v.handoff)
     let rows = tree.listRange(box.list)
     let lo = v.data.index(v.data.startIndex, offsetBy: rows.lowerBound)
     let hi = v.data.index(lo, offsetBy: rows.count)

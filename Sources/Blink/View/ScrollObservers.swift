@@ -79,7 +79,7 @@ public struct _ScrollWatch {
   /// прочая — в реестр сцены, только когда сменилась.
   func configure(_ r: inout Reconciler, scroll s: Int32, watches: [_ScrollWatch], refresh: (@UIActor () async -> Void)?,
                  behavior: (any ScrollTargetBehavior)? = nil, indicators: ScrollIndicatorVisibility = .automatic,
-                 disabled: Bool = false) {
+                 disabled: Bool = false, bounce: ScrollBounceBehavior = .automatic, handoff: Edge.Set = []) {
     scroll = s
     hooks = r.hooks
     if watches.count == observers.count {
@@ -115,6 +115,7 @@ public struct _ScrollWatch {
     }
     r.tree.setScrollIndicators(s, indicators)
     r.tree.setScrollDisabled(s, disabled)
+    r.tree.setScrollEdges(s, bounce: bounce, handoff: handoff)
   }
 
   override func willFree() {

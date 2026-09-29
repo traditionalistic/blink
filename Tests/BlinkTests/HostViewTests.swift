@@ -293,4 +293,40 @@ private final class StubPress: UILongPressGestureRecognizer {
   #expect(await eventually { ends.values.map(\.isCancelled) == [true, true, false] })
   withExtendedLifetime(scene) {}
 }
+
+/// Pan без касаний: состояние, сдвиг и скорость — заглушки.
+private final class StubPan: UIPanGestureRecognizer {
+  var stub = UIGestureRecognizer.State.changed
+  override var state: UIGestureRecognizer.State { get { stub } set {} }
+  override func translation(in view: UIView?) -> CGPoint { CGPoint(x: 40, y: 5) }
+  override func velocity(in view: UIView?) -> CGPoint { CGPoint(x: 900, y: -100) }
+}
+
+@UIActor private final class Drags { var values: [DragValue] = [] }
+
+/// Задача 6 подпроекта 21: `.onDrag` получает скорость pan'а (pt/с) и проекцию конца броска —
+/// translation + velocity · 0.998 / (1 − 0.998) / 1000 (как `UIScrollView.decelerationRate.normal`).
+@MainActor
+@Test func dragValueCarriesThePanVelocityAndItsProjection() async throws {
+  let drags = Drags()
+  let (view, scene, loop) = try await host {
+    $0.setContent(Rectangle(fill: .white).frame(width: 50, height: 50)
+      .onDrag(changed: { drags.values.append($0) }, ended: { drags.values.append($0) }))
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  view.pan.start = CGPoint(x: 10, y: 10)
+  #expect(view.gestureRecognizerShouldBegin(view.pan))                         // цель без оси под пальцем
+  let g = StubPan()
+  view.handlePan(g)
+  g.stub = .ended
+  view.handlePan(g)
+  view.pan.start = nil
+  #expect(await eventually { drags.values.count == 2 })
+  let values = await Task { @UIActor in drags.values }.value
+  for v in values {
+    #expect(v.velocity == SIMD2(900, -100) && v.translation == SIMD2(40, 5))
+    #expect(abs(v.predictedEndTranslation.x - (40 + 900 * 0.499)) < 1e-3)
+    #expect(abs(v.predictedEndTranslation.y - (5 - 100 * 0.499)) < 1e-3)
+  }
+}
 #endif

@@ -27,15 +27,19 @@ public struct GestureEvent: Equatable, Sendable {
   public var translation: SIMD2<Float>     // drag, long press → drag: от начала жеста; иначе 0
   /// drag: прогноз точки пальца к показу кадра (predictedTouches, решение 7 плана 10); без прогноза — location.
   public var predicted: SIMD2<Float>
+  /// drag: скорость pan'а, pt/с (`velocity(in:)` UIKit, задача 6 подпроекта 21); иначе 0.
+  public var velocity: SIMD2<Float>
   /// pinch: масштаб от начала жеста; иначе 1.
   public var scale: Float
   /// `dragEnded`/`longPressEnded`: жест отменён системой (`.cancelled`/`.failed` UIKit), а не отпущен пальцем
   /// (решение M4 финальной волны плана 16). Концы не коалесцируются — флаг доходит до обработчика.
   public var isCancelled: Bool
   public init(kind: Kind, target: UInt32, location: SIMD2<Float>, translation: SIMD2<Float> = .zero,
-              predicted: SIMD2<Float>? = nil, scale: Float = 1, isCancelled: Bool = false) {
+              predicted: SIMD2<Float>? = nil, velocity: SIMD2<Float> = .zero, scale: Float = 1,
+              isCancelled: Bool = false) {
     self.kind = kind; self.target = target; self.location = location; self.translation = translation
     self.predicted = predicted ?? location
+    self.velocity = velocity
     self.scale = scale
     self.isCancelled = isCancelled
   }
@@ -57,13 +61,20 @@ public struct DragValue: Equatable, Sendable {
   /// (баллистический конец броска): для fling-to-dismiss не годится. Без прогноза (конец жеста, UIKit не дал) — location.
   public var predictedLocation: SIMD2<Float>
   public var predictedTranslation: SIMD2<Float> { translation + predictedLocation - location }
+  /// Скорость пальца, pt/с (задача 6 подпроекта 21): бросок — закрытие по скорости, а не только по пути. Long press →
+  /// drag — 0.
+  public var velocity: SIMD2<Float>
+  /// Где остановился бы брошенный палец (как `predictedEndTranslation` SwiftUI): проекция инерции
+  /// `UIScrollView.decelerationRate.normal` — translation + velocity · 0.998 / (1 − 0.998) / 1000.
+  public var predictedEndTranslation: SIMD2<Float> { translation + velocity * Float(0.998 / (1 - 0.998) / 1000) }
   /// Конец жеста — отмена системой (входящий звонок, Центр управления, view ушёл из окна), а не подъём пальца (решение
   /// M4 финальной волны плана 16). SwiftUI при отмене `onEnded` не зовёт; Blink зовёт `ended`/`onEnded` с
   /// `isCancelled == true` — обработчику всё равно нужно снять своё состояние, но действие «отпустил» делать нельзя.
   public var isCancelled: Bool
   public init(location: SIMD2<Float>, translation: SIMD2<Float>, predictedLocation: SIMD2<Float>? = nil,
-              isCancelled: Bool = false) {
+              velocity: SIMD2<Float> = .zero, isCancelled: Bool = false) {
     self.location = location; self.translation = translation; self.predictedLocation = predictedLocation ?? location
+    self.velocity = velocity
     self.isCancelled = isCancelled
   }
 }
@@ -83,7 +94,7 @@ final class GestureBox: ElementBox {
 
   func handle(_ e: GestureEvent) {
     let v = DragValue(location: e.location, translation: e.translation, predictedLocation: e.predicted,
-                      isCancelled: e.isCancelled)
+                      velocity: e.velocity, isCancelled: e.isCancelled)
     switch e.kind {
     case .tap: on.tap?()
     case .doubleTap: on.doubleTap?()
@@ -149,8 +160,9 @@ extension View {
   /// Перетаскивание: цель берётся в точке касания и держит жест до конца. `axis` (решение 4 плана 16): жест начинается,
   /// только если первый сдвиг больше по этой оси, — иначе палец достаётся скроллу под целью (свайп строки в List).
   /// Внутри скролла прокрутка ждёт провала жеста цели; цель, внутри которой скролл (шторка с ScrollView), оставляет
-  /// первенство скроллу. ponytail: цель без оси внутри скролла забирает жест целиком — скролл с неё не начать.
-  /// `ended` зовётся и при отмене системой — с `DragValue.isCancelled` (в отличие от SwiftUI).
+  /// первенство скроллу — кроме краёв его `.scrollEdgeHandoff(_:)`. `DragValue.velocity` — скорость пальца. ponytail:
+  /// цель без оси внутри скролла забирает жест целиком — скролл с неё не начать. `ended` зовётся и при отмене системой
+  /// — с `DragValue.isCancelled` (в отличие от SwiftUI).
   public func onDrag(axis: Axis? = nil, changed: @escaping @UIActor (DragValue) -> Void,
                      ended: @escaping @UIActor (DragValue) -> Void = { _ in }) -> _GestureModifier<Self> {
     .init(mask: .drag, axis: axis.map { $0.rawValue + 1 } ?? 0, on: .init(dragChanged: changed, dragEnded: ended),

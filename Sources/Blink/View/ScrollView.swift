@@ -12,6 +12,8 @@ public struct ScrollView<Content: View>: PrimitiveView {
   var targetBehavior: (any ScrollTargetBehavior)? = nil
   var indicatorVisibility: ScrollIndicatorVisibility = .automatic
   var disabled = false
+  var bounce = ScrollBounceBehavior.automatic
+  var handoff: Edge.Set = []
 
   public init(_ axis: Axis = .vertical, @ViewBuilder content: () -> Content) {
     self.axis = axis
@@ -72,6 +74,24 @@ public struct ScrollView<Content: View>: PrimitiveView {
     return s
   }
 
+  /// Как `.scrollBounceBehavior(_:)` у SwiftUI (задача 6 подпроекта 21): резинка по оси самого скролла — `.basedOnSize`
+  /// только когда контент больше контейнера. Звать прямо на ScrollView.
+  public func scrollBounceBehavior(_ behavior: ScrollBounceBehavior) -> ScrollView {
+    var s = self
+    s.bounce = behavior
+    return s
+  }
+
+  /// Отдача жеста у края (задача 6 подпроекта 21): у краёв `edges` (leading/trailing — логические), когда смещение у
+  /// края (до 0.5 pt) и палец тянет наружу, прокрутка не начинается, если под пальцем есть объемлющая drag-цель
+  /// (`.onDrag`) с осью скролла или без оси, — жест получает она: закрытие просмотра свайпом с первой страницы
+  /// карусели, шторка у верха списка. Звать прямо на ScrollView.
+  public func scrollEdgeHandoff(_ edges: Edge.Set = .all) -> ScrollView {
+    var s = self
+    s.handoff = edges
+    return s
+  }
+
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, _) = r.match(Self.self, node: .scroll) { ScrollViewBox() }
     let n = r.store.elements[Int(e)].node
@@ -83,7 +103,8 @@ public struct ScrollView<Content: View>: PrimitiveView {
       c.bind(scene: r.owner as? Scene, scrollID: r.tree.scroll(n).id, owner: nil, row: nil)
     }
     box.configure(&r, scroll: n, watches: view.watches, refresh: view.refresh,
-                  behavior: view.targetBehavior, indicators: view.indicatorVisibility, disabled: view.disabled)
+                  behavior: view.targetBehavior, indicators: view.indicatorVisibility, disabled: view.disabled,
+                  bounce: view.bounce, handoff: view.handoff)
     let saved = (r.parentNode, r.prevNode)
     r.parentNode = n; r.prevNode = RenderTree.none
     r.children(of: e) { $0.child(view.content) }

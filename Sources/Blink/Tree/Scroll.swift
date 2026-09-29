@@ -119,6 +119,27 @@ enum ScrollTargetResolver {
 /// Видимость индикаторов прокрутки (решение 5 плана 16): `.automatic` — поведение UIKit по умолчанию (видимые).
 public enum ScrollIndicatorVisibility: Sendable, Equatable { case automatic, visible, hidden }
 
+/// Резинка по оси самого скролла (как `ScrollBounceBehavior` SwiftUI, задача 6 подпроекта 21): `.automatic` и `.always`
+/// — всегда (`alwaysBounce…` зеркала), `.basedOnSize` — только когда контент больше контейнера. `.never` пока нет
+/// (отложено планом подпроекта 21).
+public enum ScrollBounceBehavior: Sendable, Equatable { case automatic, always, basedOnSize }
+
+extension Edge.Set {
+  /// Отдаёт ли скролл жест объемлющей drag-цели у края (`.scrollEdgeHandoff`, задача 6 подпроекта 21): палец тянет
+  /// наружу у края из набора, смещение у края (допуск 0.5 pt), под пальцем — объемлющая drag-цель с осью скролла или
+  /// без оси. `offset` — смещение по оси скролла в пределах `lower…upper`; `pull` — сдвиг пальца от точки касания по
+  /// той же оси (> 0 — вправо/вниз, наружу за `lower`); `target` — `HitTarget.axis` цели (0 — любая, 1 — x, 2 — y), nil
+  /// — цели нет или она внутри скролла. leading/trailing — логические: в RTL контент отражён, leading — у `upper`.
+  func handsOff(axis: Axis, rightToLeft: Bool, offset: Double, lower: Double, upper: Double, pull: Double,
+                target: UInt8?) -> Bool {
+    guard let target, target == 0 || target == axis.rawValue + 1, pull != 0 else { return false }
+    let start = pull > 0
+    guard start ? offset <= lower + 0.5 : offset >= upper - 0.5 else { return false }
+    let edge: Edge.Set = axis == .vertical ? (start ? .top : .bottom) : (start != rightToLeft ? .leading : .trailing)
+    return contains(edge)
+  }
+}
+
 /// Запасы вокруг видимой части скролла, в долях его размера по main-оси (решения 4, 5).
 public enum ScrollTuning {
   /// List держит построенными строки на столько экранов вперёд по направлению последнего сдвига — prefetch:
@@ -192,6 +213,10 @@ public struct ScrollPayload: Sendable {
   public internal(set) var paging = false
   public internal(set) var indicators: ScrollIndicatorVisibility = .automatic
   public internal(set) var disabled = false
+  /// `.scrollBounceBehavior(_:)` и `.scrollEdgeHandoff(_:)` (задача 6 подпроекта 21): зеркало ставит `alwaysBounce…` по
+  /// оси и отдаёт pan у этих краёв объемлющей drag-цели.
+  public internal(set) var bounce: ScrollBounceBehavior = .automatic
+  public internal(set) var handoff: Edge.Set = []
   /// Фаза прокрутки (решение 2 плана 19): Scene переносит её из ScrollOffsets в начале commit.
   public internal(set) var phase: ScrollPhase = .idle
 }
@@ -703,6 +728,15 @@ extension RenderTree {
     let p = Int(nodes[Int(s)].payload)
     guard scrolls[p].disabled != on else { return }
     scrolls[p].disabled = on
+    paintGeneration &+= 1
+  }
+
+  /// `.scrollBounceBehavior(_:)` и `.scrollEdgeHandoff(_:)` (задача 6 подпроекта 21).
+  public mutating func setScrollEdges(_ s: Int32, bounce: ScrollBounceBehavior, handoff: Edge.Set) {
+    let p = Int(nodes[Int(s)].payload)
+    guard scrolls[p].bounce != bounce || scrolls[p].handoff != handoff else { return }
+    scrolls[p].bounce = bounce
+    scrolls[p].handoff = handoff
     paintGeneration &+= 1
   }
 
