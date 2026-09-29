@@ -100,6 +100,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   private var accessibilityDeferred = false
   /// Сколько точек снизу закрывает клавиатура (решение 6 плана 10); 0 — закрыта.
   private(set) var keyboardOverlap: CGFloat = 0
+  /// Невидимый view, прибитый к keyboardLayoutGuide (решение 4 плана 20): раскладка host'а ставит ему рамку guide —
+  /// и отстыкованной, и плавающей клавиатуры, — layoutSubviews её читает.
+  private let keyboardTracker = UIView()
   /// Открытие поля ждёт кадра, разложенного с нынешней вставкой (второй проход revealFirstResponder).
   private var revealPending = false
 
@@ -131,6 +134,18 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextField.textDidBeginEditingNotification, object: nil)
     nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextView.textDidBeginEditingNotification, object: nil)
+    keyboardTracker.isHidden = true
+    keyboardTracker.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(keyboardTracker)
+    let guide = keyboardLayoutGuide
+    guide.followsUndockedKeyboard = true
+    guide.usesBottomSafeArea = false
+    NSLayoutConstraint.activate([
+      keyboardTracker.topAnchor.constraint(equalTo: guide.topAnchor),
+      keyboardTracker.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+      keyboardTracker.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+      keyboardTracker.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+    ])
   }
 
   public required init?(coder: NSCoder) { fatalError("BlinkHostView: только программно") }
@@ -147,6 +162,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let s = metalLayer.contentsScale
     metalLayer.drawableSize = CGSize(width: bounds.width * s, height: bounds.height * s)
     loop?.setContentsScale(s)
+    keyboardGuideDidChange(keyboardTracker.frame)
   }
 
   /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop. Ввод прошлой сцены отцепляется:
@@ -311,9 +327,13 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Отступ низа поля над клавиатурой.
   static let revealMargin: CGFloat = 16
 
-  /// Перекрытие bounds клавиатурой (end — в координатах host'а): низ bounds минус её верх; не пересекает — 0.
-  static func overlap(ofKeyboard end: CGRect, in bounds: CGRect) -> CGFloat {
-    end.intersects(bounds) ? max(0, bounds.maxY - end.minY) : 0
+  /// Перекрытие bounds клавиатурой по её рамке в координатах host'а (guide или кадр уведомления): низ bounds минус её
+  /// верх, не больше высоты bounds; спрятана (пустая рамка или верх не выше низа bounds) — 0.
+  /// ponytail: уже 90 % ширины host'а — плавающая клавиатура, перекрытие 0: эвристика ширины (флага «плавающая» у UIKit
+  /// нет); плавающая над host'ом уже неё самой (Slide Over ~320) сочтётся отстыкованной — апгрейд: мерить от ширины экрана.
+  static func keyboardInset(guide: CGRect, bounds: CGRect) -> CGFloat {
+    guard !guide.isEmpty, guide.width >= bounds.width * 0.9 else { return 0 }
+    return min(bounds.height, max(0, bounds.maxY - guide.minY))
   }
 
   /// На сколько прокрутить вниз, чтобы низ поля с отступом оказался над visibleBottom; уже над ним — 0.
@@ -321,15 +341,17 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     max(0, fieldMaxY + revealMargin - visibleBottom)
   }
 
-  /// ponytail: кадр клавиатуры — в координатах экрана, переводим как из окна (host во весь экран); iPad со сценой не на
-  /// весь экран и плавающая клавиатура — отложено.
+  /// Пристыкованная клавиатура: кривая и длительность — из уведомления. Кадр в нём — в координатах экрана: переводим из
+  /// screen.coordinateSpace (сцена не во весь экран — Slide Over, Split View, Stage Manager; решение 4 плана 20), правило
+  /// перекрытия — то же, что у guide (плавающая — 0). Без окна экрана нет — кадр как есть.
   /// Перекрытие обновляется и без сцены: сцену, прицепленную при открытой клавиатуре, attach(scene:) укорачивает сразу.
   @objc private func keyboardWillChange(_ n: Notification) {
     let info = n.userInfo ?? [:]
     if n.name == UIResponder.keyboardWillHideNotification {
       keyboardOverlap = 0
     } else if let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
-      keyboardOverlap = BlinkHostView.overlap(ofKeyboard: convert(end, from: nil), in: bounds)
+      let local = window.map { convert(end, from: $0.screen.coordinateSpace) } ?? end
+      keyboardOverlap = BlinkHostView.keyboardInset(guide: local, bounds: bounds)
     }
     guard let scene else { return }
     let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
@@ -337,6 +359,19 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     Task { @UIActor in scene.setKeyboardInset(inset, duration: duration) }
     revealPending = keyboardOverlap > 0
     revealFirstResponder()
+  }
+
+  /// Рамка keyboardLayoutGuide после раскладки (решение 4 плана 20): перекрытие по ней разошлось с нынешним —
+  /// клавиатуру сдвинули без уведомления (отстыкованную тащат, плавающая, интерактивное закрытие), вставка сцене сразу,
+  /// без анимации: идёт за пальцем. Пристыкованная приходит уведомлением до раскладки — здесь перекрытие уже то же, и
+  /// кривая уведомления не перебивается. Поле не открывает: это делает уведомление. internal: тесты зовут напрямую.
+  func keyboardGuideDidChange(_ frame: CGRect) {
+    let overlap = BlinkHostView.keyboardInset(guide: frame, bounds: bounds)
+    guard overlap != keyboardOverlap else { return }
+    keyboardOverlap = overlap
+    guard let scene else { return }
+    let inset = Float(overlap)
+    Task { @UIActor in scene.setKeyboardInset(inset, duration: 0) }
   }
 
   /// Фокус перешёл в другое поле, пока клавиатура открыта.

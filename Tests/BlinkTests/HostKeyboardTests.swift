@@ -6,10 +6,22 @@ import UIKit
 @MainActor
 @Test func keyboardOverlapAndRevealArithmetic() {
   let b = CGRect(x: 0, y: 0, width: 390, height: 844)
-  #expect(BlinkHostView.overlap(ofKeyboard: CGRect(x: 0, y: 508, width: 390, height: 336), in: b) == 336)
-  #expect(BlinkHostView.overlap(ofKeyboard: CGRect(x: 0, y: 844, width: 390, height: 336), in: b) == 0)   // спрятана
+  #expect(BlinkHostView.keyboardInset(guide: CGRect(x: 0, y: 508, width: 390, height: 336), bounds: b) == 336)
+  #expect(BlinkHostView.keyboardInset(guide: CGRect(x: 0, y: 844, width: 390, height: 336), bounds: b) == 0)   // спрятана
   #expect(BlinkHostView.revealDelta(fieldMaxY: 600, visibleBottom: 508) == 108)                      // 600 + 16 − 508
   #expect(BlinkHostView.revealDelta(fieldMaxY: 400, visibleBottom: 508) == 0)
+}
+
+/// Решение 4 плана 20: перекрытие по рамке клавиатуры на iPad (host 820 × 1180).
+@MainActor
+@Test func keyboardInsetOfDockedUndockedFloatingAndHiddenKeyboards() {
+  let b = CGRect(x: 0, y: 0, width: 820, height: 1180)
+  #expect(BlinkHostView.keyboardInset(guide: CGRect(x: 0, y: 800, width: 820, height: 380), bounds: b) == 380)   // пристыкована
+  #expect(BlinkHostView.keyboardInset(guide: CGRect(x: 0, y: 500, width: 820, height: 300), bounds: b) == 680)   // отстыкована, поднята
+  #expect(BlinkHostView.keyboardInset(guide: CGRect(x: 250, y: 900, width: 320, height: 250), bounds: b) == 0)   // плавающая
+  #expect(BlinkHostView.keyboardInset(guide: CGRect(x: 0, y: 1180, width: 820, height: 0), bounds: b) == 0)      // спрятана
+  #expect(BlinkHostView.keyboardInset(guide: .zero, bounds: b) == 0)                                             // рамки ещё нет
+  #expect(BlinkHostView.keyboardInset(guide: CGRect(x: 0, y: -100, width: 820, height: 1400), bounds: b) == 1180)   // не больше host'а
 }
 
 /// View острова, считающий себя первым ответчиком: фокус ввода без окна и клавиатуры.
@@ -67,7 +79,7 @@ private struct Card: View {
 
 /// Решение R2 доводки плана 13: уведомления клавиатуры глобальны и доходят до КАЖДОГО живого host'а, в том числе
 /// маленьких host'ов других тестов (≤ 400, вне окна) — keyboardWillHide безусловно сбрасывает вставку сцены каждого
-/// из них в 0; keyboardWillChangeFrame таким host'ам без окна даёт 0 (overlap(ofKeyboard:in:) считает по bounds,
+/// из них в 0; keyboardWillChangeFrame таким host'ам без окна даёт 0 (keyboardInset(guide:bounds:) считает по bounds,
 /// а не по экрану — маленький bounds с клавиатурой screen-координат не пересекается), так что их не задевает не
 /// уведомление, а геометрия. Между собой тесты этого файла идут по очереди, каждый кончается keyboardWillHide.
 @Suite(.serialized) @MainActor struct HostKeyboardTests {
@@ -144,6 +156,30 @@ private struct Card: View {
     let loop = try view.attach(scene: scene)
     defer { loop.stop() }
     #expect(await eventually { scene.keyboardInset == 336 })
+  }
+
+  /// Сцена не во весь экран (Slide Over, Split View, Stage Manager): окно сдвинуто вниз на 200, его низ — низ экрана.
+  /// Кадр клавиатуры в уведомлении — в координатах экрана; из координат окна вышло бы 644 − 508 = 136.
+  @Test func keyboardFrameIsConvertedFromScreenCoordinates() {
+    let w = UIWindow(frame: CGRect(x: 0, y: 200, width: 390, height: 644))
+    let view = BlinkHostView(frame: w.bounds)
+    w.addSubview(view)
+    defer { view.removeFromSuperview(); hideKeyboard() }
+    showKeyboard()
+    #expect(view.keyboardOverlap == 336)
+  }
+
+  /// Рамка guide сменилась без уведомления (отстыкованную тащат): вставка сцене сразу, без анимации. Часы сцены стоят,
+  /// кадров vsync нет — анимированная вставка застыла бы на старте (0).
+  @Test func keyboardGuideMoveSetsTheInsetWithoutAnimation() async throws {
+    let (view, scene, loop) = try await host(size: SIMD2(390, 844)) { $0.setContent(Rectangle(fill: .white)) }
+    loop.stop()
+    await Task { @UIActor in let t = scene.animationStartTime(); scene.clock = { t } }.value
+    view.keyboardGuideDidChange(CGRect(x: 0, y: 344, width: 390, height: 300))
+    #expect(view.keyboardOverlap == 500)
+    #expect(await eventually { scene.keyboardInset == 500 && !scene.source.isAnimating })
+    view.keyboardGuideDidChange(CGRect(x: 35, y: 344, width: 320, height: 250))    // плавающая — не закрывает
+    #expect(await eventually { scene.keyboardInset == 0 && !scene.source.isAnimating })
   }
 
   /// Поле в горизонтальной карусели: едет вертикальный скролл снаружи, карусель по y не сдвигается.
