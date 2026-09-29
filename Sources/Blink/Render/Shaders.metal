@@ -14,10 +14,12 @@ struct RectInstance {
 
 // style (решение 4 плана 19): биты 0–2 — вид градиента (0 нет, 1 по x, 2 по y, 3 угловой рамки, 4 радиальный, 5 линейный
 // по точкам, 6 он же рамки — Task 9 плана 21), бит 3 — линейный в пространстве сцены, бит 4 — круглые концы дуги и
-// штрихов, биты 8–31 — индекс заголовка в буфере стопов + 1.
+// штрихов, бит 5 — обводка по центру контура (`PaintProps.centeredStroke`: заливка кончается на середине полосы), биты
+// 8–31 — индекс заголовка в буфере стопов + 1.
 constant uint kGradientKind = 7u;
 constant uint kSceneSpace = 8u;
 constant uint kRoundCap = 16u;
+constant uint kCenteredStroke = 32u;
 
 // Запись буфера стопов (решение 4 плана 19): зеркало Swift GradientStop, 32 байта. Заголовок: color — у радиального (центр
 // x, центр y в долях рамки, начальный и конечный радиусы в points), у линейного по точкам (x0, y0, x1, y1) в долях;
@@ -194,9 +196,10 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
     alpha = saturate(0.5 - d / px);               // 1px AA
     if (r.borderWidth > 0.0) {
       // Штрих обводки круга (Task 9 плана 21): по длине дуги средней линии кольца (радиус rc) от начала дуги (без trim —
-      // от 3 часов) со сдвигом phase; гасит только рамку. dd — расстояние вдоль линии до середины ближайшего штриха минус
+      // от 3 часов) со сдвигом phase; on — покрытие рамки. dd — расстояние вдоль линии до середины ближайшего штриха минус
       // полштриха (< 0 внутри); круглые концы — капсула радиуса w вокруг штриха. Доля оборота rel — в окне вокруг дуги,
       // точки зазора дуги — к ближайшему её концу (диски концов дуги).
+      float on = 1.0;
       if (table != 0u && stops[table - 1u].dash + stops[table - 1u].gap > 0.0) {
         constant GradientStop& h = stops[table - 1u];
         float w = r.borderWidth * 0.5, rc = min(halfSize.x, halfSize.y) - w;
@@ -206,12 +209,14 @@ fragment float4 rect_fragment(RectVarying in [[stage_in]],
         float period = h.dash + h.gap;
         float s = rel * 2.0 * M_PI_F * rc + h.phase + 0.5 * (period - h.dash);
         float dd = abs(s - period * floor(s / period) - 0.5 * period) - 0.5 * h.dash;
-        float on = saturate(0.5 - dd / px);
+        on = saturate(0.5 - dd / px);
         if ((r.style & kRoundCap) != 0u) on = max(on, saturate(0.5 - (length(float2(max(dd, 0.0), length(p) - rc)) - w) / px));
-        border *= on;
       }
+      // Полоса: рамка поверх заливки (как у SwiftUI; в пробелах штриха видна заливка). Заливка — до контура фигуры: у
+      // обводки по центру он на середине полосы (paint-frame раздут на полстроки), у `strokeBorder` — внешний край.
+      float under = (r.style & kCenteredStroke) != 0u ? saturate(0.5 - (d + 0.5 * r.borderWidth) / px) : 1.0;
       float inner = saturate(0.5 - (d + r.borderWidth) / px);
-      fill = mix(border, fill, inner);
+      fill = mix(border * on + fill * under * (1.0 - border.a * on), fill, inner);
     }
   }
   // Доли вне [0, 1] обрезаются, как у SwiftUI (M1 ревью Task 2): перелёт пружины trimTo за 1 — полное кольцо, а не

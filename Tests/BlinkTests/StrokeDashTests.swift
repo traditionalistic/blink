@@ -53,6 +53,24 @@ private let dashed = StrokeStyle(lineWidth: 4, dash: [8, 16])
   #expect(near(onLine(butt, 9.5), 0, 0, 0, tol: 40))
 }
 
+/// Заливка под пунктиром (решение F6 плана 17 — заливка и обводка одним инстансом): в пробелах `strokeBorder` видна
+/// заливка — полоса целиком внутри фигуры.
+@Test @UIActor func fillShowsInTheGapsOfADashedStrokeBorder() throws {
+  let red = RGBA(r: 1, g: 0, b: 0)
+  let p = try ring(Circle().fill(red).strokeBorder(white, style: dashed))
+  #expect(near(onLine(p, 16), 255, 0, 0) && near(onLine(p, 4), 255, 255, 255) && near(p[20, 20], 255, 0, 0))
+}
+
+/// Обводка по центру: заливка кончается на контуре. Круг 40 с отступом 10 — контур ρ = 20, полоса [18, 22]; пробел на
+/// 45° (s ≈ 16): внутренняя половина (43, 43), ρ ≈ 19.1 — заливка, внешняя (44, 45), ρ ≈ 21.2 — прозрачно.
+@Test @UIActor func fillEndsAtTheContourInTheGapsOfACenteredDashedStroke() throws {
+  let red = RGBA(r: 1, g: 0, b: 0)
+  let snap = snapshot(Circle().fill(red).stroke(white, style: dashed).frame(width: 40, height: 40).padding(10))
+  let p = try PixelHarness.render(size: (60, 60)) { DisplayListBuilder.build(snap, into: &$0) }
+  #expect(near(p[43, 43], 255, 0, 0) && near(p[44, 45], 0, 0, 0))
+  #expect(near(p[49, 33], 255, 255, 255) && near(p[30, 30], 255, 0, 0))   // штрих (s ≈ 3.6) и середина
+}
+
 /// Штрих — только у круга: у других фигур обводка сплошная (ponytail в `StrokeStyle`).
 @Test @UIActor func dashIsIgnoredBesideTheCircle() {
   let snap = snapshot(RoundedRectangle(cornerRadius: 8).strokeBorder(white, style: dashed).frame(width: 40, height: 40))

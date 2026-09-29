@@ -88,10 +88,12 @@ public enum DisplayListBuilder {
           list.addRect(RectInstance(origin: frame.origin + p.shadowOffset, size: frame.size, radii: p.radii,
                                     color0: p.shadowColor.simd * a, blur: p.shadowBlur, transform: xf))
         }
-        // Таблица (решение 4 плана 19): стопы вместо fill2, color1 — множитель opacity; флаги paint — те же биты style.
+        // Таблица (решение 4 плана 19): стопы вместо fill2, color1 — множитель opacity; флаги paint — те же биты style;
+        // бит 5 — обводка по центру (заливка под полосой — до контура, Task 9 плана 21).
         if p.hasFill {
           let table = gradientInTable(p.gradient, s.gradients)
-          let style = UInt32(p.gradientAxis) | UInt32(p.gradientFlags) | (table ? UInt32(bitPattern: p.gradient) << 8 : 0)
+          let style = UInt32(p.gradientAxis) | UInt32(p.gradientFlags) | (p.centeredStroke ? 32 : 0)
+            | (table ? UInt32(bitPattern: p.gradient) << 8 : 0)
           list.addRect(RectInstance(origin: frame.origin, size: frame.size, radii: p.radii, color0: p.fill.simd * a,
                                     color1: table ? a : p.gradientAxis == 0 ? nil : p.fill2.simd * a,
                                     borderColor: p.borderColor.simd * a, borderWidth: p.borderWidth, style: style,
