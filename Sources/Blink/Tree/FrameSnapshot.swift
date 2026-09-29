@@ -197,6 +197,9 @@ public struct FrameSnapshot: Sendable {
   public struct GeometryItem: Equatable, Sendable {
     public var node: Int32
     public var frame: Rect
+    /// Видимая часть ближайшего скролла в координатах сцены (решение 7 плана 21): его рамка под рамками объемлющих
+    /// скроллов и экраном; вне скролла — экран.
+    public var visible: Rect
   }
 
   /// Преобразование кадра (решение 2 плана 8): своё преобразование ноды в op-пространстве её скролла, запись предка и
@@ -424,12 +427,21 @@ public enum SnapshotBuilder {
     // ponytail: под трансформом — ограничивающий прямоугольник образа в своём скролле (box), не экранная рамка: поворот
     // её раздувает, трансформ предка из внешнего скролла не учтён. Апгрейд — экранное преобразование (screenTransforms)
     // или точные углы образа.
+    // Видимая часть (решение 7 плана 21) — пересечение рамок скроллов цепочки, каждая сдвинута в координаты своего
+    // родителя, и экрана. ponytail: рамка скролла целиком — полосы под барами (`margins`, safeAreaInset) считаются
+    // видимыми; апгрейд — сузить рамку на margins, если автоплей под полупрозрачным баром помешает.
     if live, tree.nodes[n].flags.contains(.watchesGeometry) {
-      var f = box
+      var f = box, v = Rect.infinite
       var k = scroll
-      while k >= 0 { f.origin -= out.scrolls[Int(k)].delta(out.scrolls[Int(k)].offset); k = out.scrolls[Int(k)].parent }
+      while k >= 0 {
+        let s = out.scrolls[Int(k)], d = s.delta(s.offset)
+        f.origin -= d
+        v = v.offset(by: -d).intersection(s.frame)
+        k = s.parent
+      }
       if sticky >= 0 { f.origin.y += out.stickyShift(Int(sticky), deltas: []) }
-      out.geometry.append(FrameSnapshot.GeometryItem(node: i, frame: f))
+      out.geometry.append(FrameSnapshot.GeometryItem(node: i, frame: f,
+                                                     visible: v.intersection(Rect(origin: .zero, size: out.viewport))))
     }
     var hitIndex = -1
     if live, interactive, p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {

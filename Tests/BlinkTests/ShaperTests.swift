@@ -115,3 +115,14 @@ private func x(of c: Character, in t: ShapedText) -> Float? { t.glyphs.first { $
   let heb = TextShaper.shape(TextProps("שלום!", font: Font(size: 17), rightToLeft: true), maxWidth: .infinity)
   #expect(x(of: "!", in: heb)! < x(of: "ם", in: heb)! && x(of: "ם", in: heb)! < x(of: "ש", in: heb)!)
 }
+
+/// Флаг усечения (решение 7 плана 21): текст упёрся в лимит строк — да; лимит не достигнут или хватило строк — нет.
+@Test func truncatedFlagReportsHittingTheLineLimit() {
+  let five = "one\ntwo\nthree\nfour\nfive"
+  #expect(TextShaper.shape(TextProps(five, font: Font(size: 17), maxLines: 2), maxWidth: 200).truncated)
+  #expect(!TextShaper.shape(TextProps(five, font: Font(size: 17)), maxWidth: 200).truncated)
+  #expect(!TextShaper.shape(TextProps(five, font: Font(size: 17), maxLines: 5), maxWidth: 200).truncated)
+  #expect(!TextShaper.shape(TextProps("one\ntwo\n\n", font: Font(size: 17), maxLines: 2), maxWidth: 200).truncated)
+  let wide = TextProps("one two three four five six seven eight", font: Font(size: 17), maxLines: 1)
+  #expect(TextShaper.shape(wide, maxWidth: 60).truncated && !TextShaper.shape(wide, maxWidth: .infinity).truncated)
+}

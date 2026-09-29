@@ -15,6 +15,8 @@
   var watchers: [ObjectIdentifier: ScrollWatcher] = [:]
   /// Наблюдатели рамок по ноде (решение 7 плана 14).
   var geometry: [Int32: GeometryBox] = [:]
+  /// Наблюдатели усечения по ноде текста (решение 7 плана 21).
+  var truncation: [Int32: TruncationBox] = [:]
   /// Действия pull-to-refresh по id скролла.
   var refreshers: [UInt32: @UIActor () async -> Void] = [:]
   /// Идущие refresh по id скролла (Task 5 финальной волны плана 13): второй триггер пропускается, удаление скролла

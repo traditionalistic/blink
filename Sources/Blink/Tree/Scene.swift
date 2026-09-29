@@ -468,6 +468,7 @@ import Synchronization
     notifyMirror(published: true)
     evaluateScrollWatchers()
     evaluateGeometryWatchers()
+    if laidOut { evaluateTruncationWatchers() }
     // ponytail: окно, в котором render thread внутри nextFrame ещё держит буфер, куда UI сейчас начнёт писать, —
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)
@@ -591,9 +592,23 @@ import Synchronization
     while i < back.geometry.count {
       let g = back.geometry[i]
       i += 1
-      if let b = hooks.geometry[g.node], let o = b.observer, o.evaluate(GeometryProxy(frame: g.frame)) {
+      if let b = hooks.geometry[g.node], let o = b.observer,
+         o.evaluate(GeometryProxy(frame: g.frame, visible: g.visible)) {
         hooks.pendingObservers.append(o)
       }
+    }
+  }
+
+  /// После layout (решение 7 плана 21): флаг усечения текстов под наблюдателем; сменился — действие в очередь. Текст без
+  /// шейпинга (layout не сошёлся за 4 прохода) ждёт следующего commit'а. Без наблюдателей — ничего; без аллокаций.
+  private func evaluateTruncationWatchers() {
+    guard !hooks.truncation.isEmpty else { return }
+    for (n, b) in hooks.truncation {
+      let p = tree.nodes[Int(n)].payload
+      guard p != RenderTree.none, let s = tree.texts[Int(p)].shaped, s.truncated != b.observer.truncated
+      else { continue }
+      b.observer.truncated = s.truncated
+      hooks.pendingObservers.append(b.observer)
     }
   }
 

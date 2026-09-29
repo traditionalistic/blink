@@ -140,14 +140,18 @@ public final class ShapedText: @unchecked Sendable {
   /// В палитре есть видимый цвет спана (`colors[1...]`, a > 0): текст с прозрачным цветом окружения всё равно рисуется.
   /// Считается при шейпинге — snapshot проверяет флаг, а не палитру (аудит производительности плана 15).
   public let hasVisiblePalette: Bool
+  /// Текст упёрся в `maxLines` (решение 7 плана 21): остаток не показан — последняя строка усечена «…» или отброшены
+  /// следующие абзацы. Скрытые пустые строки в конце — не усечение.
+  public let truncated: Bool
   nonisolated(unsafe) var placed: ContiguousArray<PlacedGlyph> = []
   nonisolated(unsafe) var placedEpoch: UInt32 = 0
   init(size: SIMD2<Float>, wrapWidth: Float, lineCount: Int32, glyphs: ContiguousArray<Glyph>,
        colors: ContiguousArray<RGBA> = ShapedText.noColors, decorations: ContiguousArray<TextDecoration> = [],
-       links: ContiguousArray<TextLinkRect> = [], linkTargets: [String] = [], lastLineWidth: Float = 0) {
+       links: ContiguousArray<TextLinkRect> = [], linkTargets: [String] = [], lastLineWidth: Float = 0,
+       truncated: Bool = false) {
     self.size = size; self.wrapWidth = wrapWidth; self.lineCount = lineCount; self.glyphs = glyphs
     self.colors = colors; self.decorations = decorations; self.links = links; self.linkTargets = linkTargets
-    self.lastLineWidth = lastLineWidth
+    self.lastLineWidth = lastLineWidth; self.truncated = truncated
     hasVisiblePalette = colors.dropFirst().contains { $0.a > 0 }
   }
   /// Палитра текста без цветных спанов — одна на процесс, без аллокации на шейпинг.
@@ -179,6 +183,7 @@ public enum TextShaper {
     var scratch = RunScratch()
     var lineCount: Int32 = 0
     var y: Float = 0, width: Float = 0, last: Float = 0
+    var truncated = false
     var lines: [Line] = []
     if length == 0 {
       y = Float(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
@@ -206,9 +211,13 @@ public enum TextShaper {
           let ns = attr.string as NSString
           let rest = NSRange(location: start, length: length - start)
           let end = ns.rangeOfCharacter(from: .newlines, options: [], range: rest).location
-          if end != NSNotFound,
-             ns.rangeOfCharacter(from: CharacterSet.newlines.inverted, options: [],
-                                 range: NSRange(location: end, length: length - end)).location != NSNotFound {
+          let more = end != NSNotFound
+            && ns.rangeOfCharacter(from: CharacterSet.newlines.inverted, options: [],
+                                   range: NSRange(location: end, length: length - end)).location != NSNotFound
+          // Усечение: дальше есть текст, или перенос этой строки — по ширине, а не по концу абзаца (за ним лишь пустые
+          // строки — их скрытие не в счёт).
+          truncated = more || end == NSNotFound || start + n < end
+          if more {
             let cut = NSMutableAttributedString(attributedString: attr)
             cut.replaceCharacters(in: NSRange(location: end, length: length - end),
                                   with: NSAttributedString(string: "\u{2026}", attributes: tokenAttrs))
@@ -253,7 +262,7 @@ public enum TextShaper {
     if tracksLines { alignLines(lines, k: k, width: size.x, &glyphs, &decorations, &links) }
     return ShapedText(size: size, wrapWidth: maxWidth, lineCount: lineCount, glyphs: glyphs,
                       colors: styled.palette, decorations: decorations, links: links, linkTargets: styled.targets,
-                      lastLineWidth: last)
+                      lastLineWidth: last, truncated: truncated)
   }
 
   /// Начало строки в массивах глифов, оформления и ссылок; ширина для выравнивания и сдвиг хвоста в RTL.

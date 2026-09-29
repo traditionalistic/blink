@@ -208,3 +208,65 @@ final class ListBenchmark: XCTestCase {
     sem.wait()
   }
 }
+
+/// Счётчик вызовов наблюдателей бенчмарка ленты.
+@UIActor private final class ObserverCalls { var visibility = 0, truncation = 0 }
+
+/// Лента решения 7 плана 21: медиа-заглушка и описание в две строки; `calls` — с наблюдателями видимости и усечения.
+private struct ObservedFeed: View {
+  let calls: ObserverCalls?
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 8) {
+        ForEach(0..<20) { i in
+          if let calls {
+            Rectangle(fill: .white).frame(height: 200).onScrollVisibilityChange { _ in calls.visibility += 1 }
+            Text("Row \(i) " + String(repeating: "word ", count: 30)).lineLimit(2)
+              .onTruncationChange { _ in calls.truncation += 1 }
+          } else {
+            Rectangle(fill: .white).frame(height: 200)
+            Text("Row \(i) " + String(repeating: "word ", count: 30)).lineLimit(2)
+          }
+        }
+      }
+    }
+  }
+}
+
+extension ListBenchmark {
+  /// Решение 7 плана 21: наблюдатели видимости и усечения не аллоцируют — тихий commit 0, кадр прокрутки (видимость
+  /// строк меняется) — столько же, сколько у той же ленты без наблюдателей.
+  func testFeedObserversAllocations() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      /// Худший по аллокациям кадр прокрутки после прогрева и тихий commit в конце.
+      @UIActor func run(_ calls: ObserverCalls?) -> (frame: Int, quiet: Int) {
+        let scene = Scene(viewport: SIMD2(393, 852))
+        scene.setContent(ObservedFeed(calls: calls)); scene.commit()
+        let id = scene.tree.scroll(scene.tree.children(of: scene.root)[0]).id
+        var y = 0.0
+        for _ in 0..<30 { y += 37; scene.scrollOffsets.set(id, SIMD2(0, y)); scene.commit() }   // прогрев ёмкостей
+        var worst = 0
+        for k in 0..<30 {
+          y += k % 2 == 0 ? -111 : 148          // туда-обратно: строки пересекают порог и в обе стороны
+          scene.scrollOffsets.set(id, SIMD2(0, y))
+          worst = max(worst, MallocCounter.mallocs { scene.commit() })
+        }
+        scene.commit()
+        return (worst, MallocCounter.mallocs { _ = scene.commit() })
+      }
+      let calls = ObserverCalls()
+      let observed = run(calls), plain = run(nil)
+      print("feed observers: quiet commit allocs \(observed.quiet), scroll frame allocs max \(observed.frame) "
+            + "(without observers \(plain.frame)), visibility calls \(calls.visibility), truncation calls \(calls.truncation)")
+      XCTAssertEqual(observed.quiet, 0, "тихий commit с наблюдателями аллоцирует")
+      #if !DEBUG
+      XCTAssertEqual(observed.frame, plain.frame, "наблюдатели аллоцируют на кадре прокрутки")   // Debug: generic без специализации
+      #endif
+      XCTAssertGreaterThan(calls.visibility, 30, "видимость не менялась — кадры мерили вхолостую")
+      XCTAssertEqual(calls.truncation, 20)
+      sem.signal()
+    }
+    sem.wait()
+  }
+}
