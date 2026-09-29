@@ -1,0 +1,84 @@
+# Сцена feed (план 21, задача 11): лента по образцу Stratoapp — сцена открылась и листается, двойной тап по фото
+# ставит лайк («нравится 87» → «нравится 88»), «ещё» раскрывает описание, свайп карусели листает счётчик «1 / 4» →
+# «2 / 4», pull-to-refresh кладёт свежий пост сверху. Симулятор не рисует текст и картинки (нет bindless) — всё по
+# дереву доступности.
+# Запуск: MAESTRO feed feed.yaml
+appId: dev.blink.BlinkDemo
+---
+# Холодный старт: скелетон 0.8 с, затем crossfade строк; медиа генерируются в фоне при первом запуске.
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.0.media"
+    timeout: 15000
+- takeScreenshot: feed-initial
+# Лента листается: вниз до шестого поста и обратно к началу. FPS-HUD демо обновляется каждый кадр и не даёт экрану
+# «успокоиться» — ожидания после жестов короткие (как в chat.yaml).
+- scrollUntilVisible:
+    element:
+      id: "feed.post.6.header"
+    direction: DOWN
+    timeout: 30000
+- takeScreenshot: feed-scrolled
+- scrollUntilVisible:
+    element:
+      id: "feed.story.mine"
+    direction: UP
+    timeout: 30000
+# Двойной тап по фото поста 0: лайк (+1, без K — 87 лайков) и вспышка сердца.
+- assertVisible: "нравится 87"
+- doubleTapOn:
+    id: "feed.post.0.media"
+    waitToSettleTimeoutMs: 100
+- extendedWaitUntil:
+    visible: "нравится 88"
+    timeout: 3000
+- takeScreenshot: feed-liked
+# «ещё» появляется по onTruncationChange (описание упёрлось в две строки) и раскрывает текст пружиной — кнопка
+# становится «свернуть».
+- tapOn:
+    id: "feed.post.0.more"
+    waitToSettleTimeoutMs: 100
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.0.more"
+      text: "свернуть"
+    timeout: 3000
+- takeScreenshot: feed-expanded
+# Карусель поста 1 (четыре фото): счётчик «N / M» на стекле; свайп влево — вторая страница. Прокрутка — пока первая
+# страница (536 pt) не видна целиком: тогда середина экрана (50 %) всегда внутри неё. Свайп — по точкам: `swipe` от
+# элемента с `direction` страницу не перелистывал (жест короче половины страницы).
+- scrollUntilVisible:
+    element:
+      id: "feed.post.1.media.0"
+    direction: DOWN
+    timeout: 20000
+- assertVisible: "1 / 4"
+- swipe:
+    start: 90%,50%
+    end: 10%,50%
+    duration: 500
+- extendedWaitUntil:
+    visible: "2 / 4"
+    timeout: 3000
+- takeScreenshot: feed-carousel
+# Pull-to-refresh: к началу ленты — тапом по пилюле-вордмарку (анимированная прокрутка, без оттяжки за край; навбар
+# показывается прокруткой вверх), затем оттяжка вниз дальше порога 60 pt и отпускание — свежий пост сверху.
+- swipe:
+    start: 50%,40%
+    end: 50%,60%
+- tapOn:
+    id: "feed.wordmark"
+    waitToSettleTimeoutMs: 100
+- extendedWaitUntil:
+    visible:
+      id: "feed.story.mine"
+    timeout: 5000
+- assertNotVisible: ".*Свежий пост.*"
+- swipe:
+    start: 50%,35%
+    end: 50%,85%
+    duration: 800
+- extendedWaitUntil:
+    visible: ".*Свежий пост.*"
+    timeout: 6000
+- takeScreenshot: feed-refreshed
