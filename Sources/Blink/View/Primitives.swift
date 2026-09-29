@@ -338,7 +338,10 @@ public struct AnimatedImage: PrimitiveView, Equatable {
 /// по частоте видео, на паузе — нет. Плеером (play/pause, item, звук, AirPlay, PiP) управляет приложение на main.
 /// Размер задаёт .frame(); gravity — как кадр ложится в рамку. Поворот дорожки (`preferredTransform`, кратный 90°:
 /// вертикальное видео камеры) учитывается — и в gravity. Удаление view (и уход сцены) снимает output с item'а и запись.
-/// ponytail: при уходе с переходом призрак без видео — запись снята вместе с элементом; апгрейд — снимать её с призраком.
+/// Все слои одного плеера делят запись, output и последний кадр (решение 5 плана 21): второй слой — оверлей над строкой
+/// ленты — рисует кадр сразу, и на паузе.
+/// ponytail: при уходе с переходом призрак без видео, если плеер не показывает другой слой, — запись снята вместе с
+/// элементом; апгрейд — отпускать её с призраком.
 public struct VideoLayer: PrimitiveView, Equatable {
   public var player: AVPlayer
   public var gravity: VideoGravity
@@ -359,12 +362,16 @@ public struct VideoLayer: PrimitiveView, Equatable {
   }
 }
 
-/// Бокс видео: запись VideoRegistry живёт, пока жив элемент. Удаление элемента снимает её в `willFree`; уход всей
-/// сцены `willFree` не зовёт (ElementStore рушится целиком) — тогда её снимает `deinit` (решение I1 ревью Task 4).
-/// `remove` идемпотентен и потокобезопасен: deinit бывает на любом треде, output с item'а снимает main.
+/// Бокс видео: элемент держит ссылку на запись VideoRegistry своего плеера (счётчик слоёв, решение 5 плана 21) и плеер.
+/// Удаление элемента отпускает её в `willFree` (id 0 — отпущено); уход всей сцены `willFree` не зовёт (ElementStore
+/// рушится целиком) — тогда её отпускает `deinit` (решение I1 ревью Task 4). `remove` потокобезопасен: deinit бывает на
+/// любом треде, output с item'а снимает main.
 final class VideoBox: ElementBox {
   var id: UInt32 = 0
   var player: AVPlayer?
-  override func willFree() { VideoRegistry.shared.remove(id) }
+  override func willFree() {
+    VideoRegistry.shared.remove(id)
+    id = 0
+  }
   deinit { VideoRegistry.shared.remove(id) }
 }

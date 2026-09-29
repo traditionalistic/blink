@@ -173,7 +173,7 @@ public enum DisplayListBuilder {
         if video {
           // Видео (решение 4 плана 17): вне экрана кадры не тянутся; на экране — новый кадр на время показа.
           guard visible else { break }
-          list.videos.append(id)
+          if !list.videos.contains(id) { list.videos.append(id) }   // слои одного плеера делят id — опрос один
           resolved = images.videos.resolve(id, time: time)
         } else {
           // ponytail: размер декода (maxPixel) не учитывает масштаб трансформа — увеличенная картинка мылится.

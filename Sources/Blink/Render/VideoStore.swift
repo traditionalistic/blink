@@ -8,10 +8,12 @@ import os   // Logger: строковый литерал OSLogMessage требу
 /// вписать целиком по центру (как `resizeAspect`).
 public enum VideoGravity: Sendable { case fill, fit }
 
-/// Процесс-глобальный реестр видео (решение 4 плана 17), как ImageRegistry: id выдаётся на UIActor при появлении
-/// `VideoLayer`, запись держит `AVPlayerItemVideoOutput` на текущем item'е плеера.
+/// Процесс-глобальный реестр видео (решение 4 плана 17), как ImageRegistry: запись — на `AVPlayer` (решение 5 плана 21),
+/// id выдаётся на UIActor первому `VideoLayer` плеера, остальные его слои (строка ленты и оверлей pinch-zoom, в той же
+/// сцене или в другой) получают тот же id. Запись держит один `AVPlayerItemVideoOutput` на текущем item'е плеера и один
+/// последний кадр — второй слой рисует его сразу, и на паузе.
 /// Владение:
-/// - запись заводит и снимает UIActor (`add`/`remove`);
+/// - запись заводит и снимает UIActor (`add`/`remove`, счётчик слоёв: снимается с последним);
 /// - output создаёт, прикрепляет к item'у и снимает main (`AVPlayer` и `AVPlayerItem` — `@MainActor`); смену
 ///   `currentItem` main ловит KVO и ставит новый output (nil item — нет output'а). Render thread видит output вместе
 ///   с поворотом дорожки (`preferredTransform`, решение I2 ревью Task 4): публикуются, когда поворот загружен;
@@ -25,6 +27,9 @@ public final class VideoRegistry: Sendable {
   public static let shared = VideoRegistry()
 
   private struct Entry {
+    let player: ObjectIdentifier
+    /// Сколько `VideoLayer` показывают плеер.
+    var refs = 1
     var output: AVPlayerItemVideoOutput?
     /// Поворот дорожки в четвертях оборота по часовой (0–3).
     var turns: UInt8 = 0
@@ -34,6 +39,8 @@ public final class VideoRegistry: Sendable {
   }
   private struct State {
     var entries: [UInt32: Entry] = [:]
+    /// Запись плеера. Пока она есть, плеер жив (его держит бокс слоя) — адрес не переиспользован.
+    var ids: [ObjectIdentifier: UInt32] = [:]
     var nextID: UInt32 = 0
   }
   private let state = Mutex(State())
@@ -47,9 +54,9 @@ public final class VideoRegistry: Sendable {
   /// Output записи id; nil — записи нет или у плеера нет item'а. Любой тред.
   public func output(_ id: UInt32) -> AVPlayerItemVideoOutput? { state.withLock { $0.entries[id]?.output } }
 
-  /// Output записи id и поворот его дорожки (render thread).
-  func source(_ id: UInt32) -> (output: AVPlayerItemVideoOutput, turns: UInt8)? {
-    state.withLock { s in s.entries[id].flatMap { e in e.output.map { ($0, e.turns) } } }
+  /// Output записи id, поворот его дорожки и последний выданный кадр (render thread).
+  func source(_ id: UInt32) -> (output: AVPlayerItemVideoOutput, turns: UInt8, last: VideoFrame?)? {
+    state.withLock { s in s.entries[id].flatMap { e in e.output.map { ($0, e.turns, e.last) } } }
   }
 
   /// Последний кадр, выданный output'ом записи id (render thread: первый показ видео этим store).
@@ -63,22 +70,35 @@ public final class VideoRegistry: Sendable {
   /// Есть ли запись id (тесты: удаление view снимает запись).
   public func contains(_ id: UInt32) -> Bool { state.withLock { $0.entries[id] != nil } }
 
-  /// UIActor: запись для плеера → id; output прикрепит main.
+  /// UIActor: слой плеера → id его записи. Запись уже есть — тот же id, output и кадр; новую прикрепит к item'у main.
   func add(_ player: AVPlayer) -> UInt32 {
-    let id = state.withLock { s in
+    let key = ObjectIdentifier(player)
+    let (id, new) = state.withLock { s -> (UInt32, Bool) in
+      if let id = s.ids[key] {
+        s.entries[id]!.refs += 1
+        return (id, false)
+      }
       precondition(s.nextID < ImagePayload.maxID, "VideoRegistry переполнен")   // id — в битах payload'а картинки
       s.nextID += 1
-      s.entries[s.nextID] = Entry()
-      return s.nextID
+      s.entries[s.nextID] = Entry(player: key)
+      s.ids[key] = s.nextID
+      return (s.nextID, true)
     }
-    Task { @MainActor in self.attach(id, player) }
+    if new { Task { @MainActor in self.attach(id, player) } }
     return id
   }
 
-  /// Любой тред (UIActor при удалении элемента, deinit бокса при уходе сцены): запись уходит сразу (render thread больше
-  /// не тянет кадры), output снимет с item'а main. Повторный remove того же id — ничего.
+  /// Любой тред (UIActor при удалении элемента, deinit бокса при уходе сцены): слой отпускает запись, один раз на `add`.
+  /// Последний — запись уходит сразу (render thread больше не тянет кадры), output снимет с item'а main. Нет записи — ничего.
   func remove(_ id: UInt32) {
-    guard let entry = state.withLock({ $0.entries.removeValue(forKey: id) }) else { return }
+    guard let entry = state.withLock({ s -> Entry? in
+      guard s.entries[id] != nil else { return nil }
+      s.entries[id]!.refs -= 1
+      guard s.entries[id]!.refs == 0 else { return nil }
+      let e = s.entries.removeValue(forKey: id)!
+      s.ids[e.player] = nil
+      return e
+    }) else { return }
     changes.add(1, ordering: .releasing)
     if let link = entry.link { Task { @MainActor in link.detach() } }
   }
@@ -180,7 +200,8 @@ struct VideoFrame: @unchecked Sendable {
 /// Видео на render thread (решение 4 плана 17). Владеет ImageStore, только render thread.
 /// Видимое видео на кадре: `itemTime(forHostTime:)` на время показа → `hasNewPixelBuffer` → `copyPixelBuffer` (BGRA) →
 /// `CVMetalTextureCache` → MTLTexture в слоте TextureTable. Нового кадра нет — рисуется прежний; прежнего у этого store
-/// нет (новый Renderer, кадр отпущен вне экрана) — последний выданный кадр из реестра (`VideoRegistry.last`, F4).
+/// нет (новый Renderer, кадр отпущен вне экрана) — последний выданный кадр из реестра (`VideoRegistry.last`, F4); он же,
+/// когда новый кадр общего output'а забрал store другой сцены над тем же плеером (решение 5 плана 21).
 /// Опрос — один на видео за построенный кадр (аудит PA1): `hasNewFrame` вытянутое откладывает (`pulled`), `resolve`
 /// того же кадра берёт оттуда.
 /// Слот на каждый новый кадр — свежий, прежний отставляется (`TextureTable.retire`): argument buffer без версий, и
@@ -311,16 +332,19 @@ final class VideoStore {
     return time > 0 ? pull(id, time) : nil
   }
 
-  /// Опрос output'а видео id на время показа `time`: новый кадр (запомнен в реестре как последний) или nil.
+  /// Опрос output'а видео id на время показа `time`: новый кадр (запомнен в реестре как последний) или nil. Output один
+  /// на плеер (решение 5 плана 21) и выдаёт кадр одному store — тому, что спросил первым; store другой сцены над тем же
+  /// плеером берёт его последним кадром записи, когда тот не тот, что показан, — на своём опросе, до vsync позже.
   private func pull(_ id: UInt32, _ time: Double) -> VideoFrame? {
-    guard let (o, turns) = registry.source(id) else { return nil }
+    guard let (o, turns, last) = registry.source(id) else { return nil }
     let t = o.itemTime(forHostTime: time)
-    guard o.hasNewPixelBuffer(forItemTime: t), let pb = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) else {
-      return nil
+    if o.hasNewPixelBuffer(forItemTime: t), let pb = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
+      let f = VideoFrame(buffer: pb, turns: turns)
+      registry.keep(id, from: o, f)
+      return f
     }
-    let f = VideoFrame(buffer: pb, turns: turns)
-    registry.keep(id, from: o, f)
-    return f
+    guard let last, last.buffer !== frames[id]?.buffer else { return nil }
+    return last
   }
 
   private func show(_ id: UInt32, _ f: VideoFrame) {

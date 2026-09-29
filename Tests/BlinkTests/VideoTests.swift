@@ -45,7 +45,7 @@ private func makeVideo(width: Int = 64, height: Int = 64, transform: CGAffineTra
 }
 
 /// 64×64: кадры 0–7 (0…0.267 с) сплошь красные, 8–14 — синие.
-private let video = Task { try await makeVideo { k, _, _ in k < 8 ? red : blue } }
+let video = Task { try await makeVideo { k, _, _ in k < 8 ? red : blue } }
 
 /// Дорожка 64×32, повёрнутая на `degrees` по часовой (как вертикальное видео камеры iPhone): левая половина красная,
 /// правая верхняя четверть синяя, правая нижняя — зелёная (отличает поворот от отражения).
@@ -56,7 +56,7 @@ private func rotatedVideo(_ degrees: Double) async throws -> URL {
 }
 
 /// Ждёт (≤ 3 с), пока условие не станет истинным.
-@MainActor private func until(_ cond: () throws -> Bool) async rethrows -> Bool {
+@MainActor func until(_ cond: () throws -> Bool) async rethrows -> Bool {
   for _ in 0..<300 {
     if try cond() { return true }
     try? await Task.sleep(for: .milliseconds(10))
@@ -151,7 +151,7 @@ private struct MediaRow: View, Equatable {
   }
 }
 
-/// Видео-тесты делят процесс-глобальный VideoRegistry (версия реестра общая): последовательно, иначе чужие
+/// Видео-тесты (и расширение в VideoHandoffTests) делят процесс-глобальный VideoRegistry (версия реестра общая): последовательно, иначе чужие
 /// add/remove ломают ожидания тишины на паузе (ревью Task 4, M2).
 @MainActor @Suite(.serialized) struct VideoTests {
   /// Решение 4 плана 17: играющее видео — квад со слотом, текстура — кадр 64×64 из pixel buffer'а; `.fill` срезает лишнее

@@ -68,7 +68,8 @@ public struct DisplayList: Sendable {
   /// Ближайшая смена кадра анимированных картинок этого кадра (время показа, решение 3 плана 17); ∞ — их нет.
   /// SnapshotSource перестраивает кадр, когда время показа до неё дошло.
   public var nextImageFrame = Double.infinity
-  /// Видео этого кадра (id VideoRegistry, решение 4 плана 17): SnapshotSource спрашивает их о новом кадре на каждом vsync.
+  /// Видео этого кадра (id VideoRegistry, решение 4 плана 17; без повторов — слои одного плеера делят id): SnapshotSource
+  /// спрашивает их о новом кадре на каждом vsync.
   public internal(set) var videos: ContiguousArray<UInt32> = []
   /// Таблица градиентов snapshot'а (решение 4 плана 19): ссылка, шейдеру — буфером стопов.
   /// `RectInstance.style` — id в ней.
