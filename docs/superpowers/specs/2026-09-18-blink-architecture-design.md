@@ -27,7 +27,8 @@ AsyncDisplayKit: main thread не считает ничего. В отличие
 
 Что отложено во v2: ввод текста, macOS, инкрементальные GPU-буферы, полный
 Environment, параллельный layout и shaping; расписания `TimelineView`, кроме
-`.animation` (`.periodic`, `.everyMinute`, `.explicit`), и `context.cadence`.
+`.animation` (`.periodic`, `.everyMinute`, `.explicit`), и `context.cadence`; сон цикла при видео на паузе (KVO
+`timeControlStatus`) и адаптивная частота display link'а (§3.1).
 Rounded clip — сделан аналитически (SDF, план 11), не отложен. Opacity-группы,
 blur и материал подложки — сделаны слоями кадра (offscreen-текстуры, план 12).
 
@@ -82,7 +83,7 @@ retain нескольких буферов. Render thread никогда не т
 
 Если UIActor не успел к кадру, render thread рисует предыдущий snapshot с новым
 scroll offset. Пропуск layout не роняет fps скролла. Если snapshot и offsets не
-изменились, кадр не рисуется вообще.
+изменились, кадр не рисуется вообще, а после 4 таких колбэков display link засыпает (§3.1).
 
 **Замыкание за `Mutex` (план 21, задача 11a).** `Mutex<Value>.withLock` отдаёт телу `inout Value`, а `Value` —
 генерик. Если `Value` — функциональный тип (`(@Sendable () -> Void)?`), чтение `withLock { $0 }` переводит хранимое
@@ -94,6 +95,47 @@ $0.call = f }`, чтение — `withLock { $0 }.call` (структура с �
 перевода; 0 аллокаций на чтение, а `withLock { $0.call }` — thunk на каждое чтение через генерик `Result`). Тесты —
 глубина вызова не растёт за 1000 чтений (`frameHookCallDepthDoesNotGrowWithFrames`,
 `mirrorObserverCallDepthDoesNotGrowWithPublishes`).
+
+### 3.1. Сон цикла и счётчики кадров (план 23)
+
+**Покой.** Колбэк display link'а пустой, если кадр не строился (`nextFrame` → false), источник в покое
+(`FrameSource.isIdle`: у `SnapshotSource` — анимаций нет, в прошлом DisplayList нет видео и тикающих картинок: GIF,
+проявление) и декода в полёте нет (`ImageStore.isDecoding`: сначала очередь, потом inbox — воркер кладёт итог в inbox
+раньше, чем уходит из очереди). После 4 пустых колбэков подряд render thread ставит `link.isPaused = true`. Чужой
+`FrameSource` по умолчанию не в покое (`isIdle` false) — он не спит, как и раньше.
+
+**Будильник.** `FrameLoop.wake()` — с любого потока, после публикации изменения. Будят: `SnapshotSource.publish`,
+включение анимаций (`setAnimating` false → true), запись `ScrollOffsets`, поменявшая таблицу (смещение, фаза, удаление —
+с main без UIActor), новый scale (`setContentsScale`) и размер drawable (`layoutSubviews`); новый цикл (attach)
+стартует бодрым. Источник получает будильник в `start()` (`FrameSource.onWake`; слот за `Mutex` — поле структуры, как
+хук кадра; `ScrollOffsets` получает тот же). Слот один: новый цикл забирает его у прежнего, остановленный будильники
+игнорирует. Декод будильника не ставит: пока он в полёте, цикл не засыпает, а номер кадра, от которого считается
+свежесть запроса, растёт только на построенных кадрах.
+
+**Пробуждение не теряется** (`LinkNap`). Будящий: seqCst-инкремент счётчика пробуждений, потом seqCst-чтение `asleep`.
+Render thread: счётчик — в начале колбэка, потом состояние (nextFrame, покой); решив спать — `asleep = true` и
+перечитывание счётчика (оба seqCst). Пара Деккера: хотя бы одна сторона видит запись другой. Счётчик сдвинулся — паузы
+нет; будящий увидел сон — ставит снятие паузы блоком в run loop render thread'а (`CFRunLoopPerformBlock` +
+`CFRunLoopWakeUp`), и блок выполнится после текущего колбэка. Инкремент, попавший в чтение в начале колбэка, делает
+изменение видимым этому колбэку (release/acquire). Паузу ставит и снимает только render thread. Кадр с изменением — на
+следующем vsync после будильника: на симуляторе (60 Гц) задержка от смены `@State` до кадра — 13 мс, как у бодрого
+цикла.
+
+**Фон.** Host на `didEnterBackground` зовёт `suspend()`: колбэк, заставший флаг, ставит паузу и кадр не строит (GPU в
+фоне не трогаем), будильники не будят. `willEnterForeground` → `resume()`: снятие паузы и кадр со всем, что сцена
+опубликовала за фон. Только для цикла, прицепленного этим host'ом.
+
+**Счётчики `FrameStats`** — монотонные, окно fps их не режет: `callbackCount` (все колбэки, и пустые), `presentedCount`
+(кадры, отданные на показ), `missedCount` (хук кадра заказал commit под время t, а к следующему колбэку commit под t не
+отметился — UIActor не успел), `lateCount` (показан позже полупериода или выброшен; только при
+`FrameLoop.measuresPresentation`, в SDK устройства). Стадии `.gpu` (время command buffer'а на GPU) и `.hop` (vsync →
+начало vsync-commit'а на UIActor). Замеры — `TimelineCadenceBenchmark`: `idle wakeups` (колбэков за 1 с покоя на
+экране; симулятор: 61 → 0), `wake latency` (смена `@State` → кадр; ≤ 2 кадров, на устройстве ≤ 17 мс), каденс
+`TimelineView` после сна.
+
+ponytail: видео в DisplayList держит цикл бодрым и на паузе плеера; активная `TimelineView` с `minimumInterval` — тоже
+(колбэки на каждом vsync, UIActor будится по сроку). Отложено: KVO `timeControlStatus` плеера и адаптивная частота
+(`preferredFrameRateRange` по сроку следующего кадра).
 
 ## 4. RenderTree: модель данных
 

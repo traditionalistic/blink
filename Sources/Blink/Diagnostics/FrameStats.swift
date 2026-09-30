@@ -62,6 +62,9 @@ public struct FrameStats: Sendable {
     samples[stage.rawValue][0..<min(counts[stage.rawValue], FrameStats.window)].max() ?? 0
   }
 
+  /// Когда отдан на показ последний кадр (`frameCompleted`), 0 — кадров не было: задержка пробуждения (решение 5 плана 23).
+  var lastFrameTime: Double { presentedCount > 0 ? frameTimes[(presentedCount - 1) % FrameStats.window] : 0 }
+
   public var fps: Double {
     let n = min(presentedCount, FrameStats.window)
     guard n >= 2 else { return 0 }

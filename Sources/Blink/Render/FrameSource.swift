@@ -33,4 +33,15 @@ public protocol FrameSource: AnyObject, Sendable {
   /// (на экране остаётся предыдущий).
   func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool
   var clearColor: RGBA { get }
+  /// Render thread, после `nextFrame`, вернувшего false (решение 4 плана 23): пока источник не изменят, кадры ему не
+  /// нужны — цикл может уснуть. Уснувший будит только будильник `onWake`: источник зовёт его на каждое видимое изменение.
+  /// По умолчанию false — источник без будильника получает колбэк на каждый vsync, как раньше.
+  var isIdle: Bool { get }
+  /// `FrameLoop.start()`: будильник цикла; звать после того, как изменение опубликовано. По умолчанию не хранится.
+  func onWake(_ wake: @escaping @Sendable () -> Void)
+}
+
+extension FrameSource {
+  public var isIdle: Bool { false }
+  public func onWake(_ wake: @escaping @Sendable () -> Void) {}
 }

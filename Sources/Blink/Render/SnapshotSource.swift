@@ -25,6 +25,7 @@ import Synchronization
 /// (VideoStore опрашивает реестр в `hasNewFrame` и сборке кадра) и `hit` → `scrollOffsets`, обратного нет: реестр под
 /// своим замком чужих не берёт. `latest` и `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются
 /// сразу; сам хук зовётся вне всех замков. Замок счётчиков FrameLoop (`FrameContext.stats`) — тоже один, до `latest`.
+/// Будильник FrameLoop'а (`wake`, решение 4 плана 23) — так же: берётся один и зовётся вне замков.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render {
     var list = DisplayList(); var last: UInt64 = 0
@@ -48,6 +49,9 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// (задача 11a, см. `MirrorObserver` в Scene.swift).
   private struct FrameHook { var call: (@Sendable (Double) -> Bool)? }
   private let frameHook = Mutex(FrameHook())
+  /// Будильник FrameLoop'а (решение 4 плана 23): publish и включение анимаций; тот же — у `scrollOffsets`.
+  private struct Wake { var call: (@Sendable () -> Void)? }
+  private let wake = Mutex(Wake())
   /// Решение 1 плана 23 (биты Double): `committed` — время кадра последнего commit'а сцены, тихого или с публикацией
   /// (пишет UIActor); `ordered` — под какое время хук заказал кадр на прошлом `nextFrame`, 0 — не заказывал (только
   /// render thread). Заказ под t, а к следующему колбэку `committed < t` — пропуск.
@@ -104,7 +108,17 @@ public final class SnapshotSource: FrameSource, Sendable {
 
   /// Публикует только `Scene.commit()`: generation обязан расти монотонно, иначе render thread либо пропустит
   /// кадр, либо нарисует snapshot, которого в дереве не было.
-  func publish(_ s: FrameSnapshot) { latest.withLock { $0 = s } }
+  func publish(_ s: FrameSnapshot) {
+    latest.withLock { $0 = s }
+    wakeLoop()
+  }
+
+  public func onWake(_ f: @escaping @Sendable () -> Void) {
+    wake.withLock { $0.call = f }
+    scrollOffsets.onChange(f)
+  }
+
+  private func wakeLoop() { wake.withLock { $0 }.call?() }
 
   /// Кого звать на vsync, пока setAnimating(true): Scene ставит себя в init. Зовётся только с известным временем
   /// (`FrameContext.nextFrameTime > 0`; 0 — headless). Возвращает, заказан ли кадр: false (сцене до этого времени
@@ -114,8 +128,11 @@ public final class SnapshotSource: FrameSource, Sendable {
   func onFrame(_ f: (@Sendable (Double) -> Bool)?) { frameHook.withLock { $0.call = f } }
 
   /// UIActor (Scene.commit): идут ли анимации. Releasing: всё, что сцена опубликовала до этого (срок пробуждения
-  /// vsync'а), видно render thread'у, прочитавшему флаг в nextFrame (acquiring).
-  func setAnimating(_ on: Bool) { animating.store(on, ordering: .releasing) }
+  /// vsync'а), видно render thread'у, прочитавшему флаг в nextFrame (acquiring). Включение будит цикл (решение 4
+  /// плана 23): уснувший не звал бы хук кадра.
+  func setAnimating(_ on: Bool) {
+    if !animating.exchange(on, ordering: .releasing) && on { wakeLoop() }
+  }
 
   /// Просит ли сцена кадры (тесты).
   var isAnimating: Bool { animating.load(ordering: .relaxed) }
@@ -125,6 +142,13 @@ public final class SnapshotSource: FrameSource, Sendable {
 
   /// Время кадра последнего commit'а сцены.
   var committedFrameTime: Double { Double(bitPattern: committed.load(ordering: .acquiring)) }
+
+  /// Render thread (решение 4 плана 23): анимаций нет, в прошлом DisplayList нет видео и тикающих картинок (GIF,
+  /// затухание) — остальное (publish, анимации, скроллы) будит цикл само.
+  public var isIdle: Bool {
+    !animating.load(ordering: .acquiring)
+      && render.withLock { $0.list.videos.isEmpty && $0.list.nextImageFrame == .infinity }
+  }
 
   public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
     // Пропуск — до нового заказа: судим, успел ли commit к этому колбэку, а не к концу вызова хука.

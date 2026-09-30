@@ -17,40 +17,54 @@ public final class ScrollOffsets: Sendable {
     var version: UInt64 = 0
   }
   private let state = Mutex(State())
+  /// Будильник FrameLoop'а (решение 4 плана 23): после записи, поменявшей таблицу, — уснувший цикл перерисует кадр по
+  /// новой версии. Ставит `SnapshotSource.onWake`. Полем структуры — как хук кадра у SnapshotSource.
+  private struct Wake { var call: (@Sendable () -> Void)? }
+  private let wake = Mutex(Wake())
 
   public init() {}
+
+  func onChange(_ f: @escaping @Sendable () -> Void) { wake.withLock { $0.call = f } }
+
+  /// Будит цикл, если таблица поменялась (вне замка таблицы); возвращает `changed`.
+  private func woke(_ changed: Bool) -> Bool {
+    if changed { wake.withLock { $0 }.call?() }
+    return changed
+  }
 
   /// Main: смещение UIScrollView и накопленная поправка, которую он уже применил. true — запись изменилась.
   @discardableResult
   public func set(_ id: UInt32, _ o: SIMD2<Double>, shift: SIMD2<Double> = .zero) -> Bool {
-    state.withLock { s in
+    woke(state.withLock { s in
       let old = s.byID[id]
       guard old?.offset != o || old?.shift != shift else { return false }
       s.byID[id] = Entry(offset: o, shift: shift, phase: old?.phase ?? .idle)
       s.version &+= 1
       return true
-    }
+    })
   }
 
   /// Main: фаза прокрутки скролла (решение 2 плана 19). Записи смещения ещё нет (main не завёл UIScrollView) — ничего.
   /// true — фаза сменилась.
   @discardableResult
   public func setPhase(_ id: UInt32, _ phase: ScrollPhase) -> Bool {
-    state.withLock { s in
+    woke(state.withLock { s in
       guard let old = s.byID[id]?.phase, old != phase else { return false }
       s.byID[id]?.phase = phase
       s.version &+= 1
       return true
-    }
+    })
   }
 
   public func phase(_ id: UInt32) -> ScrollPhase? { state.withLock { $0.byID[id]?.phase } }
 
   /// Скролл удалён из дерева (Scene по RenderTree.freedScrollIDs).
   public func remove(_ id: UInt32) {
-    state.withLock { s in
-      if s.byID.removeValue(forKey: id) != nil { s.version &+= 1 }
-    }
+    _ = woke(state.withLock { s in
+      guard s.byID.removeValue(forKey: id) != nil else { return false }
+      s.version &+= 1
+      return true
+    })
   }
 
   public var version: UInt64 { state.withLock { $0.version } }

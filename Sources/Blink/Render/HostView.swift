@@ -136,6 +136,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextField.textDidBeginEditingNotification, object: nil)
     nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextView.textDidBeginEditingNotification, object: nil)
+    // Фон (решение 4 плана 23): цикл засыпает, GPU не трогаем; на возврате — кадр со свежим состоянием.
+    nc.addObserver(self, selector: #selector(didEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    nc.addObserver(self, selector: #selector(willEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
     keyboardTracker.isHidden = true
     keyboardTracker.translatesAutoresizingMaskIntoConstraints = false
     addSubview(keyboardTracker)
@@ -178,10 +181,18 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   open override func layoutSubviews() {
     super.layoutSubviews()
     let s = metalLayer.contentsScale
-    metalLayer.drawableSize = CGSize(width: bounds.width * s, height: bounds.height * s)
+    let size = CGSize(width: bounds.width * s, height: bounds.height * s)
+    let resized = metalLayer.drawableSize != size
+    metalLayer.drawableSize = size
     loop?.setContentsScale(s)
+    if resized { loop?.wake() }   // новый drawable — уснувший цикл просыпается (решение 4 плана 23)
     keyboardGuideDidChange(keyboardTracker.frame)
   }
+
+  /// Цикл, прицепленный этим host'ом, спит до возврата из фона; будильники его не будят (решение 4 плана 23).
+  @objc private func didEnterBackground() { loop?.suspend() }
+
+  @objc private func willEnterForeground() { loop?.resume() }
 
   /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop. Ввод прошлой сцены отцепляется:
   /// её UIScrollView убираются (смещения остаются в ScrollOffsets и вернутся при следующем attach(scene:)).

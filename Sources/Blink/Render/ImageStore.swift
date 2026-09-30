@@ -156,6 +156,12 @@ public final class ImageStore: @unchecked Sendable {
     }
   }
 
+  /// Декод в полёте или его итог ещё не забран (решение 4 плана 23): FrameLoop не спит — следующая сборка кадра заберёт
+  /// итог, будильник декоду не нужен. Сначала очередь, потом inbox: воркер кладёт итог в inbox раньше, чем уходит из
+  /// очереди, — итог, увидев пустую очередь, не проскочить. Номер кадра во сне не растёт, так что свежесть запроса
+  /// (`DecodeQueue.staleFrames`) от сна не зависит.
+  var isDecoding: Bool { queue.isBusy || !inbox.isEmpty }
+
   /// Начало сборки кадра (SnapshotSource, перед DisplayListBuilder): номер кадра, возврат отставленных слотов,
   /// вытеснение сверх бюджета и резерва слотов, отставленные кадры видео.
   func beginFrame() {
@@ -299,6 +305,8 @@ final class DecodeInbox: Sendable {
 
   func post(_ id: ImageID, _ o: DecodeQueue.Outcome) { items.withLock { $0.append((id, o)) } }
 
+  var isEmpty: Bool { items.withLock { $0.isEmpty } }
+
   /// Забрать всё; пустой inbox не аллоцирует.
   func take() -> [(ImageID, DecodeQueue.Outcome)] {
     items.withLock { l in
@@ -351,6 +359,9 @@ final class DecodeQueue: Sendable {
   func touch(_ id: ImageID, frame: UInt64) {
     state.withLock { s in if s.wanted[id] != nil { s.wanted[id] = frame } }
   }
+
+  /// Воркер ещё работает (декодирует или разбирает стек).
+  var isBusy: Bool { state.withLock { $0.running > 0 } }
 
   /// Render thread: номер строящегося кадра — от него считается свежесть запросов.
   func advance(to frame: UInt64) { state.withLock { $0.frame = frame } }

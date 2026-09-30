@@ -1,7 +1,71 @@
+import Synchronization
+
+/// Сон display link'а (решение 4 плана 23): после `idleCallbacks` пустых колбэков подряд render thread ставит паузу,
+/// будит `wake()` с любого потока. Протокол без Metal и часов: FrameLoop исполняет его решения (`isPaused`), тесты
+/// гоняют его напрямую.
+///
+/// Будильник не теряется. Будящий сначала публикует изменение, потом зовёт `wake()`: seqCst-инкремент `wakes`, затем
+/// seqCst-чтение `asleep`. Render thread читает `wakes` в начале колбэка (`enter`), потом — состояние (nextFrame, покой),
+/// и, решив спать, пишет `asleep = true` и перечитывает `wakes` (оба seqCst). Это пара Деккера: в едином порядке
+/// seqCst-операций хотя бы одна сторона видит запись другой. Перечитывание видит инкремент — паузы нет. Будящий видит
+/// `asleep` — ставит в run loop render thread'а снятие паузы; тред один, так что блок выполнится после текущего колбэка,
+/// то есть после паузы. Инкремент, попавший уже в чтение `enter`, синхронизирует публикацию с колбэком (release/acquire
+/// по `wakes`): его изменение колбэк увидел сам и от него не уснул бы. Оба увидели — лишнее снятие паузы безвредно.
+final class LinkNap: Sendable {
+  static let idleCallbacks = 4
+  private let wakes = Atomic<UInt64>(0)
+  private let asleep = Atomic<Bool>(false)
+  private let suspended = Atomic<Bool>(false)
+  /// Пустых колбэков подряд — только render thread; атомик — ради Sendable.
+  private let idleRun = Atomic<Int>(0)
+
+  /// Render thread, начало колбэка: счётчик будильников, от которого судить о покое; nil — цикл в фоне: поставить паузу,
+  /// кадр не строить.
+  func enter() -> UInt64? {
+    suspended.load(ordering: .sequentiallyConsistent) ? nil : wakes.load(ordering: .sequentiallyConsistent)
+  }
+
+  /// Render thread, после `nextFrame`: `idle` — кадр не строился и источнику кадры не нужны; `seen` — из `enter`.
+  /// true — поставить паузу.
+  func leave(idle: Bool, seen: UInt64) -> Bool {
+    guard idle else {
+      idleRun.store(0, ordering: .relaxed)
+      return false
+    }
+    let run = idleRun.load(ordering: .relaxed) + 1
+    idleRun.store(run, ordering: .relaxed)
+    guard run >= LinkNap.idleCallbacks else { return false }
+    asleep.store(true, ordering: .sequentiallyConsistent)
+    guard wakes.load(ordering: .sequentiallyConsistent) == seen else {   // будильник после начала колбэка
+      asleep.store(false, ordering: .sequentiallyConsistent)
+      idleRun.store(0, ordering: .relaxed)
+      return false
+    }
+    return true
+  }
+
+  /// Любой поток, после публикации изменения. true — цикл спит: поставить `unpause` в run loop render thread'а.
+  func wake() -> Bool {
+    wakes.add(1, ordering: .sequentiallyConsistent)
+    return asleep.load(ordering: .sequentiallyConsistent) && !suspended.load(ordering: .relaxed)
+  }
+
+  /// Render thread (блок будильника или возврата из фона). true — снять паузу; в фоне — нет.
+  func unpause() -> Bool {
+    guard !suspended.load(ordering: .sequentiallyConsistent) else { return false }
+    idleRun.store(0, ordering: .relaxed)
+    asleep.store(false, ordering: .sequentiallyConsistent)
+    return true
+  }
+
+  /// Фон и остановка: будильники не будят до `resume`.
+  func suspend() { suspended.store(true, ordering: .sequentiallyConsistent) }
+  func resume() { suspended.store(false, ordering: .sequentiallyConsistent) }
+}
+
 #if canImport(UIKit)
 import QuartzCore
 import Metal
-import Synchronization
 
 /// Владеет render thread. Delegate CAMetalDisplayLink вызывается на этом треде.
 public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
@@ -27,6 +91,10 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private let statsBox: StatsBox
   private var link: CAMetalDisplayLink?
   let thread: RenderThread   // internal: тесты проверяют join после stop()
+  /// Сон display link'а в покое и в фоне (решение 4 плана 23).
+  private let nap = LinkNap()
+  /// Link, поставленный на паузу, — для снятия её из блока будильника. Только render thread: `link` пишет main.
+  private var pausedLink: CAMetalDisplayLink?
 
   /// Процесс-уникальный счётчик FrameLoop (пункт 1 фикс-волны): не ObjectIdentifier — адрес освобождённого
   /// FrameLoop переиспользуется, и SnapshotSource обманулся бы, приняв новый loop за старый.
@@ -68,13 +136,49 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   /// Только main thread, рядом с записью `layer.contentsScale` (`BlinkHostView.didMoveToWindow`/`layoutSubviews`):
-  /// render thread сам это свойство не читает.
-  public func setContentsScale(_ s: CGFloat) { scaleBits.store(Float(s).bitPattern, ordering: .relaxed) }
+  /// render thread сам это свойство не читает. Новый scale будит цикл.
+  public func setContentsScale(_ s: CGFloat) {
+    let bits = Float(s).bitPattern
+    if scaleBits.exchange(bits, ordering: .relaxed) != bits { wake() }
+  }
+
+  /// Любой поток, после того как изменение опубликовано: уснувший цикл просыпается к следующему vsync'у (решение 4
+  /// плана 23). Бодрому — два атомика, без аллокаций.
+  public func wake() {
+    guard nap.wake() else { return }
+    // ponytail: CFRunLoopPerformBlock копирует блок в кучу — аллокация на пробуждение из сна, не на кадр.
+    thread.perform { [weak self] in self?.unpause() }
+  }
+
+  /// Фон (`BlinkHostView` на didEnterBackground): колбэк, заставший флаг, ставит паузу и не строит кадр (GPU в фоне не
+  /// трогаем), будильники не будят до `resume()`. Любой поток.
+  public func suspend() { nap.suspend() }
+
+  /// Возврат из фона: снять паузу — кадр со всем, что опубликовано за фон. Main thread, как start/stop.
+  public func resume() {
+    guard link != nil else { return }   // не стартовал или остановлен
+    nap.resume()
+    thread.perform { [weak self] in self?.unpause() }
+  }
+
+  /// Render thread: блок будильника.
+  private func unpause() {
+    if nap.unpause() { pausedLink?.isPaused = false }
+  }
+
+  /// Render thread.
+  private func pause(_ link: CAMetalDisplayLink) {
+    pausedLink = link
+    link.isPaused = true
+  }
 
   public func start() {
     guard link == nil else { return }   // повторный start() оставил бы висеть второй display link
     thread.start()
     let runLoop = thread.waitForRunLoop()
+    // Будильник (решение 4 плана 23): источник зовёт его на каждое видимое изменение. Слот один — новый цикл забирает его
+    // у прежнего; остановленный будильники игнорирует. Слабо: цикл сам держит источник.
+    source.onWake { [weak self] in self?.wake() }
     let link = CAMetalDisplayLink(metalLayer: layer)
     link.delegate = self
     link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
@@ -90,6 +194,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
 
   private func teardown(join: Bool) {
     guard let link else { return }              // не стартовали или уже остановлены
+    nap.suspend()                               // будильники остановленному блоков не ставят
     link.remove(from: thread.waitForRunLoop(), forMode: .default)
     self.link = nil
     thread.cancelAndStop(join: join)
@@ -97,6 +202,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
     statsBox.lock.withLock { $0.callbackCount += 1 }
+    guard let seen = nap.enter() else { return pause(link) }   // фон
     let presentation = update.targetPresentationTimestamp
     let d = presentation - lastPresentation
     if lastPresentation > 0, d > 0.002, d < 0.1 {
@@ -108,7 +214,10 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
                                images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval,
                                presentationTime: presentation)
     context.stats = statsBox
-    guard source.nextFrame(into: &frame, context: context) else { return }
+    let built = source.nextFrame(into: &frame, context: context)
+    // Покой (решение 4 плана 23): кадр не строился, источнику кадры не нужны, декодов в полёте нет.
+    if nap.leave(idle: !built && source.isIdle && !renderer.images.isDecoding, seen: seen) { pause(link) }
+    guard built else { return }
     inflight.wait()
     let t0 = CACurrentMediaTime()
     guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
@@ -163,6 +272,13 @@ final class RenderThread: Thread, @unchecked Sendable {
   func waitForRunLoop() -> RunLoop {
     ready.wait(); ready.signal()
     return runLoop!
+  }
+
+  /// Любой поток: выполнить block на этом треде после текущего колбэка (будильник FrameLoop, решение 4 плана 23).
+  func perform(_ block: @escaping @Sendable () -> Void) {
+    _ = waitForRunLoop()   // happens-before для cfLoop
+    CFRunLoopPerformBlock(cfLoop, CFRunLoopMode.defaultMode.rawValue, block)
+    CFRunLoopWakeUp(cfLoop)
   }
 
   /// join == true: возвращается только после выхода треда из main(), ни один колбэк display link

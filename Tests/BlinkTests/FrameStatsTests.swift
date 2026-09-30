@@ -1,4 +1,5 @@
 import Testing
+import Synchronization
 @testable import Blink
 
 @Test func frameStatsAverageP99AndFps() {
@@ -100,4 +101,72 @@ import Testing
   _ = scene.source.nextFrame(into: &frame, context: context)
   #expect(box.lock.withLock { $0.missedCount } == 0)
   #expect(scene.stats.maximum(.hop) > 0)
+}
+
+// MARK: - Решение 4 плана 23: сон display link'а
+
+/// Пауза — после 4 пустых колбэков подряд; колбэк с кадром сбрасывает счёт.
+@Test func napPausesAfterFourIdleCallbacks() {
+  let nap = LinkNap()
+  func callback(idle: Bool) -> Bool { nap.leave(idle: idle, seen: nap.enter()!) }
+  #expect(!callback(idle: true) && !callback(idle: true) && !callback(idle: true))
+  #expect(!callback(idle: false))                                   // кадр: счёт заново
+  #expect(!callback(idle: true) && !callback(idle: true) && !callback(idle: true))
+  #expect(callback(idle: true))
+}
+
+/// Будильник между началом колбэка и решением спать (колбэк его изменения не видел) — паузы нет; будильник уснувшему —
+/// снять паузу; бодрому — ничего.
+@Test func napWakeRacingTheSleepDecisionCancelsIt() {
+  let nap = LinkNap()
+  for _ in 0..<3 { _ = nap.leave(idle: true, seen: nap.enter()!) }
+  let seen = nap.enter()!
+  #expect(!nap.wake())                                              // ещё не спит — снимать нечего
+  #expect(!nap.leave(idle: true, seen: seen))                       // перечитал счётчик — не спит
+  for _ in 0..<3 { _ = nap.leave(idle: true, seen: nap.enter()!) }
+  #expect(nap.leave(idle: true, seen: nap.enter()!))                // уснул
+  #expect(nap.wake())                                               // спит — будильник ставит снятие паузы
+  #expect(nap.unpause())
+  #expect(!nap.wake())
+}
+
+/// Фон: колбэк не строит кадр, будильники не будят; возврат снимает паузу.
+@Test func napIgnoresWakesInBackground() {
+  let nap = LinkNap()
+  nap.suspend()
+  #expect(nap.enter() == nil)
+  #expect(!nap.wake())
+  #expect(!nap.unpause())
+  nap.resume()
+  #expect(nap.unpause())
+  #expect(nap.enter() != nil)
+}
+
+private final class Wakes: Sendable { let count = Atomic(0) }
+
+/// Будильник источника: publish, включение анимаций (не повтор и не выключение), запись ScrollOffsets, поменявшая
+/// таблицу (не повтор той же). Источник без анимаций и тикающих картинок — в покое.
+@Test func snapshotSourceWakesOnVisibleChangesOnly() {
+  let source = SnapshotSource()
+  let wakes = Wakes()
+  source.onWake { wakes.count.add(1, ordering: .relaxed) }
+  var n: Int { wakes.count.load(ordering: .relaxed) }
+  #expect(source.isIdle)
+  source.publish(FrameSnapshot())
+  #expect(n == 1)
+  source.setAnimating(true)
+  #expect(n == 2 && !source.isIdle)
+  source.setAnimating(true)
+  source.setAnimating(false)
+  #expect(n == 2 && source.isIdle)
+  let offsets = source.scrollOffsets
+  offsets.set(7, SIMD2(0, 10))
+  offsets.set(7, SIMD2(0, 10))
+  #expect(n == 3)
+  offsets.setPhase(7, .interacting)
+  offsets.setPhase(7, .interacting)
+  #expect(n == 4)
+  offsets.remove(7)
+  offsets.remove(7)
+  #expect(n == 5)
 }
