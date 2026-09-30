@@ -113,8 +113,9 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// чужой подписчик молча отключил бы анимации сцены.
   func onFrame(_ f: (@Sendable (Double) -> Bool)?) { frameHook.withLock { $0.call = f } }
 
-  /// UIActor (Scene.commit): идут ли анимации.
-  func setAnimating(_ on: Bool) { animating.store(on, ordering: .relaxed) }
+  /// UIActor (Scene.commit): идут ли анимации. Releasing: всё, что сцена опубликовала до этого (срок пробуждения
+  /// vsync'а), видно render thread'у, прочитавшему флаг в nextFrame (acquiring).
+  func setAnimating(_ on: Bool) { animating.store(on, ordering: .releasing) }
 
   /// Просит ли сцена кадры (тесты).
   var isAnimating: Bool { animating.load(ordering: .relaxed) }
@@ -133,7 +134,7 @@ public final class SnapshotSource: FrameSource, Sendable {
     // опубликовать до чтения latest, этот кадр показал бы содержимое на кадр раньше срока, а следующий — то же ещё раз.
     let s = latest.withLock { $0 }
     var order = 0.0
-    if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }).call,
+    if context.nextFrameTime > 0, animating.load(ordering: .acquiring), let f = frameHook.withLock({ $0 }).call,
        f(context.nextFrameTime) {
       order = context.nextFrameTime
     }

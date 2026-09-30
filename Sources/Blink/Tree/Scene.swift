@@ -116,8 +116,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     var hopStart = 0.0
     /// Разбудили, а потребитель время ещё не забрал.
     var woken = false
-    /// Потребитель спит здесь; nil — работает, ещё не запущен или вышел.
-    var parked: UnsafeContinuation<Void, Never>?
+    /// Потребитель спит здесь (true при пробуждении — он спал); nil — работает, ещё не запущен или вышел.
+    var parked: UnsafeContinuation<Bool, Never>?
     /// Задача потребителя; nil — ещё не запущена (запускает первый vsync).
     var consumer: Task<Void, Never>?
   }
@@ -150,7 +150,7 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// (чтобы всё же дотянуться до commitTask) требует macOS 15.4/iOS 18.4, а пакет собирается с macOS 15.0/iOS 18.0.
   /// Кому нужно снять плановый commit досрочно — commitTask?.cancel(): задача проверяет Task.isCancelled перед
   /// commit().
-  deinit { wake.withLock { $0.parked.take() }?.resume() }
+  deinit { wake.withLock { $0.parked.take() }?.resume(returning: true) }
 
   /// Корневая view. Тот же тип → обновление значения (rebuild), другой → замена. Планирует commit.
   /// Реконсиляция идёт здесь, а не в commit'е (он увидит уже чистое дерево), поэтому и стадию .build
@@ -303,7 +303,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// syncScrolls, а смещение, записанное после syncScrolls commit'а, погасившего кадры, добирает он сам
   /// (`publishFrameDemand`).
   public nonisolated func scrollDidChange() {
-    guard Double(bitPattern: wakeDue.load(ordering: .relaxed)) != -.infinity,
+    // seqCst — пара Деккера с publishFrameDemand.
+    guard Double(bitPattern: wakeDue.load(ordering: .sequentiallyConsistent)) != -.infinity,
           !scrollCommitPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
     Task { @UIActor [self] in
       scrollCommitPending.store(false, ordering: .releasing)
@@ -322,22 +323,31 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// и перед парковкой под тем же замком увидит `woken` — и не заснёт. Потребитель сбрасывает `woken` и забирает время
   /// одним взятием замка: vsync до этого коалесцирован, и его время заберётся; после — увидит `woken == false` и
   /// разбудит снова.
+  ///
+  /// `wakeDue` — relaxed: хук зовут, только прочитав `animating == true` с acquire, а конец commit'а пишет `wakeDue`
+  /// до releasing-записи `animating`, так что vsync после включения кадров видит срок, опубликованный вместе с ним, или
+  /// новее, и первый кадр анимации не отсекается старым сроком. Смена срока, пока кадры не выключались (TimelineView с
+  /// minimumInterval → анимация), доходит без этой пары — по когерентности, в худшем случае на vsync позже.
   @discardableResult
   nonisolated func vsync(_ t: Double) -> Bool {
     guard t >= Double(bitPattern: wakeDue.load(ordering: .relaxed)) else { return false }
-    let sleeper = wake.withLock { w -> UnsafeContinuation<Void, Never>? in
+    let sleeper = wake.withLock { w -> UnsafeContinuation<Bool, Never>? in
       w.time = t
       guard !w.woken else { return nil }
       w.woken = true
       w.hopStart = CACurrentMediaTime()   // заводящего vsync'а, не последнего: коалесцированный — тот же долгий хоп
       if w.consumer == nil {
         // Цикл потребителя: спать до vsync'а, commit, снова спать. Сцену держит сильно только на время commit'а, между
-        // кадрами — слабо: сцена освобождается, её deinit будит спящего, и цикл выходит.
+        // кадрами — слабо: сцена освобождается, её deinit будит спящего, и цикл выходит. Не уснул (vsync пришёл, пока
+        // шёл commit: кадр уже опоздал) — продолжение идёт тут же, без новой постановки в очередь, и при commit'ах
+        // дольше кадра потребитель держал бы UIActor подряд: жесты, ввод host'а, задачи приложения голодали бы. Поэтому
+        // сперва уступить очередь; на кадре вовремя (спал, разбудил vsync) задача и так встаёт в её конец.
         w.consumer = Task { @UIActor [weak self] in
           while true {
-            await withUnsafeContinuation { c in
-              guard let self, self.park(c) else { return c.resume() }
+            let slept = await withUnsafeContinuation { c in
+              guard let self, self.park(c) else { return c.resume(returning: false) }
             }
+            if !slept { await Task.yield() }
             guard let self else { return }
             vsyncCommit()
           }
@@ -345,15 +355,18 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
       }
       return w.parked.take()
     }
-    sleeper?.resume()
+    sleeper?.resume(returning: true)
     return true
   }
 
   /// Задача потребителя vsync'ов (internal: тест ждёт её конца после освобождения сцены).
   nonisolated var vsyncConsumer: Task<Void, Never>? { wake.withLock { $0.consumer } }
 
+  /// Потребитель спит (internal: окно счёта бенча хопа — до его новой парковки).
+  nonisolated var isVsyncConsumerParked: Bool { wake.withLock { $0.parked != nil } }
+
   /// Потребитель: уснуть в `parked`. false — уже разбудили (vsync пришёл, пока шёл commit): спать нельзя.
-  private nonisolated func park(_ c: UnsafeContinuation<Void, Never>) -> Bool {
+  private nonisolated func park(_ c: UnsafeContinuation<Bool, Never>) -> Bool {
     wake.withLock { w in
       if w.woken { return false }
       w.parked = c
@@ -583,13 +596,15 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 
   /// Конец commit'а: кадры render thread'у, пока идут анимации или в дереве активная TimelineView (решение 6 плана 6,
   /// 2 плана 22), и когда vsync будит UIActor (решение 3 плана 23). Commit, погасивший кадры на каждом vsync'е,
-  /// добирает скролл, записанный main'ом после его syncScrolls: scrollDidChange тогда commit не заводил. Сначала
-  /// `wakeDue`, потом version под замком ScrollOffsets; main пишет version под тем же замком, потом читает `wakeDue` —
-  /// замок упорядочивает пары: либо здесь видна его version, либо main видит новый `wakeDue` и заводит commit сам.
+  /// добирает скролл, записанный main'ом после его syncScrolls: scrollDidChange тогда commit не заводил. Это пара
+  /// Деккера: здесь запись `wakeDue`, потом чтение version; у main запись version, потом чтение `wakeDue`. Порядок
+  /// несут seqCst-доступы к `wakeDue` (здесь exchange, в scrollDidChange load): ни одна сторона не читает раньше своей
+  /// записи, и хотя бы одна видит запись другой — либо здесь видна его version, либо main видит новый `wakeDue` и
+  /// заводит commit сам. `wakeDue` пишется до releasing-записи `animating` (см. vsync).
   private func publishFrameDemand() {
     let every = tree.isAnimating || keyboardInset != keyboard.to
     let due = every ? -Double.infinity : hooks.timelines.isEmpty ? 0 : timelineDue()
-    let was = Double(bitPattern: wakeDue.exchange(due.bitPattern, ordering: .relaxed))
+    let was = Double(bitPattern: wakeDue.exchange(due.bitPattern, ordering: .sequentiallyConsistent))
     source.setAnimating(every || !hooks.timelines.isEmpty)
     if was == -.infinity && due != -.infinity && scrollOffsets.version != syncedScrollVersion { schedule() }
   }

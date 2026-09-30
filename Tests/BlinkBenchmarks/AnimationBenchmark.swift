@@ -251,10 +251,12 @@ final class AnimationBenchmark: XCTestCase {
   }
 
   /// План 23, решение 3: путь vsync → commit анимированной сцены без хоста. Этот тред — как render thread: `vsync(t)`,
-  /// ждёт отметки commit'а под t; между кадрами 3 мс покоя — потребитель на UIActor успевает уснуть, и каждый кадр
-  /// будит спящего, как на 60–120 Гц. Хоп идёт через два треда (этот и UIActor), поэтому аллокации — по всем тредам
-  /// процесса, но только в окне кадра (от vsync до отметки commit'а): фоновый шум процесса в покое мимо счёта. Сам commit
-  /// кадра paint-анимации не аллоцирует (`testPaintAnimations2k`), так что счёт — это хоп.
+  /// затем ждёт отметки commit'а под t и новой парковки потребителя; между кадрами 3 мс покоя — каждый кадр будит
+  /// спящего, как на 60–120 Гц. Хоп идёт через два треда (этот и UIActor), поэтому аллокации — по всем тредам процесса,
+  /// но только в окне кадра: от vsync до того, как потребитель после commit'а снова уснул (весь путь хопа: resume,
+  /// commit, хвост commit'а, парковка); фоновый шум процесса в покое мимо счёта. Сам commit кадра paint-анимации не
+  /// аллоцирует (`testPaintAnimations2k`), так что счёт — это хоп. Кадр, не дошедший до парковки за 2 с, — провал, а
+  /// не зависание.
   func testVsyncHop() async {
     let scene = await Task { @UIActor () -> Scene in
       let scene = Scene(viewport: Self.viewport, root: .vstack)
@@ -270,16 +272,24 @@ final class AnimationBenchmark: XCTestCase {
       return scene
     }.value
     var t = 0.0
-    for _ in 0..<60 { t += 1.0 / 120; scene.vsync(t); while scene.source.committedFrameTime != t {} }   // прогрев
-    var allocs = 0
-    for _ in 0..<240 {
-      usleep(3000)
-      allocs += MallocCounter.mallocs(allThreads: true) {
-        t += 1.0 / 120
-        scene.vsync(t)
-        while scene.source.committedFrameTime != t {}
+    /// Кадр: vsync под следующее время, ждать отметки commit'а и парковки потребителя; false — не дождались за 2 с.
+    func frame() -> Bool {
+      t += 1.0 / 120
+      scene.vsync(t)
+      let deadline = ContinuousClock.now + .seconds(2)
+      while scene.source.committedFrameTime != t || !scene.isVsyncConsumerParked {
+        if ContinuousClock.now > deadline { return false }
       }
+      return true
     }
+    var ok = true
+    for _ in 0..<60 where ok { ok = frame() }                                         // прогрев
+    var allocs = 0
+    for _ in 0..<240 where ok {
+      usleep(3000)
+      allocs += MallocCounter.mallocs(allThreads: true) { ok = frame() }
+    }
+    XCTAssertTrue(ok, "кадр хопа не дошёл до парковки потребителя за 2 с")
     print(String(format: "vsync hop allocs %.2f/frame, hop avg %.1f µs max %.1f µs", Double(allocs) / 240,
                  scene.stats.average(.hop) * 1e6, scene.stats.maximum(.hop) * 1e6))
     #if !DEBUG

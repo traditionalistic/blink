@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import Synchronization
 @testable import Blink
@@ -222,6 +223,38 @@ private struct Feed: View {
   Task { await consumer.value; ended.add(0) }
   for _ in 0..<500 where ended.all.isEmpty { try? await Task.sleep(for: .milliseconds(1)) }
   #expect(!ended.all.isEmpty)
+}
+
+/// Commit'ы дольше кадра под непрерывным потоком vsync'ов (фикс-раунд 1 задачи 3): vsync приходит во время каждого
+/// commit'а, и потребитель не засыпает — но очередь UIActor не голодает: задача, поставленная на UIActor посреди потока,
+/// идёт через пару commit'ов, а не после конца потока.
+@Test func lateCommitsYieldUIActorToQueuedJobs() async {
+  let builds = Times()                                              // отметка на каждую сборку содержимого = commit
+  let scene = await Task { @UIActor () -> Scene in
+    let scene = Scene(viewport: SIMD2(100, 100))
+    scene.clock = { 0 }
+    scene.setContent(TimelineView(.animation) { _ in
+      builds.add(0)
+      usleep(3000)                                                  // commit дольше интервала vsync'ов (1 мс)
+      return Rectangle(fill: .white).frame(width: 10, height: 10)
+    })
+    scene.commit()
+    return scene
+  }.value
+  let ran = Times()
+  var t = 0.0, queuedAt = -1
+  let deadline = ContinuousClock.now + .seconds(2)
+  while ran.all.isEmpty && ContinuousClock.now < deadline {
+    t += 1.0 / 120
+    scene.vsync(t)
+    if queuedAt < 0 && builds.all.count >= 4 {                      // поток идёт, потребитель занят commit'ами
+      queuedAt = builds.all.count
+      Task { @UIActor in ran.add(Double(builds.all.count)) }
+    }
+    usleep(1000)
+  }
+  #expect(ran.all.count == 1)
+  if let r = ran.all.first { #expect(Int(r) - queuedAt <= 3) }
 }
 
 /// Скролл во время анимации (решение 3 плана 23): scrollDidChange своего commit'а не заводит — смещение забирает
