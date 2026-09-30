@@ -1,4 +1,5 @@
 import Testing
+import Observation
 @testable import Blink
 
 private let red = RGBA(r: 1, g: 0, b: 0), green = RGBA(r: 0, g: 1, b: 0)
@@ -181,4 +182,79 @@ private struct OpaqueReader: View, Equatable {
     r.setRoot(VStack { OpaqueReader() }.environment(\.opaque, o), under: root)
     #expect(hits() == base + i)
   }
+}
+
+// MARK: - Объекты окружения
+
+@UIActor @Observable private final class Counter {
+  var count = 0
+  init(_ c: Int = 0) { count = c }
+}
+
+private struct ObjReader: View, Equatable {
+  @Environment(Counter.self) private var model
+  nonisolated static func == (a: Self, b: Self) -> Bool { true }
+  var body: some View { BodyCounter.hit("ObjReader"); return Text("\(model.count)") }
+}
+private struct ObjMid: View, Equatable {
+  nonisolated static func == (a: Self, b: Self) -> Bool { true }
+  var body: some View { ObjReader() } }
+private struct ObjTop: View, Equatable {
+  nonisolated static func == (a: Self, b: Self) -> Bool { true }
+  var body: some View { ObjMid() } }
+private struct MaybeReader: View {
+  @Environment(Counter.self) private var model: Counter?
+  var body: some View { Text(model.map { "\($0.count)" } ?? "nil") }
+}
+
+@UIActor private func envTexts(_ s: Scene) -> [String] {
+  var out: [String] = []
+  func walk(_ n: Int32) {
+    if s.tree.nodes[Int(n)].kind == .text { out.append(s.tree.texts[Int(s.tree.nodes[Int(n)].payload)].props.string) }
+    for c in s.tree.children(of: n) { walk(c) }
+  }
+  walk(s.root)
+  return out
+}
+
+@Test @UIActor func objectReadThroughTwoComposites() {
+  let m = Counter(3)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(ObjTop().environment(m)); s.commit()
+  #expect(envTexts(s) == ["3"])
+}
+
+@Test @UIActor func objectWriteRebuildsReadingDescendant() {
+  let m = Counter(1)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(ObjTop().environment(m)); s.commit()
+  m.count = 7
+  #expect(s.commit())
+  #expect(envTexts(s) == ["7"])
+}
+
+@Test @UIActor func nestedObjectOfSameTypeShadows() {
+  let a = Counter(1), b = Counter(2)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(VStack { ObjReader(); ObjReader().environment(b) }.environment(a)); s.commit()
+  #expect(envTexts(s) == ["1", "2"])
+}
+
+@Test @UIActor func optionalObjectIsNilWithoutOne() {
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(VStack { MaybeReader(); MaybeReader().environment(Counter(4)) }); s.commit()
+  #expect(envTexts(s) == ["nil", "4"])
+}
+
+@Test @UIActor func swappingObjectRebuildsSameInstanceDoesNot() {
+  let a = Counter(1), b = Counter(2)
+  let s = Scene(viewport: SIMD2(100, 100))
+  let hits = { BodyCounter.counts["ObjReader", default: 0] }
+  let base = hits()
+  s.setContent(ObjTop().environment(a)); s.commit()
+  #expect(hits() == base + 1)
+  s.setContent(ObjTop().environment(a)); s.commit()
+  #expect(hits() == base + 1)
+  s.setContent(ObjTop().environment(b)); s.commit()
+  #expect(hits() == base + 2 && envTexts(s) == ["2"])
 }

@@ -107,8 +107,8 @@ public protocol _DynamicProperty {
     nonmutating set { setter(newValue) }
   }
   public var projectedValue: Binding<Value> { self }
-  /// Значение, запись в которое игнорируется.
-  @UIActor public static func constant(_ value: Value) -> Binding<Value> { Binding(get: { value }, set: { _ in }) }
+  /// Значение, запись в которое игнорируется. Не `@UIActor`, как в SwiftUI; `sending` — замыкания живут на UIActor.
+  public static func constant(_ value: sending Value) -> Binding<Value> { Binding(get: { value }, set: { _ in }) }
   /// `$state.title`: Binding на поле значения; запись пишет поле через родительский Binding.
   @UIActor public subscript<T>(dynamicMember kp: WritableKeyPath<Value, T>) -> Binding<T> {
     let parent = self

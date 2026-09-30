@@ -1,3 +1,5 @@
+import Observation
+
 public enum LayoutDirection: UInt8, Sendable { case leftToRight, rightToLeft }
 
 /// Тема (решение 6 плана 14): host пишет из `userInterfaceStyle`; материалы берут тонировку по ней.
@@ -38,23 +40,62 @@ public struct EnvironmentValues: Equatable, Sendable {
   /// целью ссылки. По умолчанию обработчика нет — ссылка для касаний обычный текст (тап уходит предку). Внутреннее:
   /// снаружи — только `.onLinkTap`; публичное `openURL(x)` (с `callAsFunction`) — когда понадобится вызов из кода.
   var openURL = OpenURLAction()
-  /// Значения своих ключей (`EnvironmentKey`). ponytail: линейный поиск по своим ключам, апгрейд — словарь, если у
-  /// поддерева их больше ~8.
-  var custom = ContiguousArray<CustomEntry>()
+  /// Свои ключи и объекты окружения — одним неизменяемым боксом: два ContiguousArray в полях сделали бы каждую копию
+  /// `EnvironmentValues` (`match`, `Text._reconcile`) двумя retain/release. nil — не используется; каждая запись — новый бокс.
+  var extras: EnvironmentExtras?
   public nonisolated init() {}
 
   public subscript<K: EnvironmentKey>(_ key: K.Type) -> K.Value {
     get {
       let id = ObjectIdentifier(key)
-      for e in custom where e.key == id { return e.value as! K.Value }
+      if let c = extras?.custom { for e in c where e.key == id { return e.value as! K.Value } }
       return K.defaultValue
     }
     set {
       let id = ObjectIdentifier(key)
-      if let i = custom.firstIndex(where: { $0.key == id }) { custom[i].value = newValue }
-      else { custom.append(CustomEntry(key: id, value: newValue)) }
+      var c = extras?.custom ?? []
+      let o = extras?.objects ?? []
+      if let i = c.firstIndex(where: { $0.key == id }) { c[i].value = newValue }
+      else { c.append(CustomEntry(key: id, value: newValue)) }
+      extras = EnvironmentExtras(custom: c, objects: o)
     }
   }
+
+  /// Объект окружения типа `T` (`.environment(model)`); тот же тип во вложенном модификаторе перекрывает.
+  mutating func setObject<T: AnyObject & Sendable>(_ object: T) {
+    let id = ObjectIdentifier(T.self)
+    let c = extras?.custom ?? []
+    var o = extras?.objects ?? []
+    if let i = o.firstIndex(where: { $0.key == id }) { o[i].object = object }
+    else { o.append(ObjectEntry(key: id, object: object)) }
+    extras = EnvironmentExtras(custom: c, objects: o)
+  }
+
+  func object(_ id: ObjectIdentifier) -> (any AnyObject & Sendable)? {
+    extras?.objects.first { $0.key == id }?.object
+  }
+}
+
+/// Неизменяемое хранилище своих ключей и объектов (`let` — `Sendable` без `@unchecked`). Равенство: тот же бокс — сразу
+/// равны; иначе по содержимому (свои ключи — через `CustomEntry`, объекты — по типу и `===`).
+/// ponytail: линейный поиск по записям, апгрейд — словарь, если у поддерева их больше ~8.
+final class EnvironmentExtras: Equatable, Sendable {
+  let custom: ContiguousArray<CustomEntry>
+  let objects: ContiguousArray<ObjectEntry>
+  init(custom: ContiguousArray<CustomEntry>, objects: ContiguousArray<ObjectEntry>) {
+    self.custom = custom
+    self.objects = objects
+  }
+  static func == (a: EnvironmentExtras, b: EnvironmentExtras) -> Bool {
+    a === b || (a.custom == b.custom && a.objects == b.objects)
+  }
+}
+
+/// Объект окружения; равенство — тот же тип и тот же экземпляр (`===`).
+struct ObjectEntry: Equatable, Sendable {
+  var key: ObjectIdentifier
+  var object: any AnyObject & Sendable
+  static func == (a: Self, b: Self) -> Bool { a.key == b.key && a.object === b.object }
 }
 
 /// Свой ключ окружения: `extension EnvironmentValues { var my: T { get { self[MyKey.self] } set { self[MyKey.self] =
@@ -151,7 +192,23 @@ public struct _LinkTapModifier<Content: View>: PrimitiveView {
   }
 }
 
+/// `.environment(model)`: объект окружения для поддерева. Как `_EnvironmentModifier`, но пишет в `objects`; другой
+/// экземпляр пересобирает поддерево, тот же — нет (равенство — `===`).
+public struct _EnvironmentObjectModifier<Content: View, T: AnyObject & Observable & Sendable>: PrimitiveView {
+  let object: T
+  let content: Content
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, created) = r.match(Self.self, node: nil) { EnvironmentBox() }
+    var values = r.store.environments[Int(r.env)]
+    values.setObject(view.object)
+    r.environment(e, values, created: created, content: view.content)
+  }
+}
+
 extension View {
+  public func environment<T: AnyObject & Observable & Sendable>(_ object: T) -> _EnvironmentObjectModifier<Self, T> {
+    .init(object: object, content: self)
+  }
   public func environment<T>(_ key: WritableKeyPath<EnvironmentValues, T>, _ value: T) -> _EnvironmentModifier<Self, T> {
     .init(key: key, value: value, content: self)
   }
@@ -170,8 +227,26 @@ extension View {
     override func bind(_ b: inout PropertyBinder) { values = b.environment }
   }
   let ref = Ref()                        // первым: bind читает ссылку по офсету поля (решение 11)
-  let key: KeyPath<EnvironmentValues, Value>
-  @UIActor public init(_ key: KeyPath<EnvironmentValues, Value>) { self.key = key }
-  @UIActor public var wrappedValue: Value { ref.values[keyPath: key] }
+  let key: KeyPath<EnvironmentValues, Value>?
+  let object: ObjectIdentifier?          // не nil — объект окружения по типу (`Environment(Model.self)`)
+  @UIActor public init(_ key: KeyPath<EnvironmentValues, Value>) { self.key = key; object = nil }
+  @UIActor init(objectID: ObjectIdentifier) { key = nil; object = objectID }
+  @UIActor public var wrappedValue: Value {
+    if let key { return ref.values[keyPath: key] }
+    if let o = ref.values.object(object!) { return o as! Value }
+    if let none = Optional<AnyObject>.none as? Value { return none }
+    preconditionFailure("Blink: нет объекта \(Value.self) в окружении — добавьте .environment(model) выше")
+  }
   @UIActor public var _ref: DynamicRef { ref }
+}
+
+extension Environment {
+  /// `@Environment(Model.self) var m: Model` — нет объекта в окружении: preconditionFailure.
+  @UIActor public init(_ type: Value.Type) where Value: AnyObject & Observable & Sendable {
+    self.init(objectID: ObjectIdentifier(type))
+  }
+  /// `@Environment(Model.self) var m: Model?` — нет объекта: nil.
+  @UIActor public init<T: AnyObject & Observable & Sendable>(_ type: T.Type) where Value == T? {
+    self.init(objectID: ObjectIdentifier(type))
+  }
 }
