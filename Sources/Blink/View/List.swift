@@ -189,16 +189,16 @@ final class ListBox<Data: RandomAccessCollection, ID: Hashable, Content: View>: 
   init(_ v: List<Data, ID, Content>) { view = v }
 
   /// Scene помечает элемент, когда нужное окно строк разошлось с построенным (скролл, замер высот).
-  /// Без родителя: окно сдвинулось или сработала подписка строк — оставшиеся в окне строки не подписываются заново,
-  /// пока подписка List взведена (Reconciler.reinstall).
+  /// Без родителя: окно сдвинулось или сработала подписка строк. Токен взведён (не срабатывал) — оставшиеся в окне
+  /// строки не подписываются заново (Reconciler.quiet).
   override func rebuild(_ r: inout Reconciler, element e: Int32) {
-    let saved = (r.parentNode, r.prevNode, r.env, r.reinstall)
+    let saved = (r.parentNode, r.prevNode, r.env, r.quiet)
     r.parentNode = r.nearestNode(above: e)
     r.prevNode = r.nodeBefore(e)
     r.env = r.store.elements[Int(e)].env
-    r.reinstall = false
+    r.quiet = observation?.armed == true ? e : ElementStore.none
     r.reconcileList(self, e)
-    (r.parentNode, r.prevNode, r.env, r.reinstall) = saved
+    (r.parentNode, r.prevNode, r.env, r.quiet) = saved
   }
 }
 
@@ -240,7 +240,8 @@ extension Reconciler {
     // Апгрейд — кэш заголовков по версии данных.
     var sticky: D.Index? = nil
     var stickyRow = -1, stickyRows = 0..<Int32.max
-    if let isHeader = v.isHeader, !rows.isEmpty { observe(e) {
+    // fresh: набор строк поиска зависит от прокрутки — подписка на каждую пересборку List.
+    if let isHeader = v.isHeader, !rows.isEmpty { observe(e, fresh: true) {
       let top = min(tree.listTopRow(box.list), rows.upperBound - 1)
       let at = v.data.index(v.data.startIndex, offsetBy: top)
       var r = top, i = at

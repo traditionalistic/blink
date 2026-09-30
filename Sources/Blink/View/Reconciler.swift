@@ -45,10 +45,12 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// содержимого. none — вне их (корень-примитив): такие чтения не подписываются. Content ForEach, читающий модели
   /// прямо, ставит по подписке на строку при каждой пересборке владельца — читайте модель в body composite-строки.
   var observing: Int32 = ElementStore.none
-  /// false — повтор содержимого без новых входов: кадр TimelineView, сдвиг окна List для оставшихся в окне строк.
-  /// Взведённый токен (подписка стоит, не срабатывала) тогда не подписывается заново. Composite ставит true для
-  /// своего body и детей: новое значение от родителя.
-  var reinstall = true
+  /// Элемент, чьё содержимое повторяется без новых входов при взведённом токене (кадр TimelineView, сдвиг окна List):
+  /// его области не подписываются заново, кроме `fresh`. Ставят ListBox.rebuild и TimelineBox.rebuild, прочитав бит
+  /// токена один раз до прохода: один токен покрывает много областей (строки, поиск sticky-заголовка), и срабатывание
+  /// снимает только сработавшую — живая проверка бита дала бы переподписаться лишь первой области после срабатывания.
+  /// Прочие элементы (composite, List и TimelineView от родителя) — всегда с подпиской: у них новые входы.
+  var quiet: Int32 = ElementStore.none
 
   public init(owner: (any Invalidating)? = nil) { self.init(owner: owner, store: ElementStore()) }
   /// store — например, `ElementStore(shell:)` под swap (Scene.withReconciler).
@@ -358,31 +360,31 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// (content ForEach), подписываются через `observing`.
   mutating func rebuild<V: View>(_ box: ViewBox<V>, _ e: Int32) {
     bind(box, e)
-    let saved = (observing, reinstall)
-    observing = e; reinstall = true
     let body = observe(e) { box.view.body }
+    let saved = observing
+    observing = e
     children(of: e) { r in r.child(body) }
-    (observing, reinstall) = saved
+    observing = saved
     finish(e)
   }
 
   /// apply под withObservationTracking: запись в прочитанное в нём @Observable-свойство → needsBuild элементу e (его бокс
   /// пересобирается сам: composite, List, TimelineView). Без чтений Observation не создаёт список доступа и не вычисляет
   /// onChange — ни одной аллокации. Вложенных областей apply не содержит: иначе их чтения достались бы и e.
-  /// При `reinstall == false` и взведённом токене e (не `fresh`) apply идёт без подписки: прежняя ещё стоит.
+  /// `e == quiet` и не `fresh` — apply без подписки: прежние подписки e стоят (см. `quiet`).
   /// ponytail: Observation не отменяет подписку, пока она не сработала, — каждая повторная ставит ещё одну регистрацию в
-  /// registrar. Кадры TimelineView и сдвиги окна List поэтому не подписываются заново (строка, въехавшая в окно, —
-  /// `fresh`), и цена этого: содержимое, чей набор чтений зависит от времени или прокрутки
-  /// (`ctx.date > deadline ? m.late : m.onTime`, поиск липкого заголовка выше окна List), на новое свойство не
-  /// подписано, пока не сработает взведённая подписка или не пересоберётся родитель. Пересборки с новыми входами
-  /// (родитель, @State, срабатывание) подписываются всегда — до записи в модель регистрации копятся (не-Equatable
-  /// composite-строки List при сдвиге окна, composite внутри TimelineView на каждом кадре). Строка, ушедшая из окна и
-  /// вернувшаяся, подписана дважды. Апгрейд — отменяемый трекинг, если Observation его откроет.
+  /// registrar. Кадры TimelineView и сдвиги окна List при взведённом токене поэтому не подписываются заново (строка,
+  /// въехавшая в окно, и поиск sticky-заголовка — `fresh`: одна подписка на пересборку List), и цена этого: содержимое,
+  /// чей набор чтений зависит от времени или прокрутки (`ctx.date > deadline ? m.late : m.onTime`), на новое свойство
+  /// не подписано, пока не сработает взведённая подписка или не пересоберётся родитель. Срабатывание одной области
+  /// переподписывает все области токена, а несработавшие остаются: дубликаты растут на каждую запись в модель (не на
+  /// кадр и не на сдвиг). Пересборки с новыми входами (родитель, @State) подписываются всегда — до записи регистрации
+  /// копятся (не-Equatable composite-строки List при сдвиге окна, composite внутри TimelineView на каждом кадре).
+  /// Строка, ушедшая из окна и вернувшаяся, подписана дважды. Апгрейд — отменяемый трекинг, если Observation его откроет.
   func observe<T>(_ e: Int32, fresh: Bool = false, _ apply: () -> T) -> T {
     guard e != ElementStore.none else { return apply() }
-    let box = store.boxes[Int(e)]!
-    if !fresh && !reinstall && box.observation?.armed == true { return apply() }
-    return withObservationTracking(apply, onChange: box.onObservableChange(owner, e))
+    if !fresh && e == quiet { return apply() }
+    return withObservationTracking(apply, onChange: store.boxes[Int(e)]!.onObservableChange(owner, e))
   }
 
   /// Привязка @State/@Environment к боксам элемента по офсетам полей (решение 11): Mirror — один раз на тип

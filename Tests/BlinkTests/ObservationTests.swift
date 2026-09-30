@@ -287,11 +287,6 @@ private struct Paused: View {
   s.scrollOffsets.set(s.tree.scroll(scroll).id, SIMD2(0, 10_000))
   for _ in 0..<10 where s.commit() {}                               // окно и высоты улеглись
   #expect(!s.commit() && s.tree.list(list).stickyRow == -1)
-  // Сдвиг окна не подписывает поиск заново, пока подписка List взведена (Reconciler.observe): после срабатывания
-  // пересборка подписывает всё, что читает, включая строки выше окна.
-  let top = Int(s.tree.list(list).first)
-  items[top].title = "x"
-  s.commit()
   items[300].header = true                                          // строка 300 ни разу не была в окне
   s.commit()
   #expect(s.tree.list(list).stickyRow == 300)
@@ -386,4 +381,67 @@ private struct GatedReader: View {
   for _ in 0..<400 where texts(s) != ["7"] { try? await Task.sleep(for: .milliseconds(5)) }
   await writer.value
   #expect(texts(s) == ["7"])
+}
+
+/// Одна подписка List на все строки: срабатывание одной строки переподписывает всё окно — вторая запись в ту же
+/// строку тоже доходит.
+@Test @UIActor func secondWriteToTheSameListRowArrives() {
+  let items = (0..<1000).map(Item.init)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(List(items, estimatedRowHeight: 20) { Text($0.title).frame(height: 20) })
+  s.commit()
+  items[3].title = "a"; s.commit()
+  #expect(texts(s).prefix(5) == ["t0", "t1", "t2", "a", "t4"])
+  items[3].title = "b"; s.commit()
+  #expect(texts(s).prefix(5) == ["t0", "t1", "t2", "b", "t4"])
+}
+
+private struct TickRows: View {
+  let items: [Item]
+  var body: some View { TimelineView(.animation) { _ in VStack { ForEach(items) { Text($0.title) } } } }
+}
+
+/// То же для строк ForEach внутри TimelineView без кадра между записями.
+@Test @UIActor func secondWriteToTheSameTimelineRowArrives() {
+  let items = (0..<4).map(Item.init), clock = Clock()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.clock = { clock.now }
+  s.setContent(TickRows(items: items)); s.commit()
+  items[2].title = "a"; s.commit()
+  #expect(texts(s) == ["t0", "t1", "a", "t3"])
+  items[2].title = "b"; s.commit()
+  #expect(texts(s) == ["t0", "t1", "b", "t3"])
+}
+
+private struct TickRange: View {
+  let items: [Item]
+  var body: some View { TimelineView(.animation) { _ in VStack { ForEach(0..<items.count) { Text(items[$0].title) } } } }
+}
+
+/// ForEach по диапазону (те же id — путь без перестановок) внутри TimelineView: вторая запись доходит.
+@Test @UIActor func secondWriteToTheSameRangeForEachRowArrives() {
+  let items = (0..<4).map(Item.init), clock = Clock()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.clock = { clock.now }
+  s.setContent(TickRange(items: items)); s.commit()
+  items[1].title = "a"; s.commit()
+  #expect(texts(s) == ["t0", "a", "t2", "t3"])
+  items[1].title = "b"; s.commit()
+  #expect(texts(s) == ["t0", "b", "t2", "t3"])
+}
+
+/// Держит вызывающий поток до сигнала (синхронно: из async-контекста wait недоступен).
+private func block(_ s: DispatchSemaphore) { s.wait() }
+
+/// Пачка срабатываний одного токена с чужого потока — одна задача перехода.
+@Test @UIActor func offActorBurstHopsOnce() async {
+  let m = Remote(), spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  for _ in 0..<5 { r.setRoot(RemoteReader(m: m), under: root) }    // пять подписок одного токена
+  let done = DispatchSemaphore(value: 0)
+  Task.detached { m.count = 1; done.signal() }
+  block(done)                                                     // UIActor занят: переходы ещё не выполнялись
+  await Task { @UIActor in }.value
+  #expect(spy.invalidated.count == 1)
 }
