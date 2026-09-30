@@ -231,14 +231,11 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 
   /// Забирает elements/tree/transactions в реконсилятор через swap (без COW) и возвращает. time — старт анимаций прохода,
   /// animation — анимация всего прохода (setContent внутри withAnimation).
-  /// ponytail: `Reconciler(owner:)` — 1 malloc на проход: его пустой `ElementStore` под swap заводит таблицу окружений
-  /// `[EnvironmentValues()]`. Платит каждый проход: setContent, пересборка по @State, кадр активной TimelineView (план
-  /// 22). Апгрейд — internal-init ElementStore без таблицы для оболочки swap.
   private func withReconciler(time: Double, animation: Animation?, _ body: (inout Reconciler) -> Void) {
     // Внутри прохода self.elements/tree пустые: вложенный setContent/commit реконсилировал бы пустой store,
     // а его `committing = false` погасил бы флаг внешнего прохода.
     precondition(!committing, "реентерантная реконсиляция: setContent/commit из body")
-    var r = Reconciler(owner: self)
+    var r = Reconciler(owner: self, store: ElementStore(shell: ()))   // оболочка без аллокации: store придёт swap'ом
     swap(&r.store, &elements)
     swap(&r.tree, &tree)
     swap(&r.transactions, &transactions)

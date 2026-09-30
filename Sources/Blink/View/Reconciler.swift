@@ -8,7 +8,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 /// cursor — следующий старый ребёнок для пробы по позиции. Курсор нод: parentNode — под какую render-ноду
 /// ставим ноды, prevNode — после какой. Неизменённая нода, стоящая на месте, стоит O(1).
 @UIActor public struct Reconciler {
-  public var store = ElementStore()
+  public var store: ElementStore
   public var tree = RenderTree()
   public internal(set) var rootElement: Int32 = ElementStore.none
   var rootNode: Int32 = RenderTree.none
@@ -39,7 +39,9 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// List — свой хвост).
   var listGhosts: ContiguousArray<Int32> = []
 
-  public init(owner: (any Invalidating)? = nil) { self.owner = owner }
+  public init(owner: (any Invalidating)? = nil) { self.init(owner: owner, store: ElementStore()) }
+  /// store — например, `ElementStore(shell:)` под swap (Scene.withReconciler).
+  init(owner: (any Invalidating)?, store: ElementStore) { self.owner = owner; self.store = store }
 
   // MARK: - Вход
 

@@ -27,9 +27,9 @@ AsyncDisplayKit: main thread не считает ничего. В отличие
 
 Что отложено во v2: ввод текста, macOS, инкрементальные GPU-буферы, полный
 Environment, параллельный layout и shaping; расписания `TimelineView`, кроме
-`.animation` (`.periodic`, `.everyMinute`, `.explicit`), и `context.cadence`. Rounded clip — сделан аналитически
-(SDF, план 11), не отложен. Opacity-группы, blur и материал подложки — сделаны
-слоями кадра (offscreen-текстуры, план 12).
+`.animation` (`.periodic`, `.everyMinute`, `.explicit`), и `context.cadence`.
+Rounded clip — сделан аналитически (SDF, план 11), не отложен. Opacity-группы,
+blur и материал подложки — сделаны слоями кадра (offscreen-текстуры, план 12).
 
 ## 2. Правило чистоты
 
@@ -785,13 +785,14 @@ animatable-свойств при reconciliation и заводит записи �
   `free`, `willFree` снимает запись); родитель пишет и снимает запись (`paused`) в `_reconcile`. `Scene.commit` после
   tick'а анимаций и до цикла build → layout метит активные `elements.markNeedsBuild` напрямую (`invalidate` во время
   прохода отложил бы пометку в pending); `rebuildDirty` доходит до них по `hasDirtyChild`, бокс пересобирает содержимое
-  по сохранённому значению с курсорами прохода, как `ViewBox.rebuild`. Сцена без `TimelineView` платит одну проверку
-  пустоты реестра.
+  по сохранённому значению с курсорами прохода, как `ViewBox.rebuild`. Сцена без `TimelineView` платит две проверки
+  пустоты реестра: в теле `commit` и в `defer` с `setAnimating`.
 - **Стоимость.** Пересборка поддерева на каждом кадре: держите содержимое маленьким (кольцо, счётчик), неизменное —
-  Equatable-view или вне `TimelineView`. `timeline frame` (BENCH: List из 60 строк текста + кольцо `Circle().trim`) —
-  commit кадра (пометка + build + layout + snapshot) 0.003–0.004 ms (Mac, Release), 1 malloc на кадр — оболочка
-  `Reconciler(owner:)` любого прохода build (ponytail в `Scene.withReconciler`); на устройстве к нему — `Task`
-  vsync-commit'а (ponytail в `Scene.vsync`).
+  Equatable-view или вне `TimelineView`. `minimumInterval` сокращает пересборки, но не кадры: пока `TimelineView`
+  активна, сцена просит каждый vsync, и commit'ы между пересборками тихие. `timeline frame` (BENCH: List из 60 строк
+  текста + кольцо `Circle().trim`) — commit кадра (пометка + build + layout + snapshot) 0.003–0.004 ms (Mac, Release),
+  0 malloc: оболочка `Reconciler` под swap — `ElementStore(shell:)` без таблицы окружений. На устройстве к кадру —
+  `Task` vsync-commit'а (ponytail в `Scene.vsync`).
 
 ## 10. Текст
 

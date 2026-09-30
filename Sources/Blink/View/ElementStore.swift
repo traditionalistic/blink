@@ -47,7 +47,7 @@ struct PropertyLayout { var offsets: [Int] }
 
   public internal(set) var elements: ContiguousArray<Element> = []
   public internal(set) var boxes: ContiguousArray<ElementBox?> = []
-  public internal(set) var environments: ContiguousArray<EnvironmentValues> = [EnvironmentValues()]   // 0 = по умолчанию
+  public internal(set) var environments: ContiguousArray<EnvironmentValues>   // 0 = по умолчанию
   public internal(set) var freeList: ContiguousArray<Int32> = []
   /// Слоты окружения удалённых модификаторов: pushEnvironment берёт оттуда, иначе таблица растёт вечно.
   var freeEnvironments: ContiguousArray<Int32> = []
@@ -59,7 +59,10 @@ struct PropertyLayout { var offsets: [Int] }
   var gestures: [UInt32: GestureBox] = [:]
   var nextGestureID: UInt32 = 0
 
-  public nonisolated init() {}
+  public nonisolated init() { environments = [EnvironmentValues()] }
+  /// Оболочка под swap в `Scene.withReconciler`: пустая таблица окружений не аллоцирует — проход build (пересборка по
+  /// @State, кадр TimelineView) обходится без malloc. Реконсилировать в ней нельзя: слота окружения 0 нет.
+  nonisolated init(shell: Void) { environments = [] }
 
   public var count: Int { elements.count - freeList.count }
 

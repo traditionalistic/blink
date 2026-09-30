@@ -1,3 +1,5 @@
+import Foundation
+import QuartzCore
 import Testing
 @testable import Blink
 
@@ -61,6 +63,19 @@ private struct Pair: View {
     }
   }
 }
+
+/// Цвет по времени кадра под `.animation(_:value:)`: смена значения на кадровой пересборке анимируется.
+private struct Flip: View {
+  var body: some View {
+    TimelineView(.animation) { context in
+      Rectangle(fill: context.time > 1.5 ? .white : .black).frame(width: 10, height: 10)
+        .animation(.linear(duration: 1), value: context.time > 1.5)
+    }
+  }
+}
+
+/// Последний контекст сборки содержимого.
+@UIActor private final class Seen { var context: TimelineViewDefaultContext? }
 
 @UIActor private func scene<V: View>(_ v: V, _ clock: Clock) -> Scene {
   let s = Scene(viewport: SIMD2(100, 100))
@@ -144,4 +159,28 @@ private struct Pair: View {
   s.commit()
   #expect(a.times == [0, 1, 2, 3, 4] && b.times == [0, 1, 2])
   #expect(s.source.isAnimating)
+}
+
+@Test @UIActor func implicitAnimationInsideContentRunsOnFrameRebuild() {
+  let clock = Clock()
+  let s = scene(Flip(), clock)
+  clock.now = 1
+  s.commit()
+  #expect(!s.tree.isAnimating)
+  clock.now = 2
+  s.commit()                                      // значение сменилось на кадровой пересборке
+  #expect(s.tree.isAnimating)
+}
+
+@Test @UIActor func contextDateIsFrameTimeOnWallClock() throws {
+  let clock = Clock(), seen = Seen()
+  let s = scene(TimelineView(.animation) { context in
+    seen.context = context
+    return Rectangle(fill: .white).frame(width: 10, height: 10)
+  }, clock)
+  clock.now = CACurrentMediaTime() + 0.5
+  s.commit()
+  let c = try #require(seen.context)
+  #expect(c.time == clock.now)
+  #expect(abs(c.date.timeIntervalSince(Date(timeIntervalSinceNow: c.time - CACurrentMediaTime()))) < 0.001)
 }
