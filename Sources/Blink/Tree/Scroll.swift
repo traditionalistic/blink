@@ -672,17 +672,22 @@ extension RenderTree {
 
   /// Точки `.viewAligned` (решение 2 плана 19): от скролла s вниз через обёртки с одним живым ребёнком (padding, frame,
   /// стеки) до первой ноды с ≥ 2 живыми детьми (скролл сам — стек) — начала её живых детей по оси скролла в координатах
-  /// контента. Такой ноды нет (один лист, List) — пусто. Без аллокаций, если у `out` хватает capacity.
+  /// контента. zstack накладки/подложки (`.overlay {}`/`.background {}`) — обёртка вокруг своей базы (`base`), его
+  /// второй ребёнок точек не даёт. Такой ноды нет (один лист, List) — пусто. Без аллокаций, если у `out` хватает capacity.
   func scrollStops(_ s: Int32, into out: inout ContiguousArray<Double>) {
     out.removeAll(keepingCapacity: true)
     let m = Int(scroll(s).axis.rawValue)
     var n = s, base = 0.0
     while true {
       var only = RenderTree.none, live = 0
-      var c = nodes[Int(n)].firstChild
-      while c != RenderTree.none && live < 2 {
-        if !nodes[Int(c)].flags.contains(.ghost) { only = c; live += 1 }
-        c = nodes[Int(c)].nextSibling
+      if nodes[Int(n)].kind == .zstack && layoutProps[Int(n)].frameFlags != 0 {
+        only = self.base(Int(n)); live = only == RenderTree.none ? 0 : 1
+      } else {
+        var c = nodes[Int(n)].firstChild
+        while c != RenderTree.none && live < 2 {
+          if !nodes[Int(c)].flags.contains(.ghost) { only = c; live += 1 }
+          c = nodes[Int(c)].nextSibling
+        }
       }
       if live >= 2 { break }
       guard live == 1 else { return }

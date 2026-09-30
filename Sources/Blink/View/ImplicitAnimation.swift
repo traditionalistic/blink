@@ -21,7 +21,8 @@ public struct _AnimationModifier<Content: View, V: Equatable>: PrimitiveView {
     let saved = r.animation
     if changed {
       r.animation = view.animation
-      r.animation?.group = saved?.group ?? 0   // completion транзакции ждёт и её (задача 8 плана 21), как у SwiftUI
+      // completion транзакции ждёт и её (задача 8 плана 21), как у SwiftUI; вечный повтор — нет (как у keyframes).
+      r.animation?.group = view.animation?.repeatsForever == true ? 0 : saved?.group ?? 0
     }
     r.children(of: e) { $0.child(view.content) }
     r.animation = saved

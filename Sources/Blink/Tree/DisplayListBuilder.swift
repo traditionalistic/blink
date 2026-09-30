@@ -223,6 +223,10 @@ public enum DisplayListBuilder {
                                   transform: xf))
       }
     }
+    // Боковые таблицы идут в ногу с op'ами (SnapshotBuilder пишет их тем же порядком): расхождение — выход за индекс
+    // на render-потоке у следующего снимка.
+    assert(tinted == s.imageTints.count && faded == s.imageFades.count,
+           "тоны \(tinted)/\(s.imageTints.count), затухания \(faded)/\(s.imageFades.count)")
   }
 
   /// Группа (решение 5 плана 12) или эффект слоя (решение 2 плана 20) op'а; frame — рамка op'а на экране без

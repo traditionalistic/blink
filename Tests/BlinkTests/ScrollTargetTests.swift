@@ -150,3 +150,29 @@ private struct Switching: View {
   s.setContent(Rectangle(fill: .white)); s.commit()
   #expect(s.scrollTargets.withLock { $0.isEmpty })
 }
+
+/// Лента карточек 100 pt в `HStack(spacing: 10)` с подложкой (или накладкой) — zstack с frameFlags над стеком.
+private struct Rail: View {
+  var overlay: Bool
+  var body: some View {
+    let cards = HStack(spacing: 10) { ForEach(0..<10) { _ in Rectangle(fill: .white).frame(width: 100) } }
+    return ScrollView(.horizontal) {
+      if overlay { cards.overlay { Rectangle(fill: .black) }.padding(20) }
+      else { cards.background { Rectangle(fill: .black) }.padding(20) }
+    }
+    .scrollTargetBehavior(.viewAligned)
+  }
+}
+
+/// Финальное ревью плана 21, FIX-NOW 1: `.background {}`/`.overlay {}` у контента не подменяют точки — обход шагает в
+/// базу zstack и берёт начала карточек стека (20, 130, 240…), а не базы с подложкой.
+@Test @UIActor func viewAlignedLooksThroughBackgroundAndOverlay() throws {
+  for overlay in [false, true] {
+    let s = Scene(viewport: SIMD2(100, 100))
+    s.setContent(Rail(overlay: overlay)); s.commit()
+    let info = s.source.snapshot.scrolls[0]
+    let entry = try #require(s.scrollTargets.withLock { $0[info.id] })
+    #expect(ScrollTargetResolver.resolve(entry, info, proposed: SIMD2(150, 0), velocity: .zero) == SIMD2(130, 0))
+    #expect(ScrollTargetResolver.resolve(entry, info, proposed: SIMD2(150, 0), velocity: SIMD2(500, 0)) == SIMD2(240, 0))
+  }
+}

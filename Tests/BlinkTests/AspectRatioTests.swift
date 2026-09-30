@@ -36,6 +36,17 @@ private func center(_ r: Rect) -> SIMD2<Float> { r.origin + r.size / 2 }
   #expect(free.first?.size == SIMD2(30, 10))
 }
 
+/// Финальное ревью плана 21, пункт 6: пустая рамка соотношения с негодным r (0, < 0, ∞, NaN) под осью без предела —
+/// конечный размер, как у frame без ребёнка (ось без предела — min): полоса под ней стоит у верха, а не в бесконечности.
+@Test @UIActor func emptyAspectFrameWithAnInvalidRatioStaysFinite() {
+  for r: Float in [0, -1, .infinity, .nan] {
+    let s = scene(ScrollView {
+      VStack(spacing: 0) { EmptyView().aspectRatio(r); Rectangle(fill: .white).frame(height: 10) }
+    })
+    #expect(rects(s).first == Rect(origin: .zero, size: SIMD2(390, 10)), "r \(r)")
+  }
+}
+
 // MARK: - scaledToFill
 
 /// PNG w×h одного цвета.

@@ -263,8 +263,8 @@ public struct Image: PrimitiveView, Equatable {
   public var fill = false
   /// nil — по источнику: у символа `.template`, у остальных `.original`.
   public var renderingMode: TemplateRenderingMode?
-  /// Длительность проявления после декода, с; 0 — без затухания (см. `fadeIn`).
-  public var fadeDuration: Double = 0
+  /// Длительность проявления после декода, с; 0 — без затухания. Ставит только `fadeIn` — он чистит негодные значения.
+  public internal(set) var fadeDuration: Double = 0
   public nonisolated init(url: URL) { source = .file(url) }
   public nonisolated init(data: Data) { source = .data(data) }
   /// SF Symbol. Размер и вес — шрифта окружения при реконсиляции (здесь нули); нет такого символа — пустая картинка
@@ -321,7 +321,8 @@ public struct AnimatedImage: PrimitiveView, Equatable {
   public var source: ImageSource
   public var fit: Bool
   public var fill = false
-  public var fadeDuration: Double = 0
+  /// Длительность проявления после декода, с; 0 — без затухания. Ставит только `fadeIn` — он чистит негодные значения.
+  public internal(set) var fadeDuration: Double = 0
   public nonisolated init(_ source: ImageSource, fit: Bool = true) { self.source = source; self.fit = fit }
   public nonisolated func scaledToFill() -> AnimatedImage { var i = self; i.fill = true; i.fit = false; return i }
   public nonisolated func fadeIn(duration: Double = 0.2) -> AnimatedImage {

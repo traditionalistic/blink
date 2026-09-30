@@ -178,3 +178,41 @@ private struct Hop: View, Equatable {
   clock.now = 0.5; s.commit()
   #expect(done.n == 1)
 }
+
+/// Финальное ревью плана 21, пункт 4: body сам зовёт commit, анимировать нечего — сцена отпускает completion внутри
+/// body, и он приходит один раз: defer транзакции не принимает это за «ни одна сцена не тронута».
+@Test @UIActor func completionOfABodyThatCommitsComesOnce() async {
+  let clock = Clock(), done = Counter()
+  let s = scene(clock)
+  s.setContent(Bar(width: 10)); s.commit()
+  withAnimation(.linear(duration: 0.3)) { s.setContent(Bar(width: 10)); s.commit() } completion: { done.n += 1 }
+  #expect(done.n == 1)
+  for _ in 0..<100 { await Task.yield() }
+  #expect(done.n == 1)
+}
+
+/// Полоса, чья ширина едет под транзакцией, и пульс под неявной вечной анимацией по тому же value.
+private struct Pulse: View, Equatable {
+  var on: Bool
+  var body: some View {
+    VStack(spacing: 0) {
+      Rectangle(fill: .white).frame(width: on ? 50 : 10, height: 10)
+      Rectangle(fill: .white).frame(width: 10, height: 10).opacity(on ? 0.2 : 1)
+        .animation(.linear(duration: 0.2).repeatForever(), value: on)
+    }
+  }
+}
+
+/// Финальное ревью плана 21, пункт 9: `.animation(.repeatForever…, value:)` внутри транзакции с completion — не её
+/// запись (как вечные keyframes): completion приходит по концу её собственных анимаций, пульс идёт дальше.
+@Test @UIActor func implicitRepeatForeverDoesNotHoldTheTransactionCompletion() {
+  let clock = Clock(), done = Counter()
+  let s = scene(clock)
+  s.setContent(Pulse(on: false)); s.commit()
+  withAnimation(.linear(duration: 0.3)) { s.setContent(Pulse(on: true)) } completion: { done.n += 1 }
+  s.commit()
+  clock.now = 0.29; s.commit()
+  #expect(done.n == 0)
+  clock.now = 0.3; s.commit()
+  #expect(done.n == 1 && s.tree.isAnimating)
+}

@@ -260,7 +260,8 @@ extension RenderTree {
       case (false, false): break
       }
     }
-    guard child != RenderTree.none else { return c.constrain(p.x.isFinite ? p : .zero) }
+    // Без ребёнка — как frame без ребёнка: ось без предела (обе при негодном r) — min, не ∞.
+    guard child != RenderTree.none else { return c.constrain(BoxConstraints(min: .zero, max: p).biggest) }
     assert(live(nodes[Int(child)].nextSibling) == RenderTree.none, "у \(nodes[n].kind) ноды \(n) больше одного ребёнка")
     let cs = layoutNode(child, BoxConstraints(min: .zero, max: p))
     let size = c.constrain(cs)

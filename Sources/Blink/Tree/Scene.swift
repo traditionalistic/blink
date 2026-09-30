@@ -199,6 +199,7 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   private func claimCompletion() {
     guard let c = Transaction.completion, !completions.contains(where: { $0 === c }) else { return }
     c.scenes += 1
+    c.claimed = true
     completions.append(c)
   }
 

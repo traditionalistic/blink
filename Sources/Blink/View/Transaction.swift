@@ -38,7 +38,7 @@ public func withAnimation<Result>(_ animation: Animation? = .default,
   Transaction.completion = c
   defer {
     Transaction.completion = saved
-    if c.scenes == 0 { Task { @UIActor in c.action() } }   // body не тронул ни одну сцену
+    if !c.claimed { Task { @UIActor in c.action() } }   // body не тронул ни одну сцену
   }
   var a = animation
   a?.group = c.group
@@ -54,6 +54,8 @@ public func withAnimation<Result>(_ animation: Animation? = .default,
   let removed: Bool
   let action: @UIActor () -> Void
   var scenes = 0
+  /// Хоть одна сцена его брала: scenes == 0 после этого — отпущен (body сам позвал commit), а не «не тронут».
+  var claimed = false
 
   init(_ criteria: AnimationCompletionCriteria, _ action: @escaping @UIActor () -> Void) {
     Self.lastGroup &+= 1

@@ -232,7 +232,9 @@ public final class ImageStore: @unchecked Sendable {
     var e = old
     e.pending = 0
     defer { states[id] = .ready(e) }
-    guard case .decoded(let decoded) = outcome else { return false }
+    // Устарел (строка уехала за край prefetch'а, пока декодировалось) — как у первого декода: текстуру не заводим,
+    // запрос не выполнен — вернётся строка, уйдёт снова.
+    guard case .decoded(let decoded) = outcome, frame &- old.used < DecodeQueue.staleFrames else { return false }
     e.asked = old.pending
     guard let img = decoded, textures.freeSlots > 0, let new = register(img, shown: old.shown) else {
       return false

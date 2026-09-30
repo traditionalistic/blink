@@ -149,6 +149,25 @@ private func snapshot(_ id: ImageID, x: Float = 0, side: Float, fill: Bool = fal
   #expect(build(72).map { $0.slot != old.slot } == true)
 }
 
+/// Финальное ревью плана 21, пункт 8: передекод, пришедший, когда картинку не просили `staleFrames` кадров (строка
+/// уехала за край prefetch'а), текстуру не заводит — остаётся старая; строка вернулась — запрос уходит снова.
+@Test func staleRedecodeKeepsTheOldTextureUntilAskedAgain() async throws {
+  let store = try makeStore()
+  let id = ImageRegistry.shared.id(for: .data(png(100, 100, 0.35)))
+  var list = DisplayList()
+  func build(_ side: Float) { DisplayListBuilder.build(snapshot(id, side: side), images: store, into: &list) }
+  build(34)
+  await until(store) { store.status(id) != .loading }
+  build(72)
+  try await Task.sleep(for: .milliseconds(200))                   // декод под 72 — в inbox, не слит
+  for _ in 0..<DecodeQueue.staleFrames { store.beginFrame() }
+  store.drain()
+  #expect(store.bytes == 34 * 34 * 4)
+  build(72)
+  await until(store) { store.bytes == 72 * 72 * 4 }
+  #expect(store.bytes == 72 * 72 * 4)
+}
+
 /// scaledToFill (передано из Task 2): запрос покрывающий — max(px.x, px.y·w/h) × max(px.y, px.x·h/w) — уже у первого
 /// декода (пропорции — из заголовка ImageIO), видимая после обрезки часть в полном разрешении рамки, второго декода нет:
 /// 2:1 в рамке 40×40 — 80×40; 4:3 в 30×30 — 40×30 (меньше 1.5× рамки: передекод по порогу его бы не дал).
