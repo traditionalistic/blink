@@ -202,6 +202,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let renderer = try Renderer(context: MetalContext(device: device))
     let loop = FrameLoop(layer: metalLayer, renderer: renderer, source: source)
     self.loop = loop
+    // Приложение уже в фоне: didEnterBackground не придёт — цикл спит сразу, до willEnterForeground (M2 ревью Task 4).
+    if UIApplication.shared.applicationState == .background { loop.suspend() }
     loop.start()
     return loop
   }

@@ -1,4 +1,5 @@
 import Testing
+import Foundation
 import Synchronization
 @testable import Blink
 
@@ -140,6 +141,40 @@ import Synchronization
   nap.resume()
   #expect(nap.unpause())
   #expect(nap.enter() != nil)
+}
+
+private final class Order: Sendable {
+  let log = Mutex<[String]>([])
+  func append(_ s: String) { log.withLock { $0.append(s) } }
+  var all: [String] { log.withLock { $0 } }
+}
+
+/// Барьер фона (M1 ревью Task 4): `suspend()` возвращается только после кадра, который уже отдают GPU, а после него
+/// `submit` кадр не отдаёт.
+@Test func napSuspendWaitsForTheFrameBeingSubmitted() {
+  let nap = LinkNap()
+  let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+  let order = Order()
+  Thread.detachNewThread {
+    _ = nap.submit {
+      entered.signal()
+      release.wait()
+      order.append("submitted")
+    }
+  }
+  entered.wait()
+  Thread.detachNewThread {
+    nap.suspend()
+    order.append("suspended")
+    done.signal()
+  }
+  let early = done.wait(timeout: .now() + 0.05) == .success   // не ждёт кадр, который уже отдают, — провал
+  #expect(!early)
+  release.signal()
+  if !early { #expect(done.wait(timeout: .now() + 2) == .success) }
+  #expect(order.all == ["submitted", "suspended"])
+  #expect(!nap.submit { order.append("after") })
+  #expect(order.all == ["submitted", "suspended"])
 }
 
 private final class Wakes: Sendable { let count = Atomic(0) }

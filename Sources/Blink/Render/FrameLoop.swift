@@ -11,6 +11,10 @@ import Synchronization
 /// `asleep` — ставит в run loop render thread'а снятие паузы; тред один, так что блок выполнится после текущего колбэка,
 /// то есть после паузы. Инкремент, попавший уже в чтение `enter`, синхронизирует публикацию с колбэком (release/acquire
 /// по `wakes`): его изменение колбэк увидел сам и от него не уснул бы. Оба увидели — лишнее снятие паузы безвредно.
+///
+/// Фон — барьер (M1 ревью Task 4): кадр уходит на GPU только внутри `submit` под замком `gate`, флаг `suspended` там же
+/// перечитывается; `suspend()` пишет флаг и берёт замок. После возврата `suspend()` ни один кадр на GPU не уйдёт, а
+/// кадр, который отдают в этот момент, уже отдан.
 final class LinkNap: Sendable {
   static let idleCallbacks = 4
   private let wakes = Atomic<UInt64>(0)
@@ -18,6 +22,7 @@ final class LinkNap: Sendable {
   private let suspended = Atomic<Bool>(false)
   /// Пустых колбэков подряд — только render thread; атомик — ради Sendable.
   private let idleRun = Atomic<Int>(0)
+  private let gate = Mutex(())
 
   /// Render thread, начало колбэка: счётчик будильников, от которого судить о покое; nil — цикл в фоне: поставить паузу,
   /// кадр не строить.
@@ -47,7 +52,7 @@ final class LinkNap: Sendable {
   /// Любой поток, после публикации изменения. true — цикл спит: поставить `unpause` в run loop render thread'а.
   func wake() -> Bool {
     wakes.add(1, ordering: .sequentiallyConsistent)
-    return asleep.load(ordering: .sequentiallyConsistent) && !suspended.load(ordering: .relaxed)
+    return asleep.load(ordering: .sequentiallyConsistent) && !suspended.load(ordering: .sequentiallyConsistent)
   }
 
   /// Render thread (блок будильника или возврата из фона). true — снять паузу; в фоне — нет.
@@ -58,8 +63,22 @@ final class LinkNap: Sendable {
     return true
   }
 
-  /// Фон и остановка: будильники не будят до `resume`.
-  func suspend() { suspended.store(true, ordering: .sequentiallyConsistent) }
+  /// Render thread: отдать кадр GPU (`body` — от command buffer'а до commit), если цикл не в фоне. false — в фоне: кадр
+  /// не отдан.
+  func submit(_ body: () -> Void) -> Bool {
+    gate.withLock { _ in
+      guard !suspended.load(ordering: .sequentiallyConsistent) else { return false }
+      body()
+      return true
+    }
+  }
+
+  /// Фон и остановка: будильники не будят до `resume`, кадры на GPU не уходят. Ждёт кадр, который отдают сейчас, —
+  /// не дольше записи одного кадра: `inflight.wait()` FrameLoop'а — до барьера, GPU вызывающий не ждёт.
+  func suspend() {
+    suspended.store(true, ordering: .sequentiallyConsistent)
+    gate.withLock { _ in }
+  }
   func resume() { suspended.store(false, ordering: .sequentiallyConsistent) }
 }
 
@@ -95,6 +114,9 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private let nap = LinkNap()
   /// Link, поставленный на паузу, — для снятия её из блока будильника. Только render thread: `link` пишет main.
   private var pausedLink: CAMetalDisplayLink?
+  /// Кадр собран, но не отдан: фон настал между `nextFrame` и отдачей (барьер `suspend`). На возврате его показывают
+  /// заново из `frame` — источник уже счёл его нарисованным. Только render thread.
+  private var unshown = false
 
   /// Процесс-уникальный счётчик FrameLoop (пункт 1 фикс-волны): не ObjectIdentifier — адрес освобождённого
   /// FrameLoop переиспользуется, и SnapshotSource обманулся бы, приняв новый loop за старый.
@@ -150,8 +172,9 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     thread.perform { [weak self] in self?.unpause() }
   }
 
-  /// Фон (`BlinkHostView` на didEnterBackground): колбэк, заставший флаг, ставит паузу и не строит кадр (GPU в фоне не
-  /// трогаем), будильники не будят до `resume()`. Любой поток.
+  /// Фон (`BlinkHostView` на didEnterBackground; attach в фоне): после возврата ни один кадр не уйдёт на GPU — кадр,
+  /// который отдают сейчас, дожидаемся (не дольше его записи). Колбэк, заставший флаг, ставит паузу; будильники не будят
+  /// до `resume()`. Любой поток, кроме render thread.
   public func suspend() { nap.suspend() }
 
   /// Возврат из фона: снять паузу — кадр со всем, что опубликовано за фон. Main thread, как start/stop.
@@ -166,12 +189,15 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     if nap.unpause() { pausedLink?.isPaused = false }
   }
 
-  /// Render thread.
+  /// Render thread. Время показа забываем: первая разница после сна (и короткого, < 0.1 с) — не период кадра, и EMA,
+  /// по которой UIActor считает анимации, не должна её брать.
   private func pause(_ link: CAMetalDisplayLink) {
     pausedLink = link
     link.isPaused = true
+    lastPresentation = 0
   }
 
+  /// FrameLoop одноразовый: после stop() RenderThread не перезапустить, а сон остаётся в фоне (`suspended`).
   public func start() {
     guard link == nil else { return }   // повторный start() оставил бы висеть второй display link
     thread.start()
@@ -188,14 +214,16 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
 
   public func stop() { teardown(join: true) }
 
-  /// deinit может выполняться на render thread (weak delegate → strong temporary на время колбэка):
-  /// join там = self-deadlock.
+  /// deinit может выполняться на render thread (weak delegate → strong temporary на время колбэка или блока будильника):
+  /// join там = self-deadlock. И на любом треде, где зовут будильник (UIActor, main): `[weak self]` держит цикл сильно на
+  /// время вызова. Замок барьера в deinit свободен: колбэк держит цикл сильно, пока его держит.
   deinit { teardown(join: false) }
 
   private func teardown(join: Bool) {
     guard let link else { return }              // не стартовали или уже остановлены
-    nap.suspend()                               // будильники остановленному блоков не ставят
+    nap.suspend()                               // будильники остановленному блоков не ставят, кадры не уходят
     link.remove(from: thread.waitForRunLoop(), forMode: .default)
+    link.invalidate()
     self.link = nil
     thread.cancelAndStop(join: join)
   }
@@ -214,32 +242,40 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
                                images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval,
                                presentationTime: presentation)
     context.stats = statsBox
-    let built = source.nextFrame(into: &frame, context: context)
+    // Кадр, не отданный перед фоном (`unshown`), показывается заново: источник его уже счёл нарисованным.
+    let built = source.nextFrame(into: &frame, context: context) || unshown
     // Покой (решение 4 плана 23): кадр не строился, источнику кадры не нужны, декодов в полёте нет.
     if nap.leave(idle: !built && source.isIdle && !renderer.images.isDecoding, seen: seen) { pause(link) }
     guard built else { return }
-    inflight.wait()
-    let t0 = CACurrentMediaTime()
-    guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
-    cb.addCompletedHandler(signalInflight)
-    let scale = context.scale
-    let tex = update.drawable.texture           // размер берём у drawable: layer.drawableSize пишет main thread
-    let uniforms = Uniforms(viewport: SIMD2(Float(tex.width) / scale, Float(tex.height) / scale), scale: scale)
-    Signposts.interval(.encode) {
-      renderer.encode(frame, uniforms: uniforms, into: cb, target: tex, clear: source.clearColor)
-    }
-    #if !targetEnvironment(simulator)
-    if measuresPresentation {
-      let box = statsBox, interval = frameInterval
-      update.drawable.addPresentedHandler { d in
-        box.lock.withLock { $0.framePresented(at: d.presentedTime, target: presentation, interval: interval) }
+    inflight.wait()   // до барьера фона: suspend() ждёт не дольше записи кадра, GPU main не ждёт
+    let submitted = nap.submit {
+      let t0 = CACurrentMediaTime()
+      guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
+      cb.addCompletedHandler(signalInflight)
+      let scale = context.scale
+      let tex = update.drawable.texture           // размер берём у drawable: layer.drawableSize пишет main thread
+      let uniforms = Uniforms(viewport: SIMD2(Float(tex.width) / scale, Float(tex.height) / scale), scale: scale)
+      Signposts.interval(.encode) {
+        renderer.encode(frame, uniforms: uniforms, into: cb, target: tex, clear: source.clearColor)
       }
+      #if !targetEnvironment(simulator)
+      if measuresPresentation {
+        let box = statsBox, interval = frameInterval
+        update.drawable.addPresentedHandler { d in
+          box.lock.withLock { $0.framePresented(at: d.presentedTime, target: presentation, interval: interval) }
+        }
+      }
+      #endif
+      cb.present(update.drawable)
+      cb.commit()
+      let t1 = CACurrentMediaTime()
+      statsBox.lock.withLock { $0.record(.encode, seconds: t1 - t0); $0.frameCompleted(at: t1) }
     }
-    #endif
-    cb.present(update.drawable)
-    cb.commit()
-    let t1 = CACurrentMediaTime()
-    statsBox.lock.withLock { $0.record(.encode, seconds: t1 - t0); $0.frameCompleted(at: t1) }
+    unshown = !submitted
+    if !submitted {   // фон настал после nextFrame: кадр не отдан, покажем на возврате
+      inflight.signal()
+      pause(link)
+    }
   }
 }
 

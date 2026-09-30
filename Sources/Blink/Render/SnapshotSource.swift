@@ -145,6 +145,8 @@ public final class SnapshotSource: FrameSource, Sendable {
 
   /// Render thread (решение 4 плана 23): анимаций нет, в прошлом DisplayList нет видео и тикающих картинок (GIF,
   /// затухание) — остальное (publish, анимации, скроллы) будит цикл само.
+  /// ponytail: видимое видео держит цикл бодрым и на паузе плеера (апгрейд — KVO `timeControlStatus`), активная
+  /// `TimelineView` с `minimumInterval` — колбэками на каждом vsync (апгрейд — адаптивная частота display link'а).
   public var isIdle: Bool {
     !animating.load(ordering: .acquiring)
       && render.withLock { $0.list.videos.isEmpty && $0.list.nextImageFrame == .infinity }

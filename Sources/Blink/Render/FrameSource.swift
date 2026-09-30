@@ -30,7 +30,8 @@ public struct FrameContext {
 /// Поставщик кадров для FrameLoop. Вызывается на render thread.
 public protocol FrameSource: AnyObject, Sendable {
   /// Render thread. Заполнить `frame` и вернуть true, либо вернуть false, чтобы пропустить кадр
-  /// (на экране остаётся предыдущий).
+  /// (на экране остаётся предыдущий). На false `frame` не трогать: FrameLoop показывает его заново, если прошлый кадр
+  /// не успел уйти на GPU до фона.
   func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool
   var clearColor: RGBA { get }
   /// Render thread, после `nextFrame`, вернувшего false (решение 4 плана 23): пока источник не изменят, кадры ему не
