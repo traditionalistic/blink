@@ -156,20 +156,36 @@ private struct VideoPoster: View {
 
 /// Кружок-видео (решение 5 плана 17): `VideoLayer` в `.clipShape(.capsule)` 200×200; тап — play/pause (тот же
 /// вложенный одиночный тап, что у `PhotoThumb.onOpenPhoto`, — не конфликтует с двойным тапом ❤️ у `Bubble` снаружи).
-/// Кольцо прогресса — по времени показа, повёрнутое на −90° (начало сверху). Без своего `@State` (ревью Task 5
-/// плана 17, C1): плеер, `playing` и `progress` — у `ChatScreen` (через `Bubble`), опрос 10 Гц — её же `Task`, который
-/// `ChatDemo.stop()` умеет остановить вместе со сценой (`.onDisappear` этой строки не приходит при смене сцены демо —
-/// тот же корень, что у записи голоса). Не `player.addPeriodicTimeObserver`: тот отдаёт callback на GCD-очередь, не
-/// изолированную статически в UIActor (свой `@globalActor`, не MainActor). AVPlayer — `AVQueuePlayer` с
-/// `AVPlayerLooper`: 2-секундное видео крутится по кругу родной петлёй AVFoundation, без ручного seek на конец.
+/// Кольцо прогресса, повёрнутое на −90° (начало сверху), — внутри `TimelineView(.animation(paused: !playing))`
+/// (план 22): на каждом кадре дисплея (120 Гц на ProMotion, 60 Гц иначе) оно пересобирается одно, без `@State` и без
+/// опроса. Прогресс — время элемента плеера на host time показа кадра (`context.time`): `CMSyncConvertTime` в
+/// `timebase` элемента, делённое на длительность; нет `timebase` — `player.currentTime()`. Кольцо ходит ровно по
+/// часам видео, без дрожи, а петля само прыгает к 0 вместе с видео. Видео, заглушка, тап и доступность — вне
+/// `TimelineView`: по кадру пересобирается только кольцо. Без своего `@State` (ревью Task 5 плана 17, C1): плеер и
+/// `playing` — у `ChatScreen` (через `Bubble`). AVPlayer — `AVQueuePlayer` с `AVPlayerLooper`: 2-секундное видео
+/// крутится по кругу родной петлёй AVFoundation, без ручного seek на конец.
 private struct VideoBubble: View, Equatable {
   let player: AVPlayer?
   let playing: Bool
-  let progress: Float
   let onToggle: @UIActor () -> Void
 
   nonisolated static func == (a: VideoBubble, b: VideoBubble) -> Bool {
-    a.player === b.player && a.playing == b.playing && a.progress == b.progress
+    a.player === b.player && a.playing == b.playing
+  }
+
+  /// Доля проигранного в элементе плеера на host time `time` (0…1); нет плеера, элемента или длительности — 0.
+  @UIActor private static func progress(of player: AVPlayer?, at time: Double) -> Float {
+    guard let player, let item = player.currentItem else { return 0 }
+    let d = item.duration.seconds
+    guard d.isFinite, d > 0 else { return 0 }
+    let t: Double
+    if let tb = item.timebase {
+      let host = CMTime(seconds: time, preferredTimescale: 1_000_000_000)
+      t = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: tb).seconds
+    } else {
+      t = player.currentTime().seconds
+    }
+    return t.isFinite ? Float(min(max(t / d, 0), 1)) : 0
   }
 
   var body: some View {
@@ -181,12 +197,14 @@ private struct VideoBubble: View, Equatable {
       } else {
         Circle().fill(RGBA(r: 0.16, g: 0.16, b: 0.2, a: 1)).frame(width: 200, height: 200)
       }
-      Circle()
-        .trim(from: 0, to: progress)
-        .stroke(RGBA(r: 1, g: 1, b: 1, a: 0.9), lineWidth: 3)
-        .rotationEffect(.degrees(-90))
-        .frame(width: 200, height: 200)
-        .allowsHitTesting(false)
+      TimelineView(.animation(paused: !playing)) { context in
+        Circle()
+          .trim(from: 0, to: Self.progress(of: player, at: context.time))
+          .stroke(RGBA(r: 1, g: 1, b: 1, a: 0.9), lineWidth: 3)
+          .rotationEffect(.degrees(-90))
+          .frame(width: 200, height: 200)
+          .allowsHitTesting(false)
+      }
     }
     .onTapGesture { onToggle() }   // на всём кружке, не только на VideoLayer: работает и до готовности плеера (no-op)
     // Подпись и value раздельно (решение 7 плана 18): VoiceOver читает «Видеосообщение, Воспроизводится/Пауза».
@@ -213,11 +231,11 @@ struct Bubble: View, Equatable {
   /// демо в фоне (`DemoMedia`) и приходят снаружи, а не из самого сообщения: до готовности оба `nil`.
   let gifSource: ImageSource?
   let videoPlayer: AVPlayer?
-  /// `playing`/`progress` кружка-видео — тоже снаружи (ревью Task 5, C1): у ЧУЖИХ строк (не `.video`) вызывающий
-  /// (`ChatScreen.body`) подставляет константы (`false`/`0`) независимо от реального состояния, поэтому смена
-  /// прогресса 10 раз в секунду не задевает их `==` и не пересобирает всю ленту — меняется только строка видео.
+  /// `playing` кружка-видео — тоже снаружи (ревью Task 5, C1): у ЧУЖИХ строк (не `.video`) вызывающий
+  /// (`ChatScreen.body`) подставляет константу `false` независимо от реального состояния, поэтому play/pause не
+  /// задевает их `==` и не пересобирает всю ленту — меняется только строка видео. Прогресса тут нет: кольцо ведёт
+  /// `TimelineView` внутри `VideoBubble`.
   let videoPlaying: Bool
-  let videoProgress: Float
   let onToggleLike: @UIActor (Int) -> Void
   let onReply: @UIActor (ChatMessage) -> Void
   let onOpenPhoto: @UIActor (ChatMessage) -> Void
@@ -233,7 +251,7 @@ struct Bubble: View, Equatable {
   nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
     a.message == b.message && a.palette == b.palette && a.book === b.book && a.liked == b.liked
       && a.gifSource == b.gifSource && a.videoPlayer === b.videoPlayer
-      && a.videoPlaying == b.videoPlaying && a.videoProgress == b.videoProgress
+      && a.videoPlaying == b.videoPlaying
   }
 
   var body: some View {
@@ -252,7 +270,7 @@ struct Bubble: View, Equatable {
           GifBubble(source: gifSource)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         case .video:
-          VideoBubble(player: videoPlayer, playing: videoPlaying, progress: videoProgress, onToggle: onToggleVideo)
+          VideoBubble(player: videoPlayer, playing: videoPlaying, onToggle: onToggleVideo)
             .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         case .none:
           Pill(message: message, palette: palette)
@@ -398,9 +416,9 @@ struct ChatTextView: UIViewRepresentable {
   var typing: (@UIActor (Bool) -> Void)?
   /// Гасит «открыто: …» в шапке и отменяет её 2‑секундный таймер (план 15, решение 5) — вместе со сценой, как typing.
   var stopOpened: (@UIActor () -> Void)?
-  /// Останавливает кружок-видео и его 10 Гц опрос прогресса (ревью Task 5 плана 17, C1) — вместе со сценой, как
-  /// `stopOpened`: `.onDisappear` не приходит при смене сцены демо (тот же корень, что у записи голоса, решение
-  /// 6fe49ba), а плеер и бесконечный `Task` без этого крючка продолжали бы жить и дёргать UIActor после переключения.
+  /// Ставит кружок-видео на паузу (ревью Task 5 плана 17, C1) — вместе со сценой, как `stopOpened`: `.onDisappear`
+  /// не приходит при смене сцены демо (тот же корень, что у записи голоса, решение 6fe49ba), а плеер без этого
+  /// крючка продолжал бы играть после переключения; `playing = false` останавливает и `TimelineView` кольца.
   var stopVideo: (@UIActor () -> Void)?
   nonisolated init() {}
 }
@@ -461,11 +479,6 @@ struct ChatScreen: View {
   /// `AVPlayerLooper` должен жить, пока крутится петля — иначе видео останавливается на конце (решение 5 плана 17).
   @State private var videoLooper: AVPlayerLooper?
   @State private var videoPlaying = false
-  @State private var videoProgress: Float = 0
-  /// Опрос прогресса видео 10 Гц (ревью Task 5 плана 17, C1): у `ChatScreen`, не у `VideoBubble` — свою строку List
-  /// вправе пересобрать заново в любой момент (виртуализация), а этот `Task` должен остановиться по одному явному
-  /// сигналу (`stopVideo()`, из `ChatDemo.stop()`), не по чужому `.onDisappear`, который при смене сцены не приходит.
-  @State private var videoPollTask: Task<Void, Never>?
   @State private var loading = false
   @State private var draft = ""
   @State private var atBottom = true
@@ -538,12 +551,11 @@ struct ChatScreen: View {
         if m.isDate {
           DateHeader(text: m.text, palette: palette)
         } else {
-          // videoPlaying/videoProgress — константы (false/0) для всех строк, кроме самой .video (см. Bubble): иначе
-          // 10 Гц прогресса пересобирала бы всю ленту, а не одну строку кружка.
+          // videoPlaying — константа false для всех строк, кроме самой .video (см. Bubble): иначе play/pause
+          // пересобирал бы всю ленту, а не одну строку кружка.
           Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
                  gifSource: gifSource, videoPlayer: videoPlayer,
                  videoPlaying: m.media == .video ? videoPlaying : false,
-                 videoProgress: m.media == .video ? videoProgress : 0,
                  onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) },
                  onToggleVideo: { toggleVideo() }, onOpenMenu: { openMenu($0) })
             .layerEffect(.dissolve(progress: dissolving.contains(m.id) ? 1 : 0))
@@ -597,7 +609,7 @@ struct ChatScreen: View {
       feed.deliver = { receive() }
       feed.typing = { typing = $0 }
       feed.stopOpened = { openedTask?.cancel(); opened = nil; if recording { stopRecording() } }   // и запись: onDisappear при смене сцены не приходит
-      feed.stopVideo = { stopVideo() }   // видео и его опрос — тоже со сценой (ревью Task 5 плана 17, C1)
+      feed.stopVideo = { stopVideo() }   // видео — тоже со сценой (ревью Task 5 плана 17, C1)
       loadDemoMedia()
     }
     .onDisappear { stopRecording() }   // Task таймера записи сам с экраном не уходит (минор ревью задачи 5)
@@ -625,44 +637,22 @@ struct ChatScreen: View {
     }
   }
 
-  /// Play/pause кружка-видео (решение 5 плана 17): опрос прогресса 10 Гц стартует только пока видео играет — на
-  /// паузе перестраивать (невидимо неизменное) кольцо незачем.
+  /// Play/pause кружка-видео (решение 5 плана 17): только плеер и `videoPlaying`; кольцо на паузе стоит, потому что
+  /// `TimelineView(.animation(paused: !playing))` в `VideoBubble` перестаёт получать кадры.
   private func toggleVideo() {
     guard let player = videoPlayer else { return }
     if videoPlaying {
       player.pause()
-      videoPollTask?.cancel(); videoPollTask = nil
     } else {
       player.play()
-      startVideoPolling()
     }
     videoPlaying.toggle()
   }
 
-  private func startVideoPolling() {
-    guard videoPollTask == nil, let player = videoPlayer else { return }
-    videoPollTask = Task { @UIActor in
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(100))
-        guard !Task.isCancelled else { return }
-        if let item = player.currentItem {
-          let d = item.duration.seconds
-          guard d.isFinite, d > 0 else { continue }
-          let p = Float(min(max(player.currentTime().seconds / d, 0), 1))
-          // Между опросами кольцо ведёт сам фреймворк (линейно за период опроса, каждый кадр), без display link в
-          // приложении; новый круг петли — сразу к началу, без анимации назад.
-          if p >= videoProgress { withAnimation(.linear(duration: 0.1)) { videoProgress = p } } else { videoProgress = p }
-        }
-      }
-    }
-  }
-
-  /// Останавливает видео и его опрос вместе со сценой (ревью Task 5 плана 17, C1): вызывается из
-  /// `feed.stopVideo` — `ChatDemo.stop()` зовёт его при смене сцены демо, когда `.onDisappear` строки не приходит
-  /// (сцена не размонтируется, только перестаёт рисоваться) — иначе плеер и Task крутились бы вечно, деля UIActor
-  /// с той сценой, что сейчас на экране.
+  /// Останавливает видео вместе со сценой (ревью Task 5 плана 17, C1): вызывается из `feed.stopVideo` —
+  /// `ChatDemo.stop()` зовёт его при смене сцены демо, когда `.onDisappear` строки не приходит (сцена не
+  /// размонтируется, только перестаёт рисоваться) — иначе плеер играл бы вечно, а кольцо строило бы кадры.
   private func stopVideo() {
-    videoPollTask?.cancel(); videoPollTask = nil
     videoPlayer?.pause()
     videoPlaying = false
   }
