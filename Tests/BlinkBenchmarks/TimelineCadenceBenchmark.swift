@@ -60,7 +60,8 @@ final class TimelineCadenceBenchmark: XCTestCase {
     try await Task.sleep(for: .seconds(1))
     let (c1, l1, t1) = (await Task { @UIActor in counter.count }.value, links.ticks, CACurrentMediaTime())
     // presented — `stats.fps`: скользящая частота по последним 120 показанным кадрам (точные счётчики — подпроект 23).
-    let presented = loop.stats.fps
+    let stats = loop.stats
+    let presented = stats.fps
     // Пропуск — только когда не тикал и эталон: хоста на экране нет. Эталон тикал, а сборок нет — это и есть регресс
     // (assert ниже). После guard linkHz > 0 — деление в печати безопасно.
     guard l1 > l0 else {
@@ -74,8 +75,10 @@ final class TimelineCadenceBenchmark: XCTestCase {
     print("timeline cadence \(Int(builds.rounded())) Hz, presented \(Int(presented.rounded())) Hz (display max \(maxHz))")
     let ratio = String(format: "%.2f", builds / linkHz)
     print("display link \(Int(linkHz.rounded())) Hz, builds/link \(ratio), thermal \(thermal.name)")
+    print(String(format: "gpu avg %.2f ms, load %.0f%%", stats.average(.gpu) * 1000, stats.gpuLoad * 100))
 
     #if !targetEnvironment(simulator)
+    XCTAssertGreaterThan(stats.average(.gpu), 0, "completion-обработчик не пишет время GPU")
     XCTAssertGreaterThan(c1, c0, "эталонный display link тикал, а содержимое TimelineView не собиралось")
     if ProcessInfo.processInfo.isLowPowerModeEnabled {
       print("skipped assert: Low Power Mode")
