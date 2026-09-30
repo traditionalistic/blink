@@ -37,6 +37,9 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   var commitTask: Task<Void, Never>?
   /// Боксы, чей элемент надо пересобрать, но invalidate пришёл во время body (применяется после прохода).
   private var pending: ContiguousArray<StateBox> = []
+  /// Токены @Observable, чей переход пришёл с чужого потока: ещё одна пересборка после ближайшего commit'а — он мог
+  /// прочесть значение до того, как пишущий поток его сохранил (willSet раньше записи).
+  private var rechecks: ContiguousArray<StateBox> = []
   /// Анимации транзакций по элементам (решение 7 плана 6): invalidate внутри withAnimation; забираются ближайшим проходом.
   private var transactions: [Int32: Animation] = [:]
   /// Completion транзакций, чьи изменения получила сцена (задача 8 плана 21): отпускаются в commit'е, когда записей их
@@ -200,6 +203,14 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     elements.markNeedsBuild(box.element)
     if let a = Transaction.animation { transactions[box.element] = a }
     schedule()
+  }
+
+  /// Переход токена с чужого потока (ElementBox.onObservableChange): ещё раз пересобрать после ближайшего commit'а.
+  func recheck(_ box: StateBox) { rechecks.append(box) }
+
+  private func recheckNow() {
+    for b in rechecks { b.touch() }
+    rechecks.removeAll(keepingCapacity: true)
   }
 
   /// Ручная пометка элемента (императивный доступ к элементам, тесты). Внутри прохода запрещена:
@@ -503,6 +514,7 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// скролла), затем флаг анимаций для render thread: defer'ы идут в обратном порядке.
   @discardableResult
   public func commit() -> Bool {
+    defer { if !rechecks.isEmpty { recheckNow() } }   // последним: после publish и у тихого commit'а
     defer { publishFrameDemand() }
     defer { hooks.drain() }   // решение 1 плана 13: действия — после commit'а, вне реконсиляции
     let accessibility = accessibilityWanted.load(ordering: .relaxed)

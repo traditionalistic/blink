@@ -1,3 +1,5 @@
+import Synchronization
+
 /// Кому StateBox сообщает о мутации. Scene (Task 8) реализует: needsBuild на элемент + планирование commit.
 /// Передаётся бокс, а не индекс: индекс — это слот, который тот же проход реконсиляции может освободить
 /// и отдать другому элементу, а бокс о своей смерти знает сам (markDead → element == none).
@@ -12,6 +14,11 @@
   var value: Any
   /// none — элемент удалён: слот уже во freeList и мог достаться чужому элементу, звать invalidate по нему нельзя.
   public private(set) var element: Int32
+  /// Только у токена @Observable (ElementBox.observation): подписка элемента стоит и ещё не срабатывала — повтор
+  /// содержимого без новых входов (кадр TimelineView, сдвиг окна List) подписку не ставит заново.
+  var armed = false
+  /// Только у токена: переход с чужого потока уже заказан — записи пачкой дают одну задачу (склейка).
+  nonisolated let hopPending = Atomic<Bool>(false)
   /// weak, не unowned: сбежавший Binding переживает Scene, а при её освобождении elements рушится целиком
   /// и willFree() не зовётся — бокс остаётся «живым» (element != none), и unowned дал бы trap на записи.
   weak var owner: (any Invalidating)?
@@ -21,6 +28,7 @@
   func markDead() { element = ElementStore.none }
   /// Инвалидация без записи значения: токен @Observable-чтений элемента (ElementBox.observation).
   func touch() {
+    armed = false
     guard element != ElementStore.none else { return }
     owner?.invalidate(self)
   }

@@ -59,13 +59,15 @@ final class TimelineBox<Content: View>: AnyTimelineBox {
   var view: TimelineView<Content>
   init(_ v: TimelineView<Content>) { view = v }
 
+  /// Кадр или срабатывание подписки: содержимое не подписывается заново, пока подписка взведена (Reconciler.reinstall).
   override func rebuild(_ r: inout Reconciler, element e: Int32) {
-    let saved = (r.parentNode, r.prevNode, r.env)
+    let saved = (r.parentNode, r.prevNode, r.env, r.reinstall)
     r.parentNode = r.nearestNode(above: e)
     r.prevNode = r.nodeBefore(e)
     r.env = r.store.elements[Int(e)].env
+    r.reinstall = false
     build(&r, e)
-    (r.parentNode, r.prevNode, r.env) = saved
+    (r.parentNode, r.prevNode, r.env, r.reinstall) = saved
   }
 
   func build(_ r: inout Reconciler, _ e: Int32) {

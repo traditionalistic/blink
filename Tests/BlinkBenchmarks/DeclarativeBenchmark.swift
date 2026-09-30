@@ -93,6 +93,15 @@ struct PlainRows: View {
   }
 }
 
+/// Часы сцены бенчмарка (класс: UIActor-замыкание clock — Sendable, var не захватить).
+@UIActor private final class BenchClock { var now = 0.0 }
+
+/// TimelineView, чьё содержимое читает модель на каждом кадре.
+struct ObservableTimeline: View {
+  let item: BenchItem
+  var body: some View { TimelineView(.animation) { _ in Text("\(item.count)") } }
+}
+
 /// Свободная функция: XCTestCase не Sendable, в Task { @UIActor } его не захватить.
 private func median(_ runs: Int, _ body: () -> Void) -> Double {
   var t: [Double] = []
@@ -218,6 +227,31 @@ final class DeclarativeBenchmark: XCTestCase {
       #if !DEBUG
       XCTAssertEqual(allocs, 0, "трекинг без чтений аллоцирует")
       #endif
+      sem.signal()
+    }
+    sem.wait()
+  }
+
+  /// Fix-раунд 1 задачи 2 плана 24: подписки не копятся на повторах без записей — кадры TimelineView и сдвиги окна List.
+  func testObservableInstalls() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      let item = BenchItem(0)
+      let timeline = Scene(viewport: SIMD2(393, 852))
+      let clock = BenchClock()
+      timeline.clock = { clock.now }
+      timeline.setContent(ObservableTimeline(item: item)); timeline.commit()
+      var before = ElementBox.observationInstalls
+      for _ in 0..<600 { clock.now += 1.0 / 120; timeline.commit() }
+      let frames = ElementBox.observationInstalls - before
+      let list = Scene(viewport: SIMD2(393, 852))
+      list.setContent(ObservableBenchList(items: (0..<10_000).map(BenchItem.init))); list.commit()
+      let scroll = list.tree.children(of: list.root)[0], id = list.tree.scroll(scroll).id
+      before = ElementBox.observationInstalls
+      for k in 1...100 { list.scrollOffsets.set(id, SIMD2(0, Double(k) * 30)); list.commit() }
+      let shifts = ElementBox.observationInstalls - before
+      print("observable installs: timeline 600 frames \(frames), list scroll 100 shifts \(shifts)")
+      XCTAssertLessThanOrEqual(frames, 1, "кадры TimelineView подписываются заново")
       sem.signal()
     }
     sem.wait()

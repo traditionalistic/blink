@@ -1,3 +1,6 @@
+import Synchronization
+
+
 /// Dirty-состояние элемента: тот же инвариант, что у NodeFlags — помечен ⇒ помечены все предки,
 /// снимает флаги только Reconciler.
 @frozen public struct ElementFlags: OptionSet, Sendable {
@@ -35,21 +38,36 @@
   func willFree() {}
 
   /// Токен @Observable-чтений элемента (решение 3 плана 24): StateBox без значения — запись в прочитанное свойство идёт
-  /// тем же путём, что запись @State (pending во время прохода, мёртвый слот). Создаётся при первой пересборке с
-  /// чтением; ElementStore.free метит его мёртвым.
+  /// тем же путём, что запись @State (pending во время прохода, мёртвый слот). Создаётся при первой подписке;
+  /// ElementStore.free метит его мёртвым.
   var observation: StateBox?
   private var onChange: (@Sendable () -> Void)?
+  /// Сколько подписок поставлено за жизнь процесса (тесты и бенч: подписки не копятся на повторах содержимого).
+  static var observationInstalls = 0
 
-  /// onChange для withObservationTracking — одно замыкание на весь век бокса: без чтений Observation его не
-  /// запрашивает, и пересборка не аллоцирует. Зовётся синхронно в willSet модели на пишущем потоке: на UIActor —
-  /// сразу (withAnimation и completion транзакции цепляются, как у @State), иначе — задачей на UIActor.
+  /// onChange для withObservationTracking — одно замыкание на весь век бокса: Observation вычисляет его (и зовёт этот
+  /// метод) только при чтениях, так что пересборка без чтений не аллоцирует. Вызов = подписка поставлена: токен
+  /// взведён. onChange идёт синхронно в willSet модели на пишущем потоке: на UIActor — сразу (withAnimation и
+  /// completion транзакции цепляются, как у @State), иначе — одной задачей на пачку записей (склейка по hopPending).
+  /// Поддерживаемый путь — модели, которые view читают на UIActor, пишутся на нём же. Запись с чужого потока — по
+  /// возможности: willSet приходит до сохранения значения, и commit, запущенный переходом, может прочесть старое;
+  /// поэтому переход просит у Scene ещё одну пересборку после ближайшего commit'а (Scene.recheck). Сохранение, которое
+  /// опоздает и на неё, потеряется до следующей записи.
   func onObservableChange(_ owner: (any Invalidating)?, _ e: Int32) -> @Sendable () -> Void {
-    if let onChange { return onChange }
+    Self.observationInstalls += 1
+    if let observation, let onChange { observation.armed = true; return onChange }
     let token = StateBox((), element: e, owner: owner)
+    token.armed = true
     observation = token
-    // ponytail: Task на каждую мутацию с чужого потока; апгрейд — флаг «переход уже заказан» на токене.
     let f: @Sendable () -> Void = { [weak token] in
-      if UIActor.isCurrent { UIActor.assumeIsolated { token?.touch() } } else { Task { @UIActor in token?.touch() } }
+      guard let token else { return }
+      if UIActor.isCurrent { UIActor.assumeIsolated { token.touch() }; return }
+      guard !token.hopPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
+      Task { @UIActor in
+        token.hopPending.store(false, ordering: .releasing)   // до touch: запись после этой точки закажет свой переход
+        token.touch()
+        (token.owner as? Scene)?.recheck(token)
+      }
     }
     onChange = f
     return f

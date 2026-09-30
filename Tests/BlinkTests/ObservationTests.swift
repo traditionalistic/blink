@@ -1,4 +1,5 @@
 import Testing
+import Dispatch
 import Observation
 import Synchronization
 @testable import Blink
@@ -225,8 +226,11 @@ private struct Rows: View {
   let id = s.tree.scroll(scroll).id
   s.scrollOffsets.set(id, SIMD2(0, 10_000)); s.commit()           // строка 3 ушла
   #expect(!texts(s).contains("new"))
-  s.scrollOffsets.set(id, SIMD2(0, 0)); s.commit()                // вернулась — собрана сдвигом окна
-  items[3].title = "again"
+  items[3].title = "gone"      // снимает подписку строки 3 из прошлого окна; пересборка List её не ставит — строки нет
+  s.commit()
+  s.scrollOffsets.set(id, SIMD2(0, 0)); s.commit()                // вернулась — собрана и подписана сдвигом окна
+  #expect(texts(s).prefix(5) == ["t0", "t1", "t2", "gone", "t4"])
+  items[3].title = "again"                                        // сработать может только подписка возвращения
   s.commit()
   #expect(texts(s).prefix(5) == ["t0", "t1", "t2", "again", "t4"])
 }
@@ -283,7 +287,103 @@ private struct Paused: View {
   s.scrollOffsets.set(s.tree.scroll(scroll).id, SIMD2(0, 10_000))
   for _ in 0..<10 where s.commit() {}                               // окно и высоты улеглись
   #expect(!s.commit() && s.tree.list(list).stickyRow == -1)
+  // Сдвиг окна не подписывает поиск заново, пока подписка List взведена (Reconciler.observe): после срабатывания
+  // пересборка подписывает всё, что читает, включая строки выше окна.
+  let top = Int(s.tree.list(list).first)
+  items[top].title = "x"
+  s.commit()
   items[300].header = true                                          // строка 300 ни разу не была в окне
   s.commit()
   #expect(s.tree.list(list).stickyRow == 300)
+}
+
+private struct Ticking: View {
+  let m: Model
+  var body: some View { TimelineView(.animation) { _ in Text("\(m.count)") } }
+}
+
+/// Кадры TimelineView с неизменной моделью не ставят подписку заново; запись всё ещё доходит.
+@Test @UIActor func timelineFramesDoNotPileUpSubscriptions() {
+  let m = Model(), clock = Clock()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.clock = { clock.now }
+  s.setContent(Ticking(m: m)); s.commit()
+  let before = ElementBox.observationInstalls
+  for _ in 0..<120 { clock.now += 1.0 / 60; s.commit() }
+  #expect(ElementBox.observationInstalls - before <= 2)
+  m.count = 4
+  clock.now += 1.0 / 60; s.commit()
+  #expect(texts(s) == ["4"])
+}
+
+/// Сдвиги окна List без записей подписывают только въехавшие строки, а не всё окно на каждом сдвиге.
+@Test @UIActor func listWindowShiftsDoNotPileUpSubscriptions() {
+  let items = (0..<1000).map(Item.init)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(List(items, estimatedRowHeight: 20) { Text($0.title).frame(height: 20) })
+  s.commit()
+  let scroll = s.tree.children(of: s.root)[0]
+  let list = s.tree.children(of: scroll)[0], id = s.tree.scroll(scroll).id
+  func window() -> Range<Int> { Int(s.tree.list(list).first)..<Int(s.tree.list(list).first + s.tree.list(list).built) }
+  var seen = Set(window())
+  let initial = seen.count, before = ElementBox.observationInstalls
+  var shifts = 0, rows = 0
+  for k in 1...12 {
+    let w = window()
+    s.scrollOffsets.set(id, SIMD2(0, Double(k * 60))); s.commit()
+    if window() != w { shifts += 1 }
+    rows += window().count
+    seen.formUnion(window())
+  }
+  let installs = ElementBox.observationInstalls - before, entered = seen.count - initial
+  #expect(shifts >= 10 && installs <= entered && entered < rows)
+  let row = Int(s.tree.list(list).first) + 2
+  items[row].title = "moved"
+  s.commit()
+  #expect(texts(s).contains("moved"))
+}
+
+/// Пишущий поток задержан между willSet и сохранением: commit, запущенный переходом, читает старое значение, а
+/// перепроверка после него — новое.
+private final class Gate: Sendable {
+  let reached = Atomic<Bool>(false)
+  let release = DispatchSemaphore(value: 0)
+  let stored = DispatchSemaphore(value: 0)
+}
+
+private final class Gated: Observable, Sendable {
+  private let registrar = ObservationRegistrar()
+  private let storage = Mutex(0)
+  let gate = Gate()
+  var count: Int {
+    get { registrar.access(self, keyPath: \.count); return storage.withLock { $0 } }
+    set {
+      registrar.willSet(self, keyPath: \.count)
+      gate.reached.store(true, ordering: .sequentiallyConsistent)
+      gate.release.wait()
+      storage.withLock { $0 = newValue }
+      gate.stored.signal()
+      registrar.didSet(self, keyPath: \.count)
+    }
+  }
+}
+
+private struct GatedReader: View {
+  let m: Gated
+  var body: some View {
+    let v = m.count
+    // Пересборка от перехода: прочитали старое — только теперь пишущий поток сохраняет значение.
+    if m.gate.reached.exchange(false, ordering: .sequentiallyConsistent) { m.gate.release.signal(); m.gate.stored.wait() }
+    return Text("\(v)")
+  }
+}
+
+@Test @UIActor func offActorWriteLandingAfterTheCommitIsRechecked() async {
+  let m = Gated()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(GatedReader(m: m)); s.commit()
+  let writer = Task.detached { m.count = 7 }
+  for _ in 0..<400 where texts(s) != ["7"] { try? await Task.sleep(for: .milliseconds(5)) }
+  await writer.value
+  #expect(texts(s) == ["7"])
 }
