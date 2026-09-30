@@ -26,7 +26,8 @@ AsyncDisplayKit: main thread не считает ничего. В отличие
   premultiply, конверсии форматов и ресайза картинок.
 
 Что отложено во v2: ввод текста, macOS, инкрементальные GPU-буферы, полный
-Environment, параллельный layout и shaping. Rounded clip — сделан аналитически
+Environment, параллельный layout и shaping; расписания `TimelineView`, кроме
+`.animation` (`.periodic`, `.everyMinute`, `.explicit`), и `context.cadence`. Rounded clip — сделан аналитически
 (SDF, план 11), не отложен. Opacity-группы, blur и материал подложки — сделаны
 слоями кадра (offscreen-текстуры, план 12).
 
@@ -762,6 +763,35 @@ animatable-свойств при reconciliation и заводит записи �
   уходит из дерева в completion своих keyframes; «ещё» — смена `lineLimit` под пружиной, посты ниже едут FLIP'ом; зум и
   hero подменяют оверлей обратно на страницу строки и открывают просмотр в completion `.removed` (пружина осела — стык
   без скачка).
+
+### 9.4. TimelineView (план 22)
+
+- **API.** `TimelineView(.animation) { context in … }`, `.animation(minimumInterval: Double? = nil, paused: Bool =
+  false)` — как у SwiftUI, только расписание `.animation` (`AnimationTimelineSchedule`). `TimelineViewDefaultContext`:
+  `time` — host time кадра (база `CACurrentMediaTime()` и `CMClockGetHostTimeClock()`: прогресс по часам видео считается
+  напрямую), `date` — он же настенными часами. `cadence` нет.
+- **Семантика.** Пока `TimelineView` в дереве и не `paused`: на каждом commit'е, где время кадра сдвинулось вперёд
+  (`now > previous` в `Scene.commit`), содержимое пересобирается с `context.time == now` — временем показа кадра,
+  который этот commit собирает (у vsync-commit'а — `nextFrameTime` render thread'а). Пока есть хоть одна активная,
+  сцена просит кадры (`setAnimating` получает `|| реестр не пуст`): частота — частота display link (120 Гц на ProMotion
+  с ключом plist, 60 — на 60 Гц экране, ниже — под Low Power Mode). `minimumInterval` — кадр пропускается, пока с прошлой
+  сборки прошло меньше `minimumInterval − 1 мс`. `paused` — кадры не просит, собирается только с родителем (со временем
+  его commit'а); смена `paused` действует со следующего commit'а. Пересобирается только элемент `TimelineView` — body
+  предков не зовётся, Equatable-дети внутри содержимого пропускаются по `_isEqual`. Кадровая пересборка — без транзакции,
+  `.animation(_:value:)` внутри работает как обычно. Headless-сцена кадров не получает: пересборка — на commit'ах с новым
+  временем, которые заводит тест.
+- **Как работает.** `TimelineView` — примитив без ноды с боксом (`TimelineBox`: последнее значение view, время прошлой
+  сборки, `minimumInterval`). Активная — в реестре `SceneHooks.timelines` по индексу элемента (слот не переезжает до
+  `free`, `willFree` снимает запись); родитель пишет и снимает запись (`paused`) в `_reconcile`. `Scene.commit` после
+  tick'а анимаций и до цикла build → layout метит активные `elements.markNeedsBuild` напрямую (`invalidate` во время
+  прохода отложил бы пометку в pending); `rebuildDirty` доходит до них по `hasDirtyChild`, бокс пересобирает содержимое
+  по сохранённому значению с курсорами прохода, как `ViewBox.rebuild`. Сцена без `TimelineView` платит одну проверку
+  пустоты реестра.
+- **Стоимость.** Пересборка поддерева на каждом кадре: держите содержимое маленьким (кольцо, счётчик), неизменное —
+  Equatable-view или вне `TimelineView`. `timeline frame` (BENCH: List из 60 строк текста + кольцо `Circle().trim`) —
+  commit кадра (пометка + build + layout + snapshot) 0.003–0.004 ms (Mac, Release), 1 malloc на кадр — оболочка
+  `Reconciler(owner:)` любого прохода build (ponytail в `Scene.withReconciler`); на устройстве к нему — `Task`
+  vsync-commit'а (ponytail в `Scene.vsync`).
 
 ## 10. Текст
 

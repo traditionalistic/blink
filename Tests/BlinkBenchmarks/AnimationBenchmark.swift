@@ -30,6 +30,21 @@ private struct Pulse: View {
   }
 }
 
+/// План 22: лента как чат (List, 60 строк текста) и кольцо прогресса в `TimelineView(.animation)` — доля из
+/// `context.time`, как кольцо кружка по часам видео.
+private struct TimelineChat: View {
+  var body: some View {
+    VStack(spacing: 0) {
+      List(0..<60, estimatedRowHeight: 40) { Text("Сообщение \($0)") }
+      TimelineView(.animation) { context in
+        Circle().trim(from: 0, to: Float(context.time.truncatingRemainder(dividingBy: 1)))
+          .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+          .frame(width: 40, height: 40)
+      }
+    }
+  }
+}
+
 final class AnimationBenchmark: XCTestCase {
   static let viewport = SIMD2<Float>(393, 852)
   static let spring = Animation.spring(response: 4, dampingFraction: 0.3)   // за 300 кадров не оседает
@@ -203,5 +218,26 @@ final class AnimationBenchmark: XCTestCase {
     XCTAssertLessThan(median, 0.004, "anim 2k transform: UIActor > 4 ms")
     XCTAssertLessThan(renderMedian, 0.003, "anim 2k transform: render > 3 ms")
     #endif
+  }
+
+  /// План 22: кадр с одной активной `TimelineView` — commit = пометка + пересборка кольца + layout + snapshot. Печать
+  /// среднего времени и аллокаций на кадр; asserts — только прежние.
+  func testTimelineFrame() async {
+    let (mean, allocs) = await Task { @UIActor () -> (Double, Int) in
+      let clock = BenchClock()
+      let scene = Scene(viewport: Self.viewport)
+      scene.clock = { clock.now }
+      scene.setContent(TimelineChat())
+      for _ in 0..<60 { clock.now += 1.0 / 120; scene.commit() }                  // прогрев
+      var total = 0.0
+      for _ in 0..<240 {
+        clock.now += 1.0 / 120
+        total += ContinuousClock().measure { scene.commit() } / .seconds(1)
+      }
+      clock.now += 1.0 / 120
+      let allocs = MallocCounter.mallocs { scene.commit() }
+      return (total / 240, allocs)
+    }.value
+    print("timeline frame: chat 60 rows + ring, commit mean \(mean * 1000) ms, allocs \(allocs) per frame")
   }
 }

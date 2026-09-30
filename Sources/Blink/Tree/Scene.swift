@@ -231,6 +231,9 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 
   /// Забирает elements/tree/transactions в реконсилятор через swap (без COW) и возвращает. time — старт анимаций прохода,
   /// animation — анимация всего прохода (setContent внутри withAnimation).
+  /// ponytail: `Reconciler(owner:)` — 1 malloc на проход: его пустой `ElementStore` под swap заводит таблицу окружений
+  /// `[EnvironmentValues()]`. Платит каждый проход: setContent, пересборка по @State, кадр активной TimelineView (план
+  /// 22). Апгрейд — internal-init ElementStore без таблицы для оболочки swap.
   private func withReconciler(time: Double, animation: Animation?, _ body: (inout Reconciler) -> Void) {
     // Внутри прохода self.elements/tree пустые: вложенный setContent/commit реконсилировал бы пустой store,
     // а его `committing = false` погасил бы флаг внешнего прохода.
@@ -425,7 +428,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// скролла), затем флаг анимаций для render thread: defer'ы идут в обратном порядке.
   @discardableResult
   public func commit() -> Bool {
-    defer { source.setAnimating(tree.isAnimating || keyboardInset != keyboard.to) }   // пока анимации идут, render thread просит кадры (решение 6 плана 6)
+    // Пока идут анимации или в дереве активная TimelineView, render thread просит кадры (решение 6 плана 6, 2 плана 22).
+    defer { source.setAnimating(tree.isAnimating || keyboardInset != keyboard.to || !hooks.timelines.isEmpty) }
     defer { hooks.drain() }   // решение 1 плана 13: действия — после commit'а, вне реконсиляции
     let accessibility = accessibilityWanted.load(ordering: .relaxed)
     let previous = lastTick
@@ -437,6 +441,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     // этого прохода — перенаправлять анимации от свежего presentation. Время не сдвинулось — tick переписал бы те же
     // значения и поднял paintGeneration: commit опубликовал бы тот же snapshot вместо того, чтобы остаться тихим.
     if tree.isAnimating && now > previous { measure(.animate) { tree.tickAnimations(at: now) } }
+    // TimelineView (решение 3 плана 22): кадр сдвинул время — активные пересобираются этим же проходом build.
+    if now > previous && !hooks.timelines.isEmpty { markTimelines(at: now) }
     // Клавиатура (решение 6 плана 10): вставка на время кадра; сдвинулась — корень перераскладывается.
     if keyboardInset != keyboard.to {
       let v = keyboardValue(at: now)
@@ -511,6 +517,14 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)
     return true
+  }
+
+  /// needsBuild активным TimelineView (решение 2 плана 22) напрямую: `invalidate` во время прохода отложил бы пометку в
+  /// pending. Собранные на этом же времени (родителем, setContent) и не выждавшие minimumInterval (допуск 1 мс) — мимо.
+  private func markTimelines(at now: Double) {
+    for (e, b) in hooks.timelines where now > b.last && now - b.last >= b.interval - 0.001 {
+      elements.markNeedsBuild(e)
+    }
   }
 
   /// Время body в секундах, под signpost'ом стадии. Запись в статистику — отдельно: commit копит время проходов.
