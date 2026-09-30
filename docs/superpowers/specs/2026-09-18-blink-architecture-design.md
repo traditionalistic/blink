@@ -788,11 +788,14 @@ animatable-свойств при reconciliation и заводит записи �
   по сохранённому значению с курсорами прохода, как `ViewBox.rebuild`. Сцена без `TimelineView` платит две проверки
   пустоты реестра: в теле `commit` и в `defer` с `setAnimating`.
 - **Стоимость.** Пересборка поддерева на каждом кадре: держите содержимое маленьким (кольцо, счётчик), неизменное —
-  Equatable-view или вне `TimelineView`. `minimumInterval` сокращает пересборки, но не кадры: пока `TimelineView`
-  активна, сцена просит каждый vsync, и commit'ы между пересборками тихие. `timeline frame` (BENCH: List из 60 строк
-  текста + кольцо `Circle().trim`) — commit кадра (пометка + build + layout + snapshot) 0.003–0.004 ms (Mac, Release),
-  0 malloc: оболочка `Reconciler` под swap — `ElementStore(shell:)` без таблицы окружений. На устройстве к кадру —
-  `Task` vsync-commit'а (ponytail в `Scene.vsync`).
+  Equatable-view или вне `TimelineView`. Как только от времени меняется paint содержимого, каждый кадр, как у любой
+  анимации, заново строит и snapshot на UIActor, и display list на render thread. `minimumInterval` сокращает
+  пересборки, но не кадры: пока `TimelineView` активна, сцена просит каждый vsync, и commit'ы между пересборками
+  тихие; кадры по сроку следующей сборки — план 23 (vsync-hop сообщает срок). `timeline frame` (BENCH: List из 60 строк
+  текста + кольцо `Circle().trim`) — commit кадра (пометка + build + layout + snapshot) 0.003–0.004 ms (headless-сцена
+  на Mac, Release), 0 malloc: оболочка `Reconciler` под swap — `ElementStore(shell:)` без таблицы окружений.
+  Хостированный симулятор (Release, настоящий `BlinkHostView`): hop на UIActor 16–26 µs в среднем, commit 21–26 µs. На
+  устройстве к кадру — `Task` vsync-commit'а (ponytail в `Scene.vsync`).
 
 ## 10. Текст
 

@@ -13,9 +13,23 @@ import XCTest
   @objc func tick() { ticks += 1 }
 }
 
+private extension ProcessInfo.ThermalState {
+  /// Имя для печати: у импортированного NS_ENUM интерполяция даёт rawValue, а не имя случая.
+  var name: String {
+    switch self {
+    case .nominal: "nominal"
+    case .fair: "fair"
+    case .serious: "serious"
+    case .critical: "critical"
+    @unknown default: "unknown"
+    }
+  }
+}
+
 /// План 22, решение 5: настоящий `BlinkHostView` на весь экран в окне, одна `TimelineView(.animation)` с кружком по
 /// времени кадра; за 1 с считаем сборки содержимого. Печать одна и та же на симуляторе и устройстве; assert — только
-/// на устройстве вне Low Power Mode (там ProMotion-iPhone держит 60 Гц, а `maximumFramesPerSecond` остаётся 120).
+/// на устройстве: сборки были всегда, частота — вне Low Power Mode (там ProMotion-iPhone держит 60 Гц, а
+/// `maximumFramesPerSecond` остаётся 120) и вне thermal serious/critical (система режет частоту кадров).
 final class TimelineCadenceBenchmark: XCTestCase {
   @MainActor func testTimelineCadence() async throws {
     let size = UIScreen.main.bounds.size
@@ -47,19 +61,26 @@ final class TimelineCadenceBenchmark: XCTestCase {
     let (c1, l1, t1) = (await Task { @UIActor in counter.count }.value, links.ticks, CACurrentMediaTime())
     // presented — `stats.fps`: скользящая частота по последним 120 показанным кадрам (точные счётчики — подпроект 23).
     let presented = loop.stats.fps
-    guard c1 > c0 else {
+    // Пропуск — только когда не тикал и эталон: хоста на экране нет. Эталон тикал, а сборок нет — это и есть регресс
+    // (assert ниже). После guard linkHz > 0 — деление в печати безопасно.
+    guard l1 > l0 else {
       print("skipped: no on-screen host (display link not delivering)")
       throw XCTSkip("no on-screen host (display link not delivering)")
     }
     let builds = Double(c1 - c0) / (t1 - t0)
     let linkHz = Double(l1 - l0) / (t1 - t0)
     let maxHz = UIScreen.main.maximumFramesPerSecond
+    let thermal = ProcessInfo.processInfo.thermalState
     print("timeline cadence \(Int(builds.rounded())) Hz, presented \(Int(presented.rounded())) Hz (display max \(maxHz))")
-    print("display link \(Int(linkHz.rounded())) Hz, builds/link \(String(format: "%.2f", builds / linkHz))")
+    let ratio = String(format: "%.2f", builds / linkHz)
+    print("display link \(Int(linkHz.rounded())) Hz, builds/link \(ratio), thermal \(thermal.name)")
 
     #if !targetEnvironment(simulator)
+    XCTAssertGreaterThan(c1, c0, "эталонный display link тикал, а содержимое TimelineView не собиралось")
     if ProcessInfo.processInfo.isLowPowerModeEnabled {
       print("skipped assert: Low Power Mode")
+    } else if thermal == .serious || thermal == .critical {
+      print("skipped assert: thermal \(thermal.name)")
     } else {
       XCTAssertGreaterThanOrEqual(builds, 0.9 * Double(maxHz))
     }

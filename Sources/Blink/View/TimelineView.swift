@@ -14,10 +14,11 @@ public struct AnimationTimelineSchedule: Sendable, Equatable {
 }
 
 /// Контекст сборки содержимого: `time` — host time кадра (база `CACurrentMediaTime()` и `CMClockGetHostTimeClock()`),
-/// `date` — он же настенными часами. `cadence` у SwiftUI — не делаем.
+/// `date` — он же настенными часами, считается по требованию: кадр, где его не читают, не зовёт часы. `cadence` у
+/// SwiftUI — не делаем.
 public struct TimelineViewDefaultContext: Sendable {
-  public let date: Date
   public let time: Double
+  public var date: Date { Date(timeIntervalSinceNow: time - CACurrentMediaTime()) }
 }
 
 /// Как `TimelineView(.animation)` у SwiftUI (решения 1–3 плана 22): пока в дереве и не `paused`, содержимое
@@ -69,8 +70,7 @@ final class TimelineBox<Content: View>: AnyTimelineBox {
 
   func build(_ r: inout Reconciler, _ e: Int32) {
     last = r.time
-    let date = Date(timeIntervalSinceNow: r.time - CACurrentMediaTime())
-    let content = view.content(TimelineViewDefaultContext(date: date, time: r.time))
+    let content = view.content(TimelineViewDefaultContext(time: r.time))
     r.children(of: e) { $0.child(content) }
     r.finish(e)
   }

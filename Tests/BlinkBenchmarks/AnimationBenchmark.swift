@@ -30,14 +30,19 @@ private struct Pulse: View {
   }
 }
 
+/// Счётчик сборок содержимого `TimelineView` (класс: запись в него не будит дерево и не аллоцирует).
+@UIActor private final class BuildCount { var n = 0 }
+
 /// План 22: лента как чат (List, 60 строк текста) и кольцо прогресса в `TimelineView(.animation)` — доля из
 /// `context.time`, как кольцо кружка по часам видео.
 private struct TimelineChat: View {
+  let builds: BuildCount
   var body: some View {
     VStack(spacing: 0) {
       List(0..<60, estimatedRowHeight: 40) { Text("Сообщение \($0)") }
       TimelineView(.animation) { context in
-        Circle().trim(from: 0, to: Float(context.time.truncatingRemainder(dividingBy: 1)))
+        builds.n += 1
+        return Circle().trim(from: 0, to: Float(context.time.truncatingRemainder(dividingBy: 1)))
           .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
           .frame(width: 40, height: 40)
       }
@@ -221,23 +226,27 @@ final class AnimationBenchmark: XCTestCase {
   }
 
   /// План 22: кадр с одной активной `TimelineView` — commit = пометка + пересборка кольца + layout + snapshot. Печать
-  /// среднего времени и аллокаций на кадр; asserts — только прежние.
+  /// среднего времени и аллокаций на кадр; assert — содержимое собрано на каждом измеренном кадре (сломанная пометка
+  /// дала бы тихие commit'ы и «хорошее» время), прочие asserts — прежние.
   func testTimelineFrame() async {
-    let (mean, allocs) = await Task { @UIActor () -> (Double, Int) in
-      let clock = BenchClock()
+    let (mean, allocs, builds) = await Task { @UIActor () -> (Double, Int, Int) in
+      let clock = BenchClock(), count = BuildCount()
       let scene = Scene(viewport: Self.viewport)
       scene.clock = { clock.now }
-      scene.setContent(TimelineChat())
+      scene.setContent(TimelineChat(builds: count))
       for _ in 0..<60 { clock.now += 1.0 / 120; scene.commit() }                  // прогрев
+      let before = count.n
       var total = 0.0
       for _ in 0..<240 {
         clock.now += 1.0 / 120
         total += ContinuousClock().measure { scene.commit() } / .seconds(1)
       }
+      let builds = count.n - before
       clock.now += 1.0 / 120
       let allocs = MallocCounter.mallocs { scene.commit() }
-      return (total / 240, allocs)
+      return (total / 240, allocs, builds)
     }.value
     print("timeline frame: chat 60 rows + ring, commit mean \(mean * 1000) ms, allocs \(allocs) per frame")
+    XCTAssertEqual(builds, 240, "содержимое TimelineView собиралось не на каждом измеренном кадре")
   }
 }

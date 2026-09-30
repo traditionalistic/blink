@@ -498,19 +498,20 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     }
   }
 
-  /// Последняя render-нода в поддереве элемента (none, если нод нет).
-  /// ponytail: O(поддерево); кэшировать в Element, если пропуски Equatable-поддеревьев подорожают.
+  /// Последняя render-нода в поддереве элемента в порядке документа (none, если нод нет). Дети — с конца по prevSibling:
+  /// первая найденная нода и есть последняя, ForEach без своей ноды отдаёт ноду последнего ребёнка за шаг.
+  /// ponytail: поддерево целиком без нод (пустые ForEach, группы из пустых) — O(поддерево); кэшировать в Element,
+  /// если такие соседи у точечных пересборок станут горячими.
   func lastNode(of e: Int32) -> Int32 {
     let n = store.elements[Int(e)].node
     if n != RenderTree.none { return n }
-    var last = RenderTree.none
-    var c = store.elements[Int(e)].firstChild
+    var c = store.elements[Int(e)].lastChild
     while c != ElementStore.none {
       let m = lastNode(of: c)
-      if m != RenderTree.none { last = m }
-      c = store.elements[Int(c)].nextSibling
+      if m != RenderTree.none { return m }
+      c = store.elements[Int(c)].prevSibling
     }
-    return last
+    return RenderTree.none
   }
 }
 
