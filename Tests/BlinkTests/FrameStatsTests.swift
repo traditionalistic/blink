@@ -24,3 +24,12 @@ import Testing
   s.frameCompleted(at: 1)
   #expect(s.fps == 0)
 }
+
+@Test func gpuLoadIsGpuTimeOverFramePeriod() {
+  var s = FrameStats()
+  #expect(s.gpuLoad == 0)
+  for i in 0..<10 { s.record(.gpu, seconds: 0.004); s.frameCompleted(at: Double(i) * 0.008) }   // 4 мс на GPU при кадрах через 8 мс
+  #expect(abs(s.gpuLoad - 0.5) < 1e-9)
+  for _ in 0..<FrameStats.window { s.record(.gpu, seconds: 0.020) }
+  #expect(s.gpuLoad == 1)   // не выше 1
+}

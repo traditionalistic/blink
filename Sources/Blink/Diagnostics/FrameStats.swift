@@ -1,7 +1,10 @@
 /// Кольцо последних `window` замеров на стадию. Чистый value-тип.
 public struct FrameStats: Sendable {
   public static let window = 120
-  public enum Stage: Int, CaseIterable, Sendable { case build, layout, snapshot, encode, present, animate }
+  public enum Stage: Int, CaseIterable, Sendable { case build, layout, snapshot, encode, present, animate
+    /// Время command buffer'а на GPU (`gpuEndTime - gpuStartTime`), пишет completion-обработчик `FrameLoop`.
+    case gpu
+  }
 
   private var samples: [[Double]] = Array(repeating: Array(repeating: 0, count: FrameStats.window), count: Stage.allCases.count)
   private var counts: [Int] = Array(repeating: 0, count: Stage.allCases.count)
@@ -41,5 +44,14 @@ public struct FrameStats: Sendable {
     let oldest = frameTimes[(frameCount - n) % FrameStats.window]
     guard newest > oldest else { return 0 }   // два кадра с одним timestamp дали бы inf
     return Double(n - 1) / (newest - oldest)
+  }
+}
+
+extension FrameStats {
+  /// Доля времени, занятая GPU нашими command buffer'ами, 0…1: среднее `.gpu` / средний период кадра.
+  /// Общесистемной загрузки iOS приложению не отдаёт, это загрузка только своей работой.
+  public var gpuLoad: Double {
+    let f = fps
+    return f > 0 ? min(1, average(.gpu) * f) : 0
   }
 }

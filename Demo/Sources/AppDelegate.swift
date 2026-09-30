@@ -1,5 +1,6 @@
 import UIKit
 import Blink
+import Metal
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -40,6 +41,11 @@ final class DemoViewController: UIViewController {
   /// UI-автоматизация (Maestro не умеет тап двумя пальцами). Без аргумента — tree.
   private var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "BlinkScene") ?? "") ?? .tree
   private let label = UILabel()
+  /// Строка ресурсов под таблицей: 62 знака, в 12 pt не влезают в ширину экрана — шрифт мельче.
+  private let resourceLabel = UILabel()
+  /// Один на жизнь контроллера; пересоздаётся, только если устройство нового FrameLoop другое.
+  private var sampler = ResourceSampler()
+  private var samplerDevice: MTLDevice?
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
@@ -55,6 +61,10 @@ final class DemoViewController: UIViewController {
     label.textColor = .white; label.numberOfLines = 0
     label.backgroundColor = UIColor.black.withAlphaComponent(0.6)
     view.addSubview(label)
+    resourceLabel.font = .monospacedSystemFont(ofSize: 9, weight: .medium)
+    resourceLabel.textColor = .white
+    resourceLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+    view.addSubview(resourceLabel)
     let tap = UITapGestureRecognizer(target: self, action: #selector(toggleScene))
     tap.numberOfTouchesRequired = 2
     view.addGestureRecognizer(tap)
@@ -78,8 +88,9 @@ final class DemoViewController: UIViewController {
     // В чате — под шапкой, иначе HUD закрывал её (финальная волна плана 15): выросла на строку колец сторис
     // (решение 5 плана 17) — офсет вслед за ней (было 64 под старые две строки).
     // В ленте — внизу: сверху навбар и сторис.
-    let hudY = mode == .feed ? view.bounds.height - view.safeAreaInsets.bottom - 114 : view.safeAreaInsets.top + (mode == .chat ? 112 : 8)
+    let hudY = mode == .feed ? view.bounds.height - view.safeAreaInsets.bottom - 130 : view.safeAreaInsets.top + (mode == .chat ? 112 : 8)
     label.frame = CGRect(x: 8, y: hudY, width: 270, height: 106)
+    resourceLabel.frame = CGRect(x: 8, y: hudY + 106, width: min(view.bounds.width - 16, 380), height: 14)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
     let tree = tree, decl = decl, text = text, list = list, anim = anim, form = form, transitions = transitions, effects = effects, chat = chat, feed = feed
@@ -132,7 +143,8 @@ final class DemoViewController: UIViewController {
   }
 
   private func refreshOverlay() {
-    guard let r = loop?.stats else { return }
+    guard let loop, case let r = loop.stats else { return }
+    if samplerDevice !== loop.device { samplerDevice = loop.device; sampler = ResourceSampler(device: loop.device) }
     let ms = { (s: Double) in s * 1000 }
     // fps — min(частота commit'ов, vsync): FrameLoop считает кадр только на новом поколении snapshot'а.
     // encode — один renderer.encode: DisplayListBuilder и BatchBuilder отрабатывают внутри nextFrame до t0.
@@ -201,5 +213,10 @@ final class DemoViewController: UIViewController {
     case .stress:
       label.text = String(format: " stress 20k  fps %.0f\n encode avg %.2f ms  p99 %.2f ms", r.fps, ms(r.average(.encode)), ms(r.p99(.encode)))
     }
+    let u = sampler.sample()
+    let free = u.availableBytes > 0 ? String(format: " (free %.1f GB)", Double(u.availableBytes) / 1_073_741_824) : ""
+    resourceLabel.text = String(format: " cpu %.0f%%  mem %.0f MB%@  gpu %.2f ms %.0f%%  vram %.0f MB", u.cpuPercent,
+                                Double(u.footprintBytes) / 1_048_576, free, ms(r.average(.gpu)), r.gpuLoad * 100,
+                                Double(u.gpuAllocatedBytes) / 1_048_576)
   }
 }

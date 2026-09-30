@@ -29,6 +29,19 @@ final class EncodeBenchmark: XCTestCase {
     measure { BatchBuilder.build(list, into: &out) }
   }
 
+  func testResourceSample() throws {
+    let sampler = ResourceSampler(device: try MetalContext.make().device)
+    _ = sampler.sample()   // прогрев
+    var last = sampler.sample()
+    var allocs = 0
+    let t0 = ContinuousClock.now
+    for _ in 0..<1000 { allocs += MallocCounter.mallocs { last = sampler.sample() } }
+    let d = (ContinuousClock.now - t0).components
+    let perCall = (Double(d.seconds) + Double(d.attoseconds) / 1e18) / 1000
+    print("resource sample: allocs \(allocs), \(perCall * 1e6) us, mem \(last.footprintBytes >> 20) MB")
+    XCTAssertEqual(allocs, 0, "ResourceSampler.sample аллоцирует")
+  }
+
   func testEncode20k() throws {
     let ctx = try MetalContext.make()
     let renderer = try Renderer(context: ctx)

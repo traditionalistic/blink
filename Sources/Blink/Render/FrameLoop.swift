@@ -3,6 +3,9 @@ import QuartzCore
 import Metal
 import Synchronization
 
+/// Общий для FrameLoop и completion-обработчика command buffer'а замок статистики.
+final class StatsBox: Sendable { let lock = Mutex(FrameStats()) }
+
 /// Владеет render thread. Delegate CAMetalDisplayLink вызывается на этом треде.
 public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
   private let layer: CAMetalLayer
@@ -24,7 +27,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   /// бы на 8 мс раньше, пока EMA догоняет), дальше — EMA.
   private var frameInterval: Double = 1.0 / 120
   private var intervalMeasured = false
-  private let statsLock = Mutex(FrameStats())
+  private let statsBox: StatsBox
   private var link: CAMetalDisplayLink?
   let thread: RenderThread   // internal: тесты проверяют join после stop()
 
@@ -33,10 +36,13 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private static let loopIDs = Atomic<UInt64>(0)
   private let loopID = FrameLoop.loopIDs.add(1, ordering: .relaxed).newValue
 
+  /// Устройство Metal: для `ResourceSampler(device:)`.
+  public var device: MTLDevice { renderer.context.device }
+
   /// Снимок под Mutex. ponytail: копия делит буферы массивов с render thread, следующий record()
   /// делает COW (~4 аллокации на чтение; оверлей читает 4 раза в секунду). Убрать: fixed-size storage
   /// (InlineArray с iOS 26) или отдавать сводку-POD вместо всей структуры.
-  public var stats: FrameStats { statsLock.withLock { $0 } }
+  public var stats: FrameStats { statsBox.lock.withLock { $0 } }
 
   /// Scale, с которым render thread соберёт следующий кадр (internal: это же читают тесты).
   var contentsScale: Float { Float(bitPattern: scaleBits.load(ordering: .relaxed)) }
@@ -45,7 +51,11 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     self.layer = layer; self.renderer = renderer; self.source = source
     let inflight = DispatchSemaphore(value: 3)
     self.inflight = inflight
-    signalInflight = { _ in inflight.signal() }
+    let box = StatsBox(); statsBox = box   // обработчик держит только ящик со статистикой, не FrameLoop: цикла удержания нет
+    signalInflight = { cb in
+      box.lock.withLock { $0.record(.gpu, seconds: cb.gpuEndTime - cb.gpuStartTime) }
+      inflight.signal()
+    }
     scaleBits = Atomic(Float(layer.contentsScale).bitPattern)
     thread = RenderThread()
     super.init()
@@ -104,7 +114,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     cb.present(update.drawable)
     cb.commit()
     let t1 = CACurrentMediaTime()
-    statsLock.withLock { $0.record(.encode, seconds: t1 - t0); $0.frameCompleted(at: t1) }
+    statsBox.lock.withLock { $0.record(.encode, seconds: t1 - t0); $0.frameCompleted(at: t1) }
   }
 }
 
