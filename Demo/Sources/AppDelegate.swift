@@ -6,7 +6,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
   var window: UIWindow?
   func application(_ app: UIApplication, didFinishLaunchingWithOptions opts: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
     let w = UIWindow(frame: UIScreen.main.bounds)
-    w.rootViewController = DemoViewController()
+    // Хост XCTest (BlinkBenchmarksDevice): демо-сцена по умолчанию (tree) тикает общий UIActor каждые 4 мс и рисует 2k
+    // нод, что искажает замеры бенчмарков в хосте. Под тестами окно остаётся пустым.
+    let testing = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    w.rootViewController = testing ? UIViewController() : DemoViewController()
     w.makeKeyAndVisible()
     window = w
     return true

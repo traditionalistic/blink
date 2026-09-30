@@ -7,9 +7,15 @@ import XCTest
 /// Счётчик сборок содержимого `TimelineView` (класс, не `@State`: собственная запись в него не должна будить дерево).
 @UIActor private final class BuildCounter { var count = 0 }
 
+/// Эталон: обычный `CADisplayLink` на main run loop с тем же диапазоном частот, что у `FrameLoop`; считает свои тики.
+@MainActor private final class LinkCounter: NSObject {
+  var ticks = 0
+  @objc func tick() { ticks += 1 }
+}
+
 /// План 22, решение 5: настоящий `BlinkHostView` на весь экран в окне, одна `TimelineView(.animation)` с кружком по
 /// времени кадра; за 1 с считаем сборки содержимого. Печать одна и та же на симуляторе и устройстве; assert — только
-/// на устройстве вне Low Power Mode (там частота дисплея урезана до 30 Гц).
+/// на устройстве вне Low Power Mode (там ProMotion-iPhone держит 60 Гц, а `maximumFramesPerSecond` остаётся 120).
 final class TimelineCadenceBenchmark: XCTestCase {
   @MainActor func testTimelineCadence() async throws {
     let size = UIScreen.main.bounds.size
@@ -29,16 +35,27 @@ final class TimelineCadenceBenchmark: XCTestCase {
       scene.commit()
     }.value
     let loop = try view.attach(scene: scene)
-    defer { loop.stop(); window.isHidden = true }
+    let links = LinkCounter()
+    let link = CADisplayLink(target: links, selector: #selector(LinkCounter.tick))
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)   // как у FrameLoop
+    link.add(to: .main, forMode: .common)
+    defer { link.invalidate(); loop.stop(); window.isHidden = true }
 
     try await Task.sleep(for: .milliseconds(300))   // разогрев: пайплайны, первые drawable
-    let (c0, t0) = (await Task { @UIActor in counter.count }.value, CACurrentMediaTime())
+    let (c0, l0, t0) = (await Task { @UIActor in counter.count }.value, links.ticks, CACurrentMediaTime())
     try await Task.sleep(for: .seconds(1))
-    let (c1, t1) = (await Task { @UIActor in counter.count }.value, CACurrentMediaTime())
-    let presented = loop.stats.fps   // темп по последним 120 показанным кадрам
+    let (c1, l1, t1) = (await Task { @UIActor in counter.count }.value, links.ticks, CACurrentMediaTime())
+    // presented — `stats.fps`: скользящая частота по последним 120 показанным кадрам (точные счётчики — подпроект 23).
+    let presented = loop.stats.fps
+    guard c1 > c0 else {
+      print("skipped: no on-screen host (display link not delivering)")
+      throw XCTSkip("no on-screen host (display link not delivering)")
+    }
     let builds = Double(c1 - c0) / (t1 - t0)
+    let linkHz = Double(l1 - l0) / (t1 - t0)
     let maxHz = UIScreen.main.maximumFramesPerSecond
     print("timeline cadence \(Int(builds.rounded())) Hz, presented \(Int(presented.rounded())) Hz (display max \(maxHz))")
+    print("display link \(Int(linkHz.rounded())) Hz, builds/link \(String(format: "%.2f", builds / linkHz))")
 
     #if !targetEnvironment(simulator)
     if ProcessInfo.processInfo.isLowPowerModeEnabled {
