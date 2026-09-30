@@ -19,6 +19,11 @@
     self.value = value; self.element = element; self.owner = owner
   }
   func markDead() { element = ElementStore.none }
+  /// Инвалидация без записи значения: токен @Observable-чтений элемента (ElementBox.observation).
+  func touch() {
+    guard element != ElementStore.none else { return }
+    owner?.invalidate(self)
+  }
   func set(_ v: Any) {
     value = v
     guard element != ElementStore.none else { return }

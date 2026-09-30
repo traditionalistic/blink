@@ -1,3 +1,5 @@
+import Observation
+
 /// Офсет i-го stored-свойства структуры — рантайм-вызов, которым пользуется сам Mirror
 /// (swift_reflectionMirror_recursiveChildOffset, ABI-стабилен с Swift 5.0). Индекс совпадает с индексом ребёнка Mirror.
 @_silgen_name("swift_reflectionMirror_recursiveChildOffset")
@@ -38,6 +40,10 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// уходят переходом строки призраками. Заполняет reconcileList только на время своего ForEach (стеком: у вложенного
   /// List — свой хвост).
   var listGhosts: ContiguousArray<Int32> = []
+  /// Элемент, которому пишутся @Observable-чтения замыканий, что реконсиляция детей зовёт после body (content ForEach,
+  /// строки List, решение 3 плана 24): composite на время детей своего body, List — строк окна, TimelineView — своего
+  /// содержимого. none — вне их (корень-примитив): такие чтения не подписываются.
+  var observing: Int32 = ElementStore.none
 
   public init(owner: (any Invalidating)? = nil) { self.init(owner: owner, store: ElementStore()) }
   /// store — например, `ElementStore(shell:)` под swap (Scene.withReconciler).
@@ -342,10 +348,28 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     rebuild(box, e)
   }
 
+  /// Область @Observable — только вычисление body: вложенная область Observation сливает свои чтения во внешнюю, так что
+  /// обёртка вокруг реконсиляции детей отдала бы родителю чтения вложенных composite. Замыкания детей, зовущиеся позже
+  /// (content ForEach), подписываются через `observing`.
   mutating func rebuild<V: View>(_ box: ViewBox<V>, _ e: Int32) {
     bind(box, e)
-    children(of: e) { r in r.child(box.view.body) }
+    let body = observe(e) { box.view.body }
+    let saved = observing
+    observing = e
+    children(of: e) { r in r.child(body) }
+    observing = saved
     finish(e)
+  }
+
+  /// apply под withObservationTracking: запись в прочитанное в нём @Observable-свойство → needsBuild элементу e (его бокс
+  /// пересобирается сам: composite, List, TimelineView). Без чтений Observation не создаёт список доступа и не вычисляет
+  /// onChange — ни одной аллокации. Вложенных областей apply не содержит: иначе их чтения достались бы и e.
+  /// ponytail: подписка без отмены — Observation не снимает регистрацию, пока она не сработала, и каждая пересборка без
+  /// записи в модель добавляет ещё одну в registrar читаемого свойства (растёт до первой записи в него). Апгрейд —
+  /// отменяемый трекинг, если Observation его откроет, или пропуск повторной подписки на тот же набор свойств.
+  func observe<T>(_ e: Int32, _ apply: () -> T) -> T {
+    guard e != ElementStore.none else { return apply() }
+    return withObservationTracking(apply, onChange: store.boxes[Int(e)]!.onObservableChange(owner, e))
   }
 
   /// Привязка @State/@Environment к боксам элемента по офсетам полей (решение 11): Mirror — один раз на тип
@@ -423,7 +447,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
       for d in v.data { if box.ids[i] != d[keyPath: v.id] { same = false; break }; i += 1 }
     }
     if same {
-      for d in v.data { child(v.content(d)) }
+      for d in v.data { child(observe(observing) { v.content(d) }) }
     } else {
       box.index.removeAll(keepingCapacity: true)
       var c = cursor, i = 0
@@ -447,7 +471,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
           cursor = ElementStore.none               // нового id не было: match создаст элемент после prevElement
           wasNew = true
         }
-        child(v.content(d))
+        child(observe(observing) { v.content(d) })
         if wasNew { cursor = store.elements[Int(prevElement)].nextSibling }   // восстановить позиционный курсор после вставки
       }
       // Сортировка перед удалением, а не `for (_, old) in box.index`: порядок обхода Dictionary зависит от

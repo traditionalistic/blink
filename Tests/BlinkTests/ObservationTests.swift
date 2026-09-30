@@ -1,0 +1,289 @@
+import Testing
+import Observation
+import Synchronization
+@testable import Blink
+
+@UIActor @Observable private final class Model {
+  var count = 0
+  var a = 0
+  var b = 0
+  var x: Float = 10
+  var name = "a"
+}
+
+@UIActor @Observable private final class Item: Identifiable {
+  let id: Int
+  var title: String
+  var header = false
+  init(_ id: Int) { self.id = id; title = "t\(id)" }
+}
+
+/// Модель, которую пишут с чужого потока (колбэк сети): Sendable за счёт Mutex, подписка — registrar вручную.
+private final class Remote: Observable, Sendable {
+  private let registrar = ObservationRegistrar()
+  private let storage = Mutex(0)
+  var count: Int {
+    get { registrar.access(self, keyPath: \.count); return storage.withLock { $0 } }
+    set { registrar.withMutation(of: self, keyPath: \.count) { storage.withLock { $0 = newValue } } }
+  }
+}
+
+/// Счётчик вызовов body по имени view.
+@UIActor private final class Calls {
+  var n: [String: Int] = [:]
+  func hit(_ k: String) { n[k, default: 0] += 1 }
+}
+
+@UIActor private final class Clock { var now = 0.0 }
+
+/// Строки текстовых нод дерева в порядке документа.
+@UIActor private func texts(_ s: Scene) -> [String] {
+  var out: [String] = []
+  func walk(_ n: Int32) {
+    if s.tree.nodes[Int(n)].kind == .text { out.append(s.tree.texts[Int(s.tree.nodes[Int(n)].payload)].props.string) }
+    for c in s.tree.children(of: n) { walk(c) }
+  }
+  walk(s.root)
+  return out
+}
+
+/// Элемент, чей бокс — ViewBox<V>.
+@UIActor private func element<V: View>(_ s: Scene, _: V.Type) -> Int32? {
+  s.elements.boxes.firstIndex { $0 is ViewBox<V> }.map { Int32($0) }
+}
+
+private struct Reader: View {
+  let m: Model
+  let calls: Calls
+  var body: some View {
+    calls.hit("reader")
+    return Text("\(m.count)")
+  }
+}
+
+private struct Quiet: View {
+  let calls: Calls
+  var body: some View {
+    calls.hit("quiet")
+    return Text("q")
+  }
+}
+
+private struct Screen: View {
+  let m: Model
+  let calls: Calls
+  var body: some View {
+    calls.hit("screen")
+    return VStack { Reader(m: m, calls: calls); Quiet(calls: calls) }
+  }
+}
+
+@Test @UIActor func writeRebuildsOnlyTheReadingElement() {
+  let m = Model(), calls = Calls()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Screen(m: m, calls: calls)); s.commit()
+  m.count = 5
+  #expect(s.commit())
+  #expect(texts(s) == ["5", "q"])
+  #expect(calls.n == ["screen": 1, "reader": 2, "quiet": 1])
+}
+
+private struct Inner: View {
+  let m: Model
+  let calls: Calls
+  var body: some View {
+    calls.hit("inner")
+    return Text("a\(m.a)")
+  }
+}
+
+private struct Outer: View {
+  let m: Model
+  let calls: Calls
+  var body: some View {
+    calls.hit("outer")
+    return VStack { Text("b\(m.b)"); Inner(m: m, calls: calls) }
+  }
+}
+
+/// Чтения вложенного composite не достаются родителю.
+@Test @UIActor func nestedReadsStayWithTheNestedElement() {
+  let m = Model(), calls = Calls()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Outer(m: m, calls: calls)); s.commit()
+  m.a = 1
+  s.commit()
+  #expect(texts(s) == ["b0", "a1"] && calls.n == ["outer": 1, "inner": 2])
+  m.b = 1
+  s.commit()
+  #expect(texts(s) == ["b1", "a1"] && calls.n["outer"] == 2)
+}
+
+private struct Bar: View {
+  let m: Model
+  var body: some View { Rectangle(fill: .white).frame(width: m.x, height: 10) }
+}
+
+/// withAnimation вокруг записи в модель на UIActor анимирует, как у @State: onChange идёт синхронно в транзакции.
+@Test @UIActor func withAnimationOnModelAnimates() {
+  let m = Model(), clock = Clock()
+  let s = Scene(viewport: SIMD2(200, 100))
+  s.clock = { clock.now }
+  s.setContent(Bar(m: m)); s.commit()
+  withAnimation(.linear(duration: 1)) { m.x = 100 }
+  s.commit()
+  clock.now = 0.5; s.commit()
+  let w = s.source.snapshot.ops.filter { $0.kind == .rect }.map(\.frame.size.x)
+  #expect(w == [55])
+}
+
+private struct RemoteReader: View {
+  let m: Remote
+  var body: some View { Text("\(m.count)") }
+}
+
+/// Запись с чужого потока: onChange не на UIActor → переход задачей; UIActor.isCurrent отличает потоки.
+@Test @UIActor func writeFromAnotherThreadArrives() async {
+  #expect(UIActor.isCurrent)
+  let m = Remote()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(RemoteReader(m: m)); s.commit()
+  let off = await Task.detached { m.count = 7; return UIActor.isCurrent }.value
+  #expect(!off)
+  await Task { @UIActor in }.value     // переход, поставленный записью, — в очереди UIActor раньше
+  s.commit()
+  #expect(texts(s) == ["7"])
+}
+
+private struct Writer: View {
+  let m: Model
+  var body: some View {
+    if m.count == 0 { m.count = 1 }
+    return Text("w")
+  }
+}
+
+/// Запись в модель во время body: читатель, собранный раньше в том же проходе, пересобирается следующим commit'ом.
+@Test @UIActor func writeDuringBodyAppliesOnNextCommit() {
+  let m = Model(), calls = Calls()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(VStack { Reader(m: m, calls: calls); Writer(m: m) })
+  #expect(texts(s) == ["0", "w"])
+  #expect(s.commit())
+  #expect(texts(s) == ["1", "w"])
+}
+
+private struct Switch: View {
+  let m: Model
+  let mode: Int
+  let calls: Calls
+  var body: some View {
+    if mode == 0 { Reader(m: m, calls: calls) } else if mode == 2 { Quiet(calls: calls) }
+  }
+}
+
+/// Элемент удалён, его слот занят другим — запись в модель, которую читал удалённый, никого не пересобирает.
+@Test @UIActor func removedElementIgnoresLaterWrites() {
+  let m = Model(), calls = Calls()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Switch(m: m, mode: 0, calls: calls)); s.commit()
+  let slot = element(s, Reader.self)
+  s.setContent(Switch(m: m, mode: 1, calls: calls)); s.commit()
+  s.setContent(Switch(m: m, mode: 2, calls: calls)); s.commit()
+  #expect(slot != nil && element(s, Quiet.self) == slot)
+  m.count = 9
+  #expect(!s.commit())
+  #expect(calls.n["quiet"] == 1 && texts(s) == ["q"])
+}
+
+private struct Rows: View {
+  let items: [Item]
+  var body: some View { VStack { ForEach(items) { Text($0.title) } } }
+}
+
+/// Чтения в content ForEach подписывают composite, в чьём body стоит ForEach.
+@Test @UIActor func forEachRowReadsUpdateTheRow() {
+  let items = (0..<5).map(Item.init)
+  let s = Scene(viewport: SIMD2(100, 200))
+  s.setContent(Rows(items: items))
+  s.commit()
+  items[3].title = "new"
+  s.commit()
+  #expect(texts(s) == ["t0", "t1", "t2", "new", "t4"])
+}
+
+/// Строки List строятся и вне прохода родителя (сдвиг окна): их чтения всё равно подписаны.
+@Test @UIActor func listRowReadsSurviveLeavingAndReenteringTheWindow() {
+  let items = (0..<1000).map(Item.init)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(List(items, estimatedRowHeight: 20) { Text($0.title).frame(height: 20) })
+  s.commit()
+  items[3].title = "new"
+  s.commit()
+  #expect(texts(s).prefix(5) == ["t0", "t1", "t2", "new", "t4"])
+  let scroll = s.tree.children(of: s.root)[0]
+  let id = s.tree.scroll(scroll).id
+  s.scrollOffsets.set(id, SIMD2(0, 10_000)); s.commit()           // строка 3 ушла
+  #expect(!texts(s).contains("new"))
+  s.scrollOffsets.set(id, SIMD2(0, 0)); s.commit()                // вернулась — собрана сдвигом окна
+  items[3].title = "again"
+  s.commit()
+  #expect(texts(s).prefix(5) == ["t0", "t1", "t2", "again", "t4"])
+}
+
+private struct Editor: View {
+  @Bindable var m: Model
+  var body: some View { Text("e") }
+  var name: Binding<String> { $m.name }
+}
+
+private struct Form: View {
+  @State private var m = Model()
+  let calls: Calls
+  var body: some View {
+    calls.hit("form")
+    return VStack { Text(m.name); Editor(m: m) }
+  }
+}
+
+/// Модель в @State, $m.name из дочернего @Bindable пишет — родитель, читающий name, пересобирается.
+@Test @UIActor func bindableWriteFromChildRebuildsReadingParent() {
+  let calls = Calls()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Form(calls: calls)); s.commit()
+  let editor = element(s, Editor.self)!
+  (s.elements.boxes[Int(editor)] as! ViewBox<Editor>).view.name.wrappedValue = "b"
+  #expect(s.commit())
+  #expect(texts(s) == ["b", "e"] && calls.n["form"] == 2)
+}
+
+private struct Paused: View {
+  let m: Model
+  var body: some View { TimelineView(.animation(paused: true)) { _ in Text("\(m.count)") } }
+}
+
+/// Содержимое TimelineView собирается вне body родителя — его чтения подписывают сам TimelineView.
+@Test @UIActor func pausedTimelineContentReadsUpdate() {
+  let m = Model()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(Paused(m: m)); s.commit()
+  m.count = 3
+  s.commit()
+  #expect(texts(s) == ["3"])
+}
+
+/// Поиск липкого заголовка выше окна (stickyHeaders) читает строки вне окна — их запись пересобирает List.
+@Test @UIActor func stickyHeaderSearchReadsUpdateTheList() {
+  let items = (0..<1000).map(Item.init)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(List(items, estimatedRowHeight: 20) { Text($0.title).frame(height: 20) }.stickyHeaders { $0.header })
+  s.commit()
+  let scroll = s.tree.children(of: s.root)[0]
+  let list = s.tree.children(of: scroll)[0]
+  s.scrollOffsets.set(s.tree.scroll(scroll).id, SIMD2(0, 10_000))
+  for _ in 0..<10 where s.commit() {}                               // окно и высоты улеглись
+  #expect(!s.commit() && s.tree.list(list).stickyRow == -1)
+  items[300].header = true                                          // строка 300 ни разу не была в окне
+  s.commit()
+  #expect(s.tree.list(list).stickyRow == 300)
+}

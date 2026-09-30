@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import Observation
 @testable import Blink
 
 /// Зеркало GridScene/TreeDemo декларативно: VStack → 40 × HStack.frame(height: 18) → 50 × Rectangle.flexGrow(1).
@@ -40,6 +41,54 @@ struct CellGrid: View {
   var body: some View {
     VStack(spacing: 0) {
       ForEach(0..<40) { _ in HStack(spacing: 2) { ForEach(0..<50) { _ in Cell() } }.frame(height: 18) }
+    }
+  }
+}
+
+/// Элемент данных ячейки для бенчей @Observable (решение 7 плана 24).
+@UIActor @Observable final class BenchItem {
+  var count = 0
+  let title: String
+  init(_ i: Int) { title = "Row \(i)" }
+}
+
+/// Ячейка, читающая count своего элемента; каждый вызов body — в счётчик.
+struct ObservableCell: View {
+  let item: BenchItem
+  var body: some View {
+    ObservableRegistry.calls += 1
+    return Rectangle(fill: item.count % 2 == 0 ? RGBA(r: 0, g: 1, b: 0) : RGBA(r: 1, g: 0, b: 0)).flexGrow(1)
+  }
+}
+
+@UIActor enum ObservableRegistry {
+  static var calls = 0
+}
+
+struct ObservableGrid: View {
+  let items: [BenchItem]
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(0..<40) { r in
+        HStack(spacing: 2) { ForEach(0..<50) { c in ObservableCell(item: items[r * 50 + c]) } }.frame(height: 18)
+      }
+    }
+  }
+}
+
+struct PlainDot: View, Equatable {
+  let i: Int
+  var body: some View { Rectangle(fill: RGBA(r: 0, g: Float(i) / 50, b: 0)).flexGrow(1) }
+}
+
+/// Body и content ForEach под трекингом, но без чтений @Observable: новое значение пересобирает корень, content ForEach
+/// зовётся для 50 точек (они Equatable — пропуск).
+struct PlainRows: View {
+  let on: Bool
+  var body: some View {
+    HStack(spacing: 0) {
+      Rectangle(fill: on ? RGBA(r: 0, g: 1, b: 0) : RGBA(r: 1, g: 0, b: 0)).flexGrow(1)
+      ForEach(0..<50) { PlainDot(i: $0) }
     }
   }
 }
@@ -129,6 +178,45 @@ final class DeclarativeBenchmark: XCTestCase {
       print("partial rebuild 1 cell of 2k: \(t * 1000) ms, allocs \(allocs)")
       #if os(iOS) && !targetEnvironment(simulator)
       XCTAssertLessThan(t, 0.0005, "partial rebuild > 0.5 ms")
+      #endif
+      sem.signal()
+    }
+    sem.wait()
+  }
+
+  /// Решение 7 плана 24: 2000 composite-ячеек читают count своего @Observable-элемента; запись в один — ровно одна
+  /// пересборка. allocs — повторная подписка пересобранной ячейки (список доступа и регистрация в registrar).
+  func testObservableOneOf2000() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      let items = (0..<2000).map(BenchItem.init)
+      let scene = Scene(viewport: SIMD2(393, 852))
+      scene.setContent(ObservableGrid(items: items)); scene.commit()
+      XCTAssertEqual(ObservableRegistry.calls, 2000)
+      for _ in 0..<3 { items[1234].count += 1; scene.commit() }   // прогрев
+      let before = ObservableRegistry.calls
+      let allocs = MallocCounter.mallocs { items[1234].count += 1; scene.commit() }
+      let rebuilt = ObservableRegistry.calls - before
+      print("observable 1 of 2000 rows: rebuilt \(rebuilt), allocs \(allocs)")
+      XCTAssertEqual(rebuilt, 1, "пересобралась не только читающая ячейка")
+      sem.signal()
+    }
+    sem.wait()
+  }
+
+  /// Решение 7 плана 24: body и content ForEach под withObservationTracking без чтений — ни одной аллокации. Реконсилятор
+  /// без Scene: специализированный путь setRoot, без замыкания reroot у Scene.setContent.
+  func testObservableBodyNoReads() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      var r = Reconciler()
+      let root = r.tree.makeNode(.zstack)
+      var on = false
+      for _ in 0..<3 { on.toggle(); r.setRoot(PlainRows(on: on), under: root) }   // прогрев
+      let allocs = MallocCounter.mallocs { on.toggle(); r.setRoot(PlainRows(on: on), under: root) }
+      print("observable body no reads allocs \(allocs)")
+      #if !DEBUG
+      XCTAssertEqual(allocs, 0, "трекинг без чтений аллоцирует")
       #endif
       sem.signal()
     }

@@ -33,6 +33,27 @@
   /// Зовётся ElementStore.free перед тем, как бокс отпускается: слот элемента уходит во freeList и будет
   /// переиспользован, поэтому всё, что переживает бокс (StateBox в сбежавшем Binding), должно замолчать.
   func willFree() {}
+
+  /// Токен @Observable-чтений элемента (решение 3 плана 24): StateBox без значения — запись в прочитанное свойство идёт
+  /// тем же путём, что запись @State (pending во время прохода, мёртвый слот). Создаётся при первой пересборке с
+  /// чтением; ElementStore.free метит его мёртвым.
+  var observation: StateBox?
+  private var onChange: (@Sendable () -> Void)?
+
+  /// onChange для withObservationTracking — одно замыкание на весь век бокса: без чтений Observation его не
+  /// запрашивает, и пересборка не аллоцирует. Зовётся синхронно в willSet модели на пишущем потоке: на UIActor —
+  /// сразу (withAnimation и completion транзакции цепляются, как у @State), иначе — задачей на UIActor.
+  func onObservableChange(_ owner: (any Invalidating)?, _ e: Int32) -> @Sendable () -> Void {
+    if let onChange { return onChange }
+    let token = StateBox((), element: e, owner: owner)
+    observation = token
+    // ponytail: Task на каждую мутацию с чужого потока; апгрейд — флаг «переход уже заказан» на токене.
+    let f: @Sendable () -> Void = { [weak token] in
+      if UIActor.isCurrent { UIActor.assumeIsolated { token?.touch() } } else { Task { @UIActor in token?.touch() } }
+    }
+    onChange = f
+    return f
+  }
 }
 
 /// Офсеты полей-обёрток (@State/@Environment) в значении view: одна запись на тип, заполняет
@@ -127,6 +148,7 @@ struct PropertyLayout { var offsets: [Int] }
     elements[n] = Element(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, env: 0)
     elements[n].flags = []
     if let b = boxes[n] {
+      b.observation?.markDead()
       b.willFree()
       // Динамические касты только здесь: удаление элемента — путь структурных изменений, не горячий.
       switch b {

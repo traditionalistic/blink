@@ -70,8 +70,12 @@ final class TimelineBox<Content: View>: AnyTimelineBox {
 
   func build(_ r: inout Reconciler, _ e: Int32) {
     last = r.time
-    let content = view.content(TimelineViewDefaultContext(time: r.time))
+    let context = TimelineViewDefaultContext(time: r.time)
+    let content = r.observe(e) { view.content(context) }
+    let saved = r.observing
+    r.observing = e
     r.children(of: e) { $0.child(content) }
+    r.observing = saved
     r.finish(e)
   }
 }

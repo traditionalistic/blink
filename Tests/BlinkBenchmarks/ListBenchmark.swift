@@ -20,6 +20,25 @@ struct BenchList: View {
   var body: some View { List(0..<100_000, estimatedRowHeight: 32) { BenchRow(i: $0) } }
 }
 
+/// Та же строка, но текст — из @Observable-элемента (решение 7 плана 24): body строки читает модель.
+struct ObservableBenchRow: View, Equatable {
+  let item: BenchItem
+  nonisolated static func == (a: Self, b: Self) -> Bool { a.item === b.item }
+  var body: some View {
+    HStack(spacing: 8) {
+      Text(item.title)
+      Spacer()
+      Text("\(item.count % 997)")
+    }
+    .padding(Insets(top: 6, leading: 12, bottom: 6, trailing: 12))
+  }
+}
+
+struct ObservableBenchList: View {
+  let items: [BenchItem]
+  var body: some View { List(0..<items.count, estimatedRowHeight: 32) { ObservableBenchRow(item: items[$0]) } }
+}
+
 /// Строка ленты для анимированной вставки (решение 1 плана 19): переход — самый внешний модификатор.
 private struct FadeLine: View, Equatable {
   let id: Int
@@ -86,6 +105,30 @@ final class ListBenchmark: XCTestCase {
       #if os(iOS) && !targetEnvironment(simulator)
       XCTAssertLessThan(median, 0.004, "list 100k: UIActor > 4 ms на кадр прокрутки")
       #endif
+      sem.signal()
+    }
+    sem.wait()
+  }
+
+  /// Решение 7 плана 24: скролл, как у list 100k, строки читают @Observable-модель — цена подписки въезжающих строк.
+  func testList100kObservableRowsScroll() {
+    let sem = DispatchSemaphore(value: 0)
+    Task { @UIActor in
+      let items = (0..<100_000).map(BenchItem.init)
+      let scene = Scene(viewport: SIMD2(393, 852))
+      scene.setContent(ObservableBenchList(items: items)); scene.commit()
+      let scroll = scene.tree.children(of: scene.root)[0]
+      let id = scene.tree.scroll(scroll).id
+      var y = 0.0
+      for _ in 0..<60 { y += 30; scene.scrollOffsets.set(id, SIMD2(0, y)); scene.commit() }   // прогрев
+      var allocs: [Int] = []
+      for k in 0..<240 {
+        y += 30
+        scene.scrollOffsets.set(id, SIMD2(0, y))
+        if k % 8 == 0 { allocs.append(MallocCounter.mallocs { scene.commit() }) } else { scene.commit() }
+      }
+      allocs.sort()
+      print("list 100k observable rows scroll allocs \(allocs[allocs.count / 2])/frame")
       sem.signal()
     }
     sem.wait()

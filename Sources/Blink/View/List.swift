@@ -237,7 +237,7 @@ extension Reconciler {
     // Апгрейд — кэш заголовков по версии данных.
     var sticky: D.Index? = nil
     var stickyRow = -1, stickyRows = 0..<Int32.max
-    if let isHeader = v.isHeader, !rows.isEmpty {
+    if let isHeader = v.isHeader, !rows.isEmpty { observe(e) {
       let top = min(tree.listTopRow(box.list), rows.upperBound - 1)
       let at = v.data.index(v.data.startIndex, offsetBy: top)
       var r = top, i = at
@@ -253,12 +253,12 @@ extension Reconciler {
       }
       stickyRows = Int32(max(r, 0))..<(next < rows.upperBound ? Int32(next) : .max)
       if r >= 0 && r < rows.lowerBound { sticky = i; stickyRow = r }
-    }
+    } }
     let row = v.row, key = v.id, inserted = changes?.inserted, isHeader = v.isHeader
     let ghosts = listGhosts.count
     if let removed = changes?.removed, !removed.isEmpty { collectListGhosts(e, removed) }
-    let saved = (parentNode, prevNode)
-    parentNode = box.list; prevNode = RenderTree.none
+    let saved = (parentNode, prevNode, observing)
+    parentNode = box.list; prevNode = RenderTree.none; observing = e      // строки окна подписывают List: окно сдвигается без родителя
     // Без `stickyHeaders(where:)` — прежний срез данных: ListWindow в неспециализированном ListBox.rebuild дороже (+2
     // malloc на строку окна). Смена наличия заголовков пересоздаёт строки, как смена типа view.
     children(of: e) { r in
@@ -272,7 +272,7 @@ extension Reconciler {
         })
       }
     }
-    (parentNode, prevNode) = saved
+    (parentNode, prevNode, observing) = saved
     if listGhosts.count > ghosts { listGhosts.removeLast(listGhosts.count - ghosts) }
     tree.setListWindow(box.list, first: rows.lowerBound, built: rows.count, owner: e, sticky: stickyRow,
                        stickyRows: stickyRows)
