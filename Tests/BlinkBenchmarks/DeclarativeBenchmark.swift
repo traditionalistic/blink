@@ -245,12 +245,19 @@ final class DeclarativeBenchmark: XCTestCase {
       for _ in 0..<600 { clock.now += 1.0 / 120; timeline.commit() }
       let frames = ElementBox.observationInstalls - before
       let list = Scene(viewport: SIMD2(393, 852))
-      list.setContent(ObservableBenchList(items: (0..<10_000).map(BenchItem.init))); list.commit()
+      let items = (0..<10_000).map(BenchItem.init)
+      list.setContent(ObservableBenchList(items: items)); list.commit()
       let scroll = list.tree.children(of: list.root)[0], id = list.tree.scroll(scroll).id
       before = ElementBox.observationInstalls
       for k in 1...100 { list.scrollOffsets.set(id, SIMD2(0, Double(k) * 30)); list.commit() }
       let shifts = ElementBox.observationInstalls - before
       print("observable installs: timeline 600 frames \(frames), list scroll 100 shifts \(shifts)")
+      let row = Int(list.tree.list(list.tree.children(of: scroll)[0]).first) + 3
+      before = ElementBox.observationInstalls
+      for _ in 0..<30 { items[row].count += 1; list.commit() }
+      let writes = ElementBox.observationInstalls - before
+      print("list 30 writes to one row \(writes)")
+      XCTAssertLessThanOrEqual(writes, 30, "запись в строку переподписывает всё окно")
       XCTAssertLessThanOrEqual(frames, 1, "кадры TimelineView подписываются заново")
       sem.signal()
     }

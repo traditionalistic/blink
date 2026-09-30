@@ -37,29 +37,37 @@ import Synchronization
   /// переиспользован, поэтому всё, что переживает бокс (StateBox в сбежавшем Binding), должно замолчать.
   func willFree() {}
 
-  /// Токен @Observable-чтений элемента (решение 3 плана 24): StateBox без значения — запись в прочитанное свойство идёт
-  /// тем же путём, что запись @State (pending во время прохода, мёртвый слот). Создаётся при первой подписке;
+  /// Токен @Observable-чтений элемента (решение 3 плана 24): его body (composite), содержимое TimelineView. Строки
+  /// ForEach и поиск sticky-заголовка List — на своих токенах строк (RowTokens). Создаётся при первой подписке;
   /// ElementStore.free метит его мёртвым.
-  var observation: StateBox?
-  private var onChange: (@Sendable () -> Void)?
+  var observation: ObservationToken?
   /// Сколько подписок поставлено за жизнь процесса (тесты и бенч: подписки не копятся на повторах содержимого).
   static var observationInstalls = 0
 
-  /// onChange для withObservationTracking — одно замыкание на весь век бокса: Observation вычисляет его (и зовёт этот
-  /// метод) только при чтениях, так что пересборка без чтений не аллоцирует. Вызов = подписка поставлена: токен
-  /// взведён. onChange идёт синхронно в willSet модели на пишущем потоке: на UIActor — сразу (withAnimation и
-  /// completion транзакции цепляются, как у @State), иначе — одной задачей на пачку записей (склейка по hopPending).
-  /// Поддерживаемый путь — модели, которые view читают на UIActor, пишутся на нём же. Запись с чужого потока — по
-  /// возможности: willSet приходит до сохранения значения, и commit, запущенный переходом, может прочесть старое;
-  /// поэтому переход просит у Scene ещё одну пересборку после ближайшего commit'а (Scene.recheck). Сохранение, которое
-  /// опоздает и на неё, потеряется до следующей записи.
+  /// onChange для withObservationTracking: Observation вычисляет его (и зовёт этот метод) только при чтениях, так что
+  /// пересборка без чтений не аллоцирует. Вызов = подписка поставлена: токен взведён.
   func onObservableChange(_ owner: (any Invalidating)?, _ e: Int32) -> @Sendable () -> Void {
-    Self.observationInstalls += 1
-    if let observation, let onChange { observation.armed = true; return onChange }
+    if observation == nil { observation = ObservationToken(owner: owner, element: e) }
+    return observation!.arm()
+  }
+}
+
+/// Токен одной области подписки @Observable (решение 3 плана 24): StateBox без значения — запись в прочитанное свойство
+/// идёт тем же путём, что запись @State (pending во время прохода, мёртвый слот), — и onChange, одно замыкание на весь
+/// век токена. onChange идёт синхронно в willSet модели на пишущем потоке: на UIActor — сразу (withAnimation и
+/// completion транзакции цепляются, как у @State), иначе — одной задачей на пачку записей (склейка по hopPending).
+/// Поддерживаемый путь — модели, которые view читают на UIActor, пишутся на нём же. Запись с чужого потока — по
+/// возможности: willSet приходит до сохранения значения, и commit, запущенный переходом, может прочесть старое;
+/// поэтому переход просит у Scene ещё одну пересборку после ближайшего commit'а (Scene.recheck). Сохранение, которое
+/// опоздает и на неё, потеряется до следующей записи.
+@UIActor struct ObservationToken {
+  let box: StateBox
+  let onChange: @Sendable () -> Void
+
+  init(owner: (any Invalidating)?, element e: Int32) {
     let token = StateBox((), element: e, owner: owner)
-    token.armed = true
-    observation = token
-    let f: @Sendable () -> Void = { [weak token] in
+    box = token
+    onChange = { [weak token] in
       guard let token else { return }
       if UIActor.isCurrent { UIActor.assumeIsolated { token.touch() }; return }
       guard !token.hopPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
@@ -69,9 +77,33 @@ import Synchronization
         (token.owner as? Scene)?.recheck(token)
       }
     }
-    onChange = f
-    return f
   }
+
+  /// Подписка поставлена: взвести токен.
+  func arm() -> @Sendable () -> Void {
+    box.armed = true
+    ElementBox.observationInstalls += 1
+    return onChange
+  }
+}
+
+/// Токены строк по id (строки ForEach, чтения поиска sticky-заголовка List): у каждой строки одна область подписки,
+/// поэтому «взведён» — про неё саму. Элемент токена — владелец (composite, List, TimelineView): запись в строку
+/// пересобирает владельца, а при повторе без новых входов подписываются заново только строки со снятым токеном — одна
+/// запись в строку ставит одну подписку, а не по одной на каждую строку окна. Пусто, пока строки ничего не читают.
+@UIActor struct RowTokens<ID: Hashable> {
+  private var tokens: [ID: ObservationToken] = [:]
+  var isEmpty: Bool { tokens.isEmpty }
+  func armed(_ id: ID) -> Bool { tokens[id]?.box.armed == true }
+  mutating func arm(_ id: ID, _ owner: (any Invalidating)?, _ e: Int32) -> @Sendable () -> Void {
+    if let t = tokens[id] { return t.arm() }
+    let t = ObservationToken(owner: owner, element: e)
+    tokens[id] = t
+    return t.arm()
+  }
+  /// id ушёл: его прежние подписки — мёртвый no-op, вернувшийся id подпишется новым токеном.
+  mutating func drop(_ id: ID) { tokens.removeValue(forKey: id)?.box.markDead() }
+  func kill() { for t in tokens.values { t.box.markDead() } }
 }
 
 /// Офсеты полей-обёрток (@State/@Environment) в значении view: одна запись на тип, заполняет
@@ -166,7 +198,7 @@ struct PropertyLayout { var offsets: [Int] }
     elements[n] = Element(typeID: ObjectIdentifier(Never.self), node: RenderTree.none, env: 0)
     elements[n].flags = []
     if let b = boxes[n] {
-      b.observation?.markDead()
+      b.observation?.box.markDead()
       b.willFree()
       // Динамические касты только здесь: удаление элемента — путь структурных изменений, не горячий.
       switch b {

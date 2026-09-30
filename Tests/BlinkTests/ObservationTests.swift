@@ -445,3 +445,51 @@ private func block(_ s: DispatchSemaphore) { s.wait() }
   await Task { @UIActor in }.value
   #expect(spy.invalidated.count == 1)
 }
+
+/// 30 записей в одну строку List: у каждой строки свой токен — подписка на запись одна, а не по одной на строку окна.
+@Test @UIActor func writesToOneListRowDoNotMultiplyWindowSubscriptions() {
+  let items = (0..<1000).map(Item.init)
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(List(items, estimatedRowHeight: 20) { Text($0.title).frame(height: 20) })
+  s.commit()
+  let list = s.tree.children(of: s.tree.children(of: s.root)[0])[0]
+  let w = Int(s.tree.list(list).built), before = ElementBox.observationInstalls
+  for k in 0..<30 { items[3].title = "w\(k)"; s.commit() }
+  #expect(ElementBox.observationInstalls - before <= 30 + w)
+  #expect(texts(s).prefix(5) == ["t0", "t1", "t2", "w29", "t4"])
+}
+
+/// То же для строк ForEach внутри TimelineView.
+@Test @UIActor func writesToOneTimelineRowDoNotMultiplySubscriptions() {
+  let items = (0..<8).map(Item.init), clock = Clock()
+  let s = Scene(viewport: SIMD2(100, 400))
+  s.clock = { clock.now }
+  s.setContent(TickRows(items: items)); s.commit()
+  let before = ElementBox.observationInstalls
+  for k in 0..<30 { items[2].title = "w\(k)"; clock.now += 1.0 / 60; s.commit() }
+  #expect(ElementBox.observationInstalls - before <= 30 + items.count)
+  #expect(texts(s)[2] == "w29")
+}
+
+/// Не-@Observable флаг теста: content строки пишет в чужую строку, пока идёт сдвиг окна.
+@UIActor private final class Trigger { var target: Item? }
+
+/// Запись в строку во время прохода её владельца (сдвиг окна List): сработавшая строка подписывается снова, и
+/// следующая запись в неё доходит.
+@Test @UIActor func rowWrittenDuringItsOwnersPassStaysSubscribed() {
+  let items = (0..<1000).map(Item.init), trigger = Trigger()
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(List(items, estimatedRowHeight: 20) { item in
+    if item.id == 5, let t = trigger.target { trigger.target = nil; t.title = "during" }
+    return Text(item.title).frame(height: 20)
+  })
+  s.commit()
+  let scroll = s.tree.children(of: s.root)[0]
+  trigger.target = items[3]
+  s.scrollOffsets.set(s.tree.scroll(scroll).id, SIMD2(0, 20)); s.commit()   // окно сдвинулось, строка 3 осталась
+  s.commit()
+  #expect(texts(s).contains("during"))
+  items[3].title = "after"
+  s.commit()
+  #expect(texts(s).contains("after"))
+}

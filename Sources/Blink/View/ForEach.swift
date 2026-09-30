@@ -21,4 +21,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
 final class ForEachBox<ID: Hashable>: ElementBox {
   var ids: [ID] = []
   var index: [ID: Int32] = [:]
+  /// Токены @Observable-чтений content по id строки (решение 3 плана 24).
+  var rows = RowTokens<ID>()
+  override func willFree() { rows.kill() }
 }

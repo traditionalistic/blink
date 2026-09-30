@@ -65,7 +65,7 @@ final class TimelineBox<Content: View>: AnyTimelineBox {
     r.parentNode = r.nearestNode(above: e)
     r.prevNode = r.nodeBefore(e)
     r.env = r.store.elements[Int(e)].env
-    r.quiet = observation?.armed == true ? e : ElementStore.none
+    r.quiet = e
     build(&r, e)
     (r.parentNode, r.prevNode, r.env, r.quiet) = saved
   }

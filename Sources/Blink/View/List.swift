@@ -189,14 +189,20 @@ final class ListBox<Data: RandomAccessCollection, ID: Hashable, Content: View>: 
   init(_ v: List<Data, ID, Content>) { view = v }
 
   /// Scene помечает элемент, когда нужное окно строк разошлось с построенным (скролл, замер высот).
-  /// Без родителя: окно сдвинулось или сработала подписка строк. Токен взведён (не срабатывал) — оставшиеся в окне
-  /// строки не подписываются заново (Reconciler.quiet).
+  /// Токены чтений поиска sticky-заголовка по id строки (решение 3 плана 24).
+  /// ponytail: токен id, ушедшего из данных, живёт до удаления List (запись в его модель лишь пересоберёт List);
+  /// апгрейд — drop по removed из syncRows.
+  var headers = RowTokens<ID>()
+  override func willFree() { super.willFree(); headers.kill() }
+
+  /// Без родителя: окно сдвинулось или сработала подписка строк — взведённые строки не подписываются заново
+  /// (Reconciler.quiet).
   override func rebuild(_ r: inout Reconciler, element e: Int32) {
     let saved = (r.parentNode, r.prevNode, r.env, r.quiet)
     r.parentNode = r.nearestNode(above: e)
     r.prevNode = r.nodeBefore(e)
     r.env = r.store.elements[Int(e)].env
-    r.quiet = observation?.armed == true ? e : ElementStore.none
+    r.quiet = e
     r.reconcileList(self, e)
     (r.parentNode, r.prevNode, r.env, r.quiet) = saved
   }
@@ -240,24 +246,29 @@ extension Reconciler {
     // Апгрейд — кэш заголовков по версии данных.
     var sticky: D.Index? = nil
     var stickyRow = -1, stickyRows = 0..<Int32.max
-    // fresh: набор строк поиска зависит от прокрутки — подписка на каждую пересборку List.
-    if let isHeader = v.isHeader, !rows.isEmpty { observe(e, fresh: true) {
+    if let isHeader = v.isHeader, !rows.isEmpty {
+      // Чтение строки — своя область с токеном id: вновь прочитанные (набор зависит от прокрутки) и сработавшие
+      // строки подписываются, взведённые — нет.
+      func header(_ k: D.Index) -> Bool {
+        observe(e, armed: !box.headers.isEmpty && box.headers.armed(v.data[k][keyPath: v.id]),
+                arm: box.headers.arm(v.data[k][keyPath: v.id], owner, e)) { isHeader(v.data[k]) }
+      }
       let top = min(tree.listTopRow(box.list), rows.upperBound - 1)
       let at = v.data.index(v.data.startIndex, offsetBy: top)
       var r = top, i = at
-      while r >= 0 && !isHeader(v.data[i]) {
+      while r >= 0 && !header(i) {
         r -= 1
         if r >= 0 { i = v.data.index(before: i) }
       }
       var next = top + 1, j = at
       while next < rows.upperBound {
         j = v.data.index(after: j)
-        if isHeader(v.data[j]) { break }
+        if header(j) { break }
         next += 1
       }
       stickyRows = Int32(max(r, 0))..<(next < rows.upperBound ? Int32(next) : .max)
       if r >= 0 && r < rows.lowerBound { sticky = i; stickyRow = r }
-    } }
+    }
     let row = v.row, key = v.id, inserted = changes?.inserted, isHeader = v.isHeader
     let ghosts = listGhosts.count
     if let removed = changes?.removed, !removed.isEmpty { collectListGhosts(e, removed) }

@@ -45,11 +45,10 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// содержимого. none — вне их (корень-примитив): такие чтения не подписываются. Content ForEach, читающий модели
   /// прямо, ставит по подписке на строку при каждой пересборке владельца — читайте модель в body composite-строки.
   var observing: Int32 = ElementStore.none
-  /// Элемент, чьё содержимое повторяется без новых входов при взведённом токене (кадр TimelineView, сдвиг окна List):
-  /// его области не подписываются заново, кроме `fresh`. Ставят ListBox.rebuild и TimelineBox.rebuild, прочитав бит
-  /// токена один раз до прохода: один токен покрывает много областей (строки, поиск sticky-заголовка), и срабатывание
-  /// снимает только сработавшую — живая проверка бита дала бы переподписаться лишь первой области после срабатывания.
-  /// Прочие элементы (composite, List и TimelineView от родителя) — всегда с подпиской: у них новые входы.
+  /// Элемент, чей бокс пересобирается сам, без новых входов (ListBox.rebuild — сдвиг окна или срабатывание,
+  /// TimelineBox.rebuild — кадр или срабатывание): его области со взведённым токеном не подписываются заново. У каждой
+  /// области свой токен (элемента — body/содержимое, строк — RowTokens), так что взведён — ровно про неё, а
+  /// сработавшая область подпишется снова. Прочие (composite, List и TimelineView от родителя) — всегда с подпиской.
   var quiet: Int32 = ElementStore.none
 
   public init(owner: (any Invalidating)? = nil) { self.init(owner: owner, store: ElementStore()) }
@@ -371,20 +370,27 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// apply под withObservationTracking: запись в прочитанное в нём @Observable-свойство → needsBuild элементу e (его бокс
   /// пересобирается сам: composite, List, TimelineView). Без чтений Observation не создаёт список доступа и не вычисляет
   /// onChange — ни одной аллокации. Вложенных областей apply не содержит: иначе их чтения достались бы и e.
-  /// `e == quiet` и не `fresh` — apply без подписки: прежние подписки e стоят (см. `quiet`).
+  /// `e == quiet` и область взведена — apply без подписки: прежняя стоит.
   /// ponytail: Observation не отменяет подписку, пока она не сработала, — каждая повторная ставит ещё одну регистрацию в
-  /// registrar. Кадры TimelineView и сдвиги окна List при взведённом токене поэтому не подписываются заново (строка,
-  /// въехавшая в окно, и поиск sticky-заголовка — `fresh`: одна подписка на пересборку List), и цена этого: содержимое,
-  /// чей набор чтений зависит от времени или прокрутки (`ctx.date > deadline ? m.late : m.onTime`), на новое свойство
-  /// не подписано, пока не сработает взведённая подписка или не пересоберётся родитель. Срабатывание одной области
-  /// переподписывает все области токена, а несработавшие остаются: дубликаты растут на каждую запись в модель (не на
-  /// кадр и не на сдвиг). Пересборки с новыми входами (родитель, @State) подписываются всегда — до записи регистрации
-  /// копятся (не-Equatable composite-строки List при сдвиге окна, composite внутри TimelineView на каждом кадре).
-  /// Строка, ушедшая из окна и вернувшаяся, подписана дважды. Апгрейд — отменяемый трекинг, если Observation его откроет.
-  func observe<T>(_ e: Int32, fresh: Bool = false, _ apply: () -> T) -> T {
+  /// registrar. Кадры TimelineView и сдвиги окна List поэтому подписывают только области со снятым токеном: въехавшие
+  /// в окно строки, вновь прочитанные строки поиска sticky-заголовка, сработавшие. Цена: содержимое, чей набор чтений
+  /// зависит от времени (`ctx.date > deadline ? m.late : m.onTime` на одном токене), на новое свойство не подписано,
+  /// пока не сработает взведённая подписка или не пересоберётся родитель. Пересборки с новыми входами (родитель,
+  /// @State) подписываются всегда — до записи регистрации копятся (не-Equatable composite-строки List при сдвиге окна,
+  /// composite внутри TimelineView на каждом кадре, строки ForEach на каждой пересборке composite-владельца).
+  /// Апгрейд — отменяемый трекинг, если Observation его откроет.
+  func observe<T>(_ e: Int32, _ apply: () -> T) -> T {
     guard e != ElementStore.none else { return apply() }
-    if !fresh && e == quiet { return apply() }
-    return withObservationTracking(apply, onChange: store.boxes[Int(e)]!.onObservableChange(owner, e))
+    let box = store.boxes[Int(e)]!
+    return observe(e, armed: box.observation?.box.armed == true, arm: box.onObservableChange(owner, e), apply)
+  }
+
+  /// Область с токеном строки (RowTokens): armed и arm вычисляются лениво — без повтора и без чтений id не нужен.
+  func observe<T>(_ e: Int32, armed: @autoclosure () -> Bool, arm: @autoclosure () -> @Sendable () -> Void,
+                  _ apply: () -> T) -> T {
+    guard e != ElementStore.none else { return apply() }
+    if e == quiet && armed() { return apply() }
+    return withObservationTracking(apply, onChange: arm())
   }
 
   /// Привязка @State/@Environment к боксам элемента по офсетам полей (решение 11): Mirror — один раз на тип
@@ -461,8 +467,15 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
       var i = 0
       for d in v.data { if box.ids[i] != d[keyPath: v.id] { same = false; break }; i += 1 }
     }
+    let o = observing
     if same {
-      for d in v.data { child(observe(observing) { v.content(d) }) }
+      var i = 0
+      for d in v.data {
+        child(observe(o, armed: !box.rows.isEmpty && box.rows.armed(box.ids[i]), arm: box.rows.arm(box.ids[i], owner, o)) {
+          v.content(d)
+        })
+        i += 1
+      }
     } else {
       box.index.removeAll(keepingCapacity: true)
       var c = cursor, i = 0
@@ -486,7 +499,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
           cursor = ElementStore.none               // нового id не было: match создаст элемент после prevElement
           wasNew = true
         }
-        child(observe(observing, fresh: wasNew) { v.content(d) })
+        child(observe(o, armed: !box.rows.isEmpty && box.rows.armed(id), arm: box.rows.arm(id, owner, o)) { v.content(d) })
         if wasNew { cursor = store.elements[Int(prevElement)].nextSibling }   // восстановить позиционный курсор после вставки
       }
       // Сортировка перед удалением, а не `for (_, old) in box.index`: порядок обхода Dictionary зависит от
@@ -499,6 +512,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
       // ponytail: sorted() аллоцирует массив на каждый проход со сменой id — то есть на каждый сдвиг окна List;
       // апгрейд — переиспользуемый scratch-буфер в ForEachBox вместо временного массива здесь.
       for old in box.index.values.sorted() { removeElement(old) }
+      if !box.rows.isEmpty { for id in box.index.keys { box.rows.drop(id) } }
       box.index.removeAll(keepingCapacity: true)
       cursor = ElementStore.none
     }
