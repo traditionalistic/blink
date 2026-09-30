@@ -15,6 +15,7 @@ public enum Signposts {
     case .present: "present"
     case .animate: "animate"
     case .gpu: "gpu"
+    case .hop: "hop"
     }
   }
 

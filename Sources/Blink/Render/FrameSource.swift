@@ -17,6 +17,8 @@ public struct FrameContext {
   /// выбирает кадр GIF и тянет кадр видео (решение M1 ревью Task 4 плана 17). Не задан — `nextFrameTime` (тесты,
   /// headless: время одно).
   public var presentationTime: Double
+  /// Счётчики FrameLoop: источник отмечает в них пропущенные дедлайны (решение 1 плана 23). nil — не считать (headless).
+  var stats: StatsBox?
   public init(targetTime: Double, scale: Float = 1, glyphs: GlyphAtlas? = nil, images: ImageStore? = nil, loop: UInt64 = 0,
               nextFrameTime: Double = 0, presentationTime: Double? = nil) {
     self.targetTime = targetTime; self.scale = scale; self.glyphs = glyphs; self.images = images; self.loop = loop

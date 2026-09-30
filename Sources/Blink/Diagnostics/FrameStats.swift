@@ -1,15 +1,29 @@
-/// Кольцо последних `window` замеров на стадию. Чистый value-тип.
+import Synchronization
+
+/// Кольцо последних `window` замеров на стадию плюс монотонные счётчики кадров. Чистый value-тип.
 public struct FrameStats: Sendable {
   public static let window = 120
   public enum Stage: Int, CaseIterable, Sendable { case build, layout, snapshot, encode, present, animate
     /// Время command buffer'а на GPU (`gpuEndTime - gpuStartTime`), пишет completion-обработчик `FrameLoop`.
     case gpu
+    /// Хоп на UIActor: от вызова хука кадра на render thread до начала vsync-commit'а (решение 1 плана 23). Пишет
+    /// только vsync-commit.
+    case hop
   }
 
   private var samples: [[Double]] = Array(repeating: Array(repeating: 0, count: FrameStats.window), count: Stage.allCases.count)
   private var counts: [Int] = Array(repeating: 0, count: Stage.allCases.count)
   private var frameTimes: [Double] = Array(repeating: 0, count: FrameStats.window)
-  private var frameCount = 0
+  /// Кадров отдано на показ (`frameCompleted`) — за всё время, окно fps его не режет.
+  public private(set) var presentedCount = 0
+  /// Колбэков display link'а — и тех, где кадр не строился (пробуждения в покое).
+  public internal(set) var callbackCount = 0
+  /// Колбэков, под время которых хук на прошлом колбэке заказал кадр, а commit под это время не отметился
+  /// (`SnapshotSource.nextFrame`): UIActor не успел к дедлайну.
+  public internal(set) var missedCount = 0
+  /// Кадров, показанных позже срока или выброшенных (`framePresented`); считается, только пока
+  /// `FrameLoop.measuresPresentation`.
+  public private(set) var lateCount = 0
 
   public init() {}
 
@@ -20,8 +34,14 @@ public struct FrameStats: Sendable {
   }
 
   public mutating func frameCompleted(at time: Double) {
-    frameTimes[frameCount % FrameStats.window] = time
-    frameCount += 1
+    frameTimes[presentedCount % FrameStats.window] = time
+    presentedCount += 1
+  }
+
+  /// Presented-обработчик drawable'а: показан позже `target` больше чем на полпериода или не показан вовсе
+  /// (`presentedTime == 0` — кадр выброшен) — поздний.
+  mutating func framePresented(at presentedTime: Double, target: Double, interval: Double) {
+    if presentedTime == 0 || presentedTime > target + 0.5 * interval { lateCount += 1 }
   }
 
   public func average(_ stage: Stage) -> Double {
@@ -37,11 +57,16 @@ public struct FrameStats: Sendable {
     return sorted[min(n - 1, Int((Double(n) * 0.99).rounded(.up)) - 1)]
   }
 
+  /// Наибольший замер стадии в окне.
+  public func maximum(_ stage: Stage) -> Double {
+    samples[stage.rawValue][0..<min(counts[stage.rawValue], FrameStats.window)].max() ?? 0
+  }
+
   public var fps: Double {
-    let n = min(frameCount, FrameStats.window)
+    let n = min(presentedCount, FrameStats.window)
     guard n >= 2 else { return 0 }
-    let newest = frameTimes[(frameCount - 1) % FrameStats.window]
-    let oldest = frameTimes[(frameCount - n) % FrameStats.window]
+    let newest = frameTimes[(presentedCount - 1) % FrameStats.window]
+    let oldest = frameTimes[(presentedCount - n) % FrameStats.window]
     guard newest > oldest else { return 0 }   // два кадра с одним timestamp дали бы inf
     return Double(n - 1) / (newest - oldest)
   }
@@ -55,3 +80,7 @@ extension FrameStats {
     return f > 0 ? min(1, average(.gpu) * f) : 0
   }
 }
+
+/// Общий замок статистики render-стороны: FrameLoop, completion- и presented-обработчики drawable'а и
+/// `SnapshotSource.nextFrame` (через `FrameContext.stats`).
+final class StatsBox: Sendable { let lock = Mutex(FrameStats()) }

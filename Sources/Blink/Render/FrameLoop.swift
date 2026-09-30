@@ -3,9 +3,6 @@ import QuartzCore
 import Metal
 import Synchronization
 
-/// Общий для FrameLoop и completion-обработчика command buffer'а замок статистики.
-final class StatsBox: Sendable { let lock = Mutex(FrameStats()) }
-
 /// Владеет render thread. Delegate CAMetalDisplayLink вызывается на этом треде.
 public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
   private let layer: CAMetalLayer
@@ -35,6 +32,15 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   /// FrameLoop переиспользуется, и SnapshotSource обманулся бы, приняв новый loop за старый.
   private static let loopIDs = Atomic<UInt64>(0)
   private let loopID = FrameLoop.loopIDs.add(1, ordering: .relaxed).newValue
+
+  /// Считать ли поздние кадры (`FrameStats.lateCount`, решение 1 плана 23): presented-обработчик drawable'а —
+  /// блок с контекстом на каждый кадр, поэтому только по флагу (оверлей, бенч). Пишет кто угодно, читает render thread.
+  /// На симуляторе не действует: в его SDK у `MTLDrawable` нет `addPresentedHandler`, `lateCount` там всегда 0.
+  public var measuresPresentation: Bool {
+    get { presentationMeasured.load(ordering: .relaxed) }
+    set { presentationMeasured.store(newValue, ordering: .relaxed) }
+  }
+  private let presentationMeasured = Atomic<Bool>(false)
 
   /// Устройство Metal: для `ResourceSampler(device:)`.
   public var device: MTLDevice { renderer.context.device }
@@ -90,6 +96,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+    statsBox.lock.withLock { $0.callbackCount += 1 }
     let presentation = update.targetPresentationTimestamp
     let d = presentation - lastPresentation
     if lastPresentation > 0, d > 0.002, d < 0.1 {
@@ -97,9 +104,10 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
       intervalMeasured = true
     }
     lastPresentation = presentation
-    let context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs,
+    var context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs,
                                images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval,
                                presentationTime: presentation)
+    context.stats = statsBox
     guard source.nextFrame(into: &frame, context: context) else { return }
     inflight.wait()
     let t0 = CACurrentMediaTime()
@@ -111,6 +119,14 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     Signposts.interval(.encode) {
       renderer.encode(frame, uniforms: uniforms, into: cb, target: tex, clear: source.clearColor)
     }
+    #if !targetEnvironment(simulator)
+    if measuresPresentation {
+      let box = statsBox, interval = frameInterval
+      update.drawable.addPresentedHandler { d in
+        box.lock.withLock { $0.framePresented(at: d.presentedTime, target: presentation, interval: interval) }
+      }
+    }
+    #endif
     cb.present(update.drawable)
     cb.commit()
     let t1 = CACurrentMediaTime()

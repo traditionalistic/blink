@@ -111,6 +111,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// Последнее время vsync (биты Double) и флаг «Task с commit'ом по vsync уже заведён» — как у scrollDidChange.
   private nonisolated let vsyncTime = Atomic<UInt64>(0)
   private nonisolated let frameCommitPending = Atomic<Bool>(false)
+  /// Когда хук, заведший vsync-commit, позвали на render thread (биты CACurrentMediaTime): отсюда хоп `.hop`.
+  private nonisolated let hopStart = Atomic<UInt64>(0)
 
   /// Снимок статистики (про COW при чтении см. FrameLoop.stats).
   public nonisolated var stats: FrameStats { statsLock.withLock { $0 } }
@@ -299,9 +301,13 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   nonisolated func vsync(_ t: Double) {
     vsyncTime.store(t.bitPattern, ordering: .sequentiallyConsistent)
     guard !frameCommitPending.exchange(true, ordering: .sequentiallyConsistent) else { return }
+    // Время заведшего вызова, не последнего: коалесцированный vsync — тот же долгий хоп. Пишет только заводящий, и
+    // до создания Task — следующий заводящий возможен лишь после сброса флага, а Task читает до сброса.
+    hopStart.store(CACurrentMediaTime().bitPattern, ordering: .relaxed)
     // ponytail: пока идут анимации, каждый vsync аллоцирует на render thread одну Task. Апгрейд-путь — долгоживущий
     // потребитель на UIActor, которого будят через один слот (continuation), без новой задачи на кадр.
     Task { @UIActor [self] in
+      record(.hop, CACurrentMediaTime() - Double(bitPattern: hopStart.load(ordering: .relaxed)))
       frameCommitPending.store(false, ordering: .sequentiallyConsistent)
       frameTime = Double(bitPattern: vsyncTime.load(ordering: .sequentiallyConsistent))
       commit()
@@ -431,6 +437,7 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     let accessibility = accessibilityWanted.load(ordering: .relaxed)
     let previous = lastTick
     let now = max(frameTime ?? clock(), previous)
+    defer { source.markCommitted(now) }   // решение 1 плана 23: и тихий commit, и с публикацией — после publish
     lastTick = now
     frameTime = nil
     syncScrolls()

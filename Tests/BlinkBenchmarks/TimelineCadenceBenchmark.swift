@@ -56,10 +56,11 @@ final class TimelineCadenceBenchmark: XCTestCase {
     defer { link.invalidate(); loop.stop(); window.isHidden = true }
 
     try await Task.sleep(for: .milliseconds(300))   // разогрев: пайплайны, первые drawable
-    let (c0, l0, t0) = (await Task { @UIActor in counter.count }.value, links.ticks, CACurrentMediaTime())
+    let (c0, l0, s0, t0) = (await Task { @UIActor in counter.count }.value, links.ticks, loop.stats, CACurrentMediaTime())
     try await Task.sleep(for: .seconds(1))
     let (c1, l1, t1) = (await Task { @UIActor in counter.count }.value, links.ticks, CACurrentMediaTime())
-    // presented — `stats.fps`: скользящая частота по последним 120 показанным кадрам (точные счётчики — подпроект 23).
+    // presented — `stats.fps`: скользящая частота по последним 120 показанным кадрам; колбэки и пропуски — разность
+    // монотонных счётчиков за секунду замера (решение 1 плана 23).
     let stats = loop.stats
     let presented = stats.fps
     // Пропуск — только когда не тикал и эталон: хоста на экране нет. Эталон тикал, а сборок нет — это и есть регресс
@@ -73,6 +74,11 @@ final class TimelineCadenceBenchmark: XCTestCase {
     let maxHz = UIScreen.main.maximumFramesPerSecond
     let thermal = ProcessInfo.processInfo.thermalState
     print("timeline cadence \(Int(builds.rounded())) Hz, presented \(Int(presented.rounded())) Hz (display max \(maxHz))")
+    // Хоп — по окну последних 120 vsync-commit'ов сцены: на 120 Гц это секунда замера, реже — захватывает разогрев.
+    let hop = scene.stats
+    print(String(format: "link callbacks %.0f Hz, missed %ld, hop avg %.0f µs max %.0f µs",
+                 Double(stats.callbackCount - s0.callbackCount) / (t1 - t0), stats.missedCount - s0.missedCount,
+                 hop.average(.hop) * 1e6, hop.maximum(.hop) * 1e6))
     let ratio = String(format: "%.2f", builds / linkHz)
     print("display link \(Int(linkHz.rounded())) Hz, builds/link \(ratio), thermal \(thermal.name)")
     print(String(format: "gpu avg %.2f ms, load %.0f%%", stats.average(.gpu) * 1000, stats.gpuLoad * 100))

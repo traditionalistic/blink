@@ -33,3 +33,71 @@ import Testing
   for _ in 0..<FrameStats.window { s.record(.gpu, seconds: 0.020) }
   #expect(s.gpuLoad == 1)   // не выше 1
 }
+
+/// Решение 1 плана 23: счётчик показанных кадров монотонный (окно fps его не режет); показ позже полупериода или
+/// выброшенный кадр (presentedTime 0) — поздний.
+@Test func frameCountersOutliveWindowAndCountLatePresentation() {
+  var s = FrameStats()
+  for i in 0..<(FrameStats.window + 5) { s.frameCompleted(at: Double(i)) }
+  #expect(s.presentedCount == FrameStats.window + 5)
+  s.framePresented(at: 1.003, target: 1, interval: 0.008)   // в пределах полупериода — вовремя
+  #expect(s.lateCount == 0)
+  s.framePresented(at: 1.005, target: 1, interval: 0.008)   // позже полупериода
+  s.framePresented(at: 0, target: 1, interval: 0.008)       // выброшен, не показан
+  #expect(s.lateCount == 2)
+}
+
+@Test func maximumIsLargestSampleInWindow() {
+  var s = FrameStats()
+  #expect(s.maximum(.hop) == 0)
+  s.record(.hop, seconds: 20e-6); s.record(.hop, seconds: 50e-6); s.record(.hop, seconds: 10e-6)
+  #expect(s.maximum(.hop) == 50e-6)
+  for _ in 0..<FrameStats.window { s.record(.hop, seconds: 10e-6) }
+  #expect(s.maximum(.hop) == 10e-6)   // старый максимум вытеснен окном
+}
+
+/// Хук заказал кадр под t, а к следующему колбэку commit под t не отметился — пропуск; отметился — нет.
+@Test func orderedFrameWithoutCommitMarkIsMissed() {
+  let source = SnapshotSource()
+  source.onFrame { _ in }
+  source.setAnimating(true)
+  let box = StatsBox()
+  var frame = FrameBatches()
+  var context = FrameContext(targetTime: 0, nextFrameTime: 1)
+  context.stats = box
+  _ = source.nextFrame(into: &frame, context: context)   // заказ под 1
+  context.nextFrameTime = 2
+  _ = source.nextFrame(into: &frame, context: context)   // под 1 не отметились — пропуск; заказ под 2
+  #expect(box.lock.withLock { $0.missedCount } == 1)
+  source.markCommitted(2)
+  context.nextFrameTime = 3
+  _ = source.nextFrame(into: &frame, context: context)   // под 2 отметились — не пропуск; заказ под 3
+  #expect(box.lock.withLock { $0.missedCount } == 1)
+  source.setAnimating(false)
+  _ = source.nextFrame(into: &frame, context: context)   // под 3 не отметились — пропуск; больше не заказываем
+  _ = source.nextFrame(into: &frame, context: context)   // заказа не было — не пропуск
+  #expect(box.lock.withLock { $0.missedCount } == 2)
+}
+
+/// Тихий vsync-commit (дерево то же, snapshot не публикуется) тоже отмечает время кадра — следующий колбэк не считает
+/// его пропуском; хоп до начала commit'а пишется только vsync-commit'ом.
+@Test @UIActor func quietVsyncCommitMarksFrameTime() async {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  scene.clock = { 0 }
+  scene.commit()
+  #expect(scene.stats.maximum(.hop) == 0)
+  let generation = scene.source.snapshot.generation
+  scene.source.setAnimating(true)   // кадры просит, а менять нечего
+  let box = StatsBox()
+  var frame = FrameBatches()
+  var context = FrameContext(targetTime: 0, nextFrameTime: 0.25)
+  context.stats = box
+  _ = scene.source.nextFrame(into: &frame, context: context)
+  for _ in 0..<200 where scene.source.committedFrameTime != 0.25 { try? await Task.sleep(for: .milliseconds(5)) }
+  #expect(scene.source.committedFrameTime == 0.25)
+  #expect(scene.source.snapshot.generation == generation)   // commit тихий
+  context.nextFrameTime = 0.5
+  _ = scene.source.nextFrame(into: &frame, context: context)
+  #expect(box.lock.withLock { $0.missedCount } == 0)
+  #expect(scene.stats.maximum(.hop) > 0)
+}

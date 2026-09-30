@@ -46,6 +46,10 @@ final class DemoViewController: UIViewController {
   /// Один на жизнь контроллера; пересоздаётся, только если устройство нового FrameLoop другое.
   private var sampler = ResourceSampler()
   private var samplerDevice: MTLDevice?
+  /// Пропуски и поздние кадры (решение 1 плана 23): счётчики на начало текущей секунды и частоты за прошлую — оверлей
+  /// тикает 4 раза в секунду, и разность за четверть давала бы шаг 4/с.
+  private var rateMark = (missed: 0, late: 0, time: 0.0)
+  private var rates = (missed: 0.0, late: 0.0)
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
@@ -89,7 +93,7 @@ final class DemoViewController: UIViewController {
     // (решение 5 плана 17) — офсет вслед за ней (было 64 под старые две строки).
     // В ленте — внизу: сверху навбар и сторис.
     let hudY = mode == .feed ? view.bounds.height - view.safeAreaInsets.bottom - 130 : view.safeAreaInsets.top + (mode == .chat ? 112 : 8)
-    label.frame = CGRect(x: 8, y: hudY, width: 270, height: 106)
+    label.frame = CGRect(x: 8, y: hudY, width: min(view.bounds.width - 16, 380), height: 106)
     resourceLabel.frame = CGRect(x: 8, y: hudY + 106, width: min(view.bounds.width - 16, 380), height: 14)
     let vp = SIMD2(Float(view.bounds.width), Float(view.bounds.height))
     stress.viewport = vp
@@ -140,6 +144,9 @@ final class DemoViewController: UIViewController {
     case .feed: loop = try! host.attach(scene: feed.scene)
     case .stress: loop = try! host.attach(stress)
     }
+    loop?.measuresPresentation = true   // late в оверлее: presented-обработчик на каждый кадр
+    rateMark = (0, 0, CACurrentMediaTime())   // у нового FrameLoop счётчики с нуля
+    rates = (0, 0)
   }
 
   private func refreshOverlay() {
@@ -155,63 +162,74 @@ final class DemoViewController: UIViewController {
     #else
     let cfg = ""
     #endif
+    let now = CACurrentMediaTime(), dt = now - rateMark.time
+    if dt >= 1 {
+      rates = (Double(r.missedCount - rateMark.missed) / dt, Double(r.lateCount - rateMark.late) / dt)
+      rateMark = (r.missedCount, r.lateCount, now)
+    }
+    #if targetEnvironment(simulator)
+    let late = "n/a"   // в SDK симулятора нет presented-обработчика drawable'а: FrameLoop поздние не считает
+    #else
+    let late = String(format: "%.0f/s", rates.late)
+    #endif
+    let head = String(format: "fps %.0f  missed %.0f/s late %@", r.fps, rates.missed, late) + cfg
     switch mode {
     case .tree:
       let u = tree.scene.stats
-      label.text = String(format: " tree 2k  fps %.0f\(cfg)\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
+      label.text = String(format: " tree 2k  \(head)\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
     case .declarative:
       let u = decl.scene.stats
-      label.text = String(format: " view 4k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+      label.text = String(format: " view 4k  \(head)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .text:
       let u = text.scene.stats
-      label.text = String(format: " text 2k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+      label.text = String(format: " text 2k  \(head)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .list:
       let u = list.scene.stats
-      label.text = String(format: " list 100k  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+      label.text = String(format: " list 100k  \(head)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .anim:
       let u = anim.scene.stats
-      label.text = String(format: " anim \(anim.easing)  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
+      label.text = String(format: " anim \(anim.easing)  \(head)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
                           ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
     case .form:
       let u = form.scene.stats
-      label.text = String(format: " form  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+      label.text = String(format: " form  \(head)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .transitions:
       let u = transitions.scene.stats
-      label.text = String(format: " transitions  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
+      label.text = String(format: " transitions  \(head)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
                           ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
     case .effects:
       let u = effects.scene.stats
-      label.text = String(format: " effects  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
+      label.text = String(format: " effects  \(head)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
                           ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
     case .chat:
       let u = chat.scene.stats
-      label.text = String(format: " chat  fps %.0f\(cfg)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
+      label.text = String(format: " chat  \(head)\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.build)), ms(u.p99(.build)), ms(u.average(.layout)), ms(u.p99(.layout)),
                           ms(u.average(.snapshot)), ms(u.p99(.snapshot)), ms(r.average(.encode)), ms(r.p99(.encode)))
     case .feed:
       let u = feed.scene.stats
-      label.text = String(format: " feed  fps %.0f\(cfg)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
-                          r.fps, ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
+      label.text = String(format: " feed  \(head)\n animate  avg %.2f  p99 %.2f ms\n build    avg %.2f  p99 %.2f ms\n layout   avg %.2f  p99 %.2f ms\n snapshot avg %.2f  p99 %.2f ms\n encode   avg %.2f  p99 %.2f ms",
+                          ms(u.average(.animate)), ms(u.p99(.animate)), ms(u.average(.build)), ms(u.p99(.build)),
                           ms(u.average(.layout)), ms(u.p99(.layout)), ms(u.average(.snapshot)), ms(u.p99(.snapshot)),
                           ms(r.average(.encode)), ms(r.p99(.encode)))
     case .stress:
-      label.text = String(format: " stress 20k  fps %.0f\n encode avg %.2f ms  p99 %.2f ms", r.fps, ms(r.average(.encode)), ms(r.p99(.encode)))
+      label.text = String(format: " stress 20k  \(head)\n encode avg %.2f ms  p99 %.2f ms", ms(r.average(.encode)), ms(r.p99(.encode)))
     }
     let u = sampler.sample()
     let free = u.availableBytes > 0 ? String(format: " (free %.1f GB)", Double(u.availableBytes) / 1_073_741_824) : ""

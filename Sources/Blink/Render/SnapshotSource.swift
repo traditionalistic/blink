@@ -24,7 +24,7 @@ import Synchronization
 /// не зовут параллельно с чужого треда. Порядок замков: `render` → `scrollOffsets`, `render` → `VideoRegistry.state`
 /// (VideoStore опрашивает реестр в `hasNewFrame` и сборке кадра) и `hit` → `scrollOffsets`, обратного нет: реестр под
 /// своим замком чужих не берёт. `latest` и `frameHook` берутся по одному (после `latest`, до `render`) и отпускаются
-/// сразу; сам хук зовётся вне всех замков.
+/// сразу; сам хук зовётся вне всех замков. Замок счётчиков FrameLoop (`FrameContext.stats`) — тоже один, до `latest`.
 public final class SnapshotSource: FrameSource, Sendable {
   private struct Render {
     var list = DisplayList(); var last: UInt64 = 0
@@ -48,6 +48,11 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// (задача 11a, см. `MirrorObserver` в Scene.swift).
   private struct FrameHook { var call: (@Sendable (Double) -> Void)? }
   private let frameHook = Mutex(FrameHook())
+  /// Решение 1 плана 23 (биты Double): `committed` — время кадра последнего commit'а сцены, тихого или с публикацией
+  /// (пишет UIActor); `ordered` — под какое время хук заказал кадр на прошлом `nextFrame`, 0 — не заказывал (только
+  /// render thread). Заказ под t, а к следующему колбэку `committed < t` — пропуск.
+  private let committed = Atomic<UInt64>(0)
+  private let ordered = Atomic<UInt64>(0)
   /// Скретч и память hit-test'ов main'а (hitTest, isCovered; решение M5 финальной волны плана 14, решения 3 и 5
   /// финальной волны плана 16): ёмкости держатся между касаниями. Под ним — только `scrollOffsets` (как под `render`);
   /// `latest` к этому моменту уже отпущен.
@@ -113,13 +118,25 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// Просит ли сцена кадры (тесты).
   var isAnimating: Bool { animating.load(ordering: .relaxed) }
 
+  /// UIActor (конец `Scene.commit`): commit под время кадра t закончен.
+  func markCommitted(_ t: Double) { committed.store(t.bitPattern, ordering: .releasing) }
+
+  /// Время кадра последнего commit'а сцены.
+  var committedFrameTime: Double { Double(bitPattern: committed.load(ordering: .acquiring)) }
+
   public func nextFrame(into frame: inout FrameBatches, context: FrameContext) -> Bool {
+    // Пропуск — до нового заказа: судим, успел ли commit к этому колбэку, а не к концу вызова хука.
+    let asked = Double(bitPattern: ordered.load(ordering: .relaxed))
+    if asked > 0, committedFrameTime < asked { context.stats?.lock.withLock { $0.missedCount += 1 } }
     // Сначала snapshot, потом хук: commit, который хук заводит, считает кадр под время следующего vsync'а. Успей он
     // опубликовать до чтения latest, этот кадр показал бы содержимое на кадр раньше срока, а следующий — то же ещё раз.
     let s = latest.withLock { $0 }
+    var order = 0.0
     if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }).call {
       f(context.nextFrameTime)
+      order = context.nextFrameTime
     }
+    ordered.store(order.bitPattern, ordering: .relaxed)
     return render.withLock { r in
       let drained = context.images?.drain() ?? false
       let version = scrollOffsets.deltas(for: s.scrolls, into: &r.deltas)

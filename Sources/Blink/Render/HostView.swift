@@ -152,8 +152,24 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   public required init?(coder: NSCoder) { fatalError("BlinkHostView: только программно") }
 
+  /// Проверка ключа 120 Гц уже была (решение 2 плана 23): одна на процесс.
+  private static var highRateKeyChecked = false
+
+  /// Решение 2 плана 23: iPhone с экраном выше 60 Гц без `CADisableMinimumFrameDurationOnPhone == true` в Info.plist
+  /// режет display link до 60 Гц. `plistValue` — `Bundle.main.object(forInfoDictionaryKey:)` этого ключа.
+  nonisolated static func lacksHighRateKey(idiom: UIUserInterfaceIdiom, maximumFramesPerSecond: Int, plistValue: Any?) -> Bool {
+    idiom == .phone && maximumFramesPerSecond > 60 && plistValue as? Bool != true
+  }
+
   open override func didMoveToWindow() {
     super.didMoveToWindow()
+    if let screen = window?.screen, !Self.highRateKeyChecked {
+      Self.highRateKeyChecked = true
+      if Self.lacksHighRateKey(idiom: traitCollection.userInterfaceIdiom, maximumFramesPerSecond: screen.maximumFramesPerSecond,
+                               plistValue: Bundle.main.object(forInfoDictionaryKey: "CADisableMinimumFrameDurationOnPhone")) {
+        Signposts.diagnostics.fault("Blink: без CADisableMinimumFrameDurationOnPhone в Info.plist iPhone ограничит кадры 60 Гц")
+      }
+    }
     if let scale = window?.screen.nativeScale { metalLayer.contentsScale = scale }
     loop?.setContentsScale(metalLayer.contentsScale)
     setNeedsLayout()

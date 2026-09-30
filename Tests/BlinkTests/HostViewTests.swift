@@ -52,6 +52,16 @@ final class StaticSource: FrameSource {
   view.layoutSubviews()
   #expect(loop.contentsScale == 3)
 }
+
+/// Решение 2 плана 23: iPhone с экраном выше 60 Гц без `CADisableMinimumFrameDurationOnPhone == true` в Info.plist
+/// получит 60 Гц — предупреждаем; ключ `true`, экран 60 Гц или iPad — нет.
+@Test func highFrameRateKeyWarningPredicate() {
+  #expect(BlinkHostView.lacksHighRateKey(idiom: .phone, maximumFramesPerSecond: 120, plistValue: nil))
+  #expect(BlinkHostView.lacksHighRateKey(idiom: .phone, maximumFramesPerSecond: 120, plistValue: false))
+  #expect(!BlinkHostView.lacksHighRateKey(idiom: .phone, maximumFramesPerSecond: 120, plistValue: NSNumber(value: true)))
+  #expect(!BlinkHostView.lacksHighRateKey(idiom: .phone, maximumFramesPerSecond: 60, plistValue: nil))
+  #expect(!BlinkHostView.lacksHighRateKey(idiom: .pad, maximumFramesPerSecond: 120, plistValue: nil))
+}
 // MARK: - Решение 4 плана 16: политики распознавателей (delegate-методы напрямую — касания XCTest не синтезирует; у
 // распознавателя без касаний location(in:) и translation(in:) — (0, 0))
 
