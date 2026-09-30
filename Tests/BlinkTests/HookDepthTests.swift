@@ -15,7 +15,7 @@ private final class Depths: Sendable {
 @Test func frameHookCallDepthDoesNotGrowWithFrames() {
   let source = SnapshotSource()
   let depths = Depths()
-  source.onFrame { _ in depths.record() }
+  source.onFrame { _ in depths.record(); return true }
   source.setAnimating(true)
   var frame = FrameBatches()
   for _ in 0..<1000 { _ = source.nextFrame(into: &frame, context: FrameContext(targetTime: 0, nextFrameTime: 1)) }

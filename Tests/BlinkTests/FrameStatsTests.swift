@@ -59,7 +59,7 @@ import Testing
 /// Хук заказал кадр под t, а к следующему колбэку commit под t не отметился — пропуск; отметился — нет.
 @Test func orderedFrameWithoutCommitMarkIsMissed() {
   let source = SnapshotSource()
-  source.onFrame { _ in }
+  source.onFrame { _ in true }
   source.setAnimating(true)
   let box = StatsBox()
   var frame = FrameBatches()

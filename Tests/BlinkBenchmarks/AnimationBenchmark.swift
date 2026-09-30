@@ -249,4 +249,41 @@ final class AnimationBenchmark: XCTestCase {
     print("timeline frame: chat 60 rows + ring, commit mean \(mean * 1000) ms, allocs \(allocs) per frame")
     XCTAssertEqual(builds, 240, "содержимое TimelineView собиралось не на каждом измеренном кадре")
   }
+
+  /// План 23, решение 3: путь vsync → commit анимированной сцены без хоста. Этот тред — как render thread: `vsync(t)`,
+  /// ждёт отметки commit'а под t; между кадрами 3 мс покоя — потребитель на UIActor успевает уснуть, и каждый кадр
+  /// будит спящего, как на 60–120 Гц. Хоп идёт через два треда (этот и UIActor), поэтому аллокации — по всем тредам
+  /// процесса, но только в окне кадра (от vsync до отметки commit'а): фоновый шум процесса в покое мимо счёта. Сам commit
+  /// кадра paint-анимации не аллоцирует (`testPaintAnimations2k`), так что счёт — это хоп.
+  func testVsyncHop() async {
+    let scene = await Task { @UIActor () -> Scene in
+      let scene = Scene(viewport: Self.viewport, root: .vstack)
+      scene.clock = { 0 }
+      let rows = GridScene.build(into: &scene.tree, root: scene.root, rows: 4, cols: 5)
+      scene.commit()
+      for h in rows {
+        for cell in scene.tree.children(of: h) {
+          scene.tree.setPaint(cell, PaintProps(fill: .white, opacity: 0.4), animation: Self.spring, time: 0)
+        }
+      }
+      scene.commit()
+      return scene
+    }.value
+    var t = 0.0
+    for _ in 0..<60 { t += 1.0 / 120; scene.vsync(t); while scene.source.committedFrameTime != t {} }   // прогрев
+    var allocs = 0
+    for _ in 0..<240 {
+      usleep(3000)
+      allocs += MallocCounter.mallocs(allThreads: true) {
+        t += 1.0 / 120
+        scene.vsync(t)
+        while scene.source.committedFrameTime != t {}
+      }
+    }
+    print(String(format: "vsync hop allocs %.2f/frame, hop avg %.1f µs max %.1f µs", Double(allocs) / 240,
+                 scene.stats.average(.hop) * 1e6, scene.stats.maximum(.hop) * 1e6))
+    #if !DEBUG
+    XCTAssertLessThan(allocs, 240, "хоп vsync → UIActor аллоцирует на каждом кадре")   // Task на кадр дал бы 5 на кадр
+    #endif
+  }
 }

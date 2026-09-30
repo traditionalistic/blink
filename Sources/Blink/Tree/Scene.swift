@@ -108,11 +108,24 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   public private(set) var safeArea = Insets.zero
   /// Скретч отступов скроллов для settleSafeArea (без аллокаций после прогрева).
   private var safeAreaMargins = ContiguousArray<SIMD2<Float>>()
-  /// Последнее время vsync (биты Double) и флаг «Task с commit'ом по vsync уже заведён» — как у scrollDidChange.
-  private nonisolated let vsyncTime = Atomic<UInt64>(0)
-  private nonisolated let frameCommitPending = Atomic<Bool>(false)
-  /// Когда хук, заведший vsync-commit, позвали на render thread (биты CACurrentMediaTime): отсюда хоп `.hop`.
-  private nonisolated let hopStart = Atomic<UInt64>(0)
+  /// Потребитель vsync'ов (решение 3 плана 23) и то, что render thread ему передаёт, — под одним замком.
+  private struct VsyncWake {
+    /// Время последнего vsync'а, заказавшего кадр: коалесцированные только переписывают его.
+    var time = 0.0
+    /// Когда vsync, разбудивший потребителя, позвали на render thread (CACurrentMediaTime): отсюда хоп `.hop`.
+    var hopStart = 0.0
+    /// Разбудили, а потребитель время ещё не забрал.
+    var woken = false
+    /// Потребитель спит здесь; nil — работает, ещё не запущен или вышел.
+    var parked: UnsafeContinuation<Void, Never>?
+    /// Задача потребителя; nil — ещё не запущена (запускает первый vsync).
+    var consumer: Task<Void, Never>?
+  }
+  private nonisolated let wake = Mutex(VsyncWake())
+  /// Когда vsync будит UIActor (биты Double; пишет конец commit'а): −∞ — анимации, клавиатура или TimelineView без
+  /// minimumInterval, commit на каждом vsync'е; t — только TimelineView с minimumInterval, будить с t (допуск 1 мс
+  /// заложен); 0 — кадров сцена не просит (render thread хук не зовёт).
+  private nonisolated let wakeDue = Atomic<UInt64>(0)
 
   /// Снимок статистики (про COW при чтении см. FrameLoop.stats).
   public nonisolated var stats: FrameStats { statsLock.withLock { $0 } }
@@ -125,16 +138,19 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     root = r
     self.viewport = viewport   // после tree/root: didSet в init не зовётся, но порядок держим честным
     // Слабая ссылка: хук зовёт render thread, и временная сильная ссылка из `self?.vsync` может оказаться последней —
-    // тогда сцена освобождается на blink.render (как и на main через слабые пути BlinkHostView). Deinit'а у сцены
-    // нет, так что это безопасно; `isolated deinit`, который пригнал бы освобождение на UIActor, требует iOS 18.4.
-    source.onFrame { [weak self] t in self?.vsync(t) }
+    // тогда сцена освобождается на blink.render (как и на main через слабые пути BlinkHostView). Deinit трогает только
+    // замок `wake`, так что это безопасно; `isolated deinit`, который пригнал бы освобождение на UIActor, требует
+    // iOS 18.4.
+    source.onFrame { [weak self] t in self?.vsync(t) ?? false }
   }
 
-  // deinit'а здесь нет намеренно. Задача планового commit'а захватывает self сильно, поэтому пока
-  // commitTask != nil, сцена жива; к моменту deinit тело задачи уже отработало и обнулило commitTask —
-  // отменять нечего. `isolated deinit` (чтобы всё же дотянуться до commitTask) требует macOS 15.4/iOS 18.4,
-  // а пакет собирается с macOS 15.0/iOS 18.0. Кому нужно снять плановый commit досрочно —
-  // commitTask?.cancel(): задача проверяет Task.isCancelled перед commit().
+  /// Неизолированный: будит спящего потребителя vsync'ов — он увидит пустую слабую ссылку и выйдет, а не висит
+  /// приостановленным навсегда. Задача планового commit'а захватывает self сильно, поэтому пока commitTask != nil,
+  /// сцена жива; к моменту deinit тело задачи уже отработало и обнулило commitTask — отменять нечего. `isolated deinit`
+  /// (чтобы всё же дотянуться до commitTask) требует macOS 15.4/iOS 18.4, а пакет собирается с macOS 15.0/iOS 18.0.
+  /// Кому нужно снять плановый commit досрочно — commitTask?.cancel(): задача проверяет Task.isCancelled перед
+  /// commit().
+  deinit { wake.withLock { $0.parked.take() }?.resume() }
 
   /// Корневая view. Тот же тип → обновление значения (rebuild), другой → замена. Планирует commit.
   /// Реконсиляция идёт здесь, а не в commit'е (он увидит уже чистое дерево), поэтому и стадию .build
@@ -283,35 +299,78 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 
   /// Main thread: UIScrollView сдвинулся, ScrollOffsets уже записан. Commit на UIActor пересоберёт culling и окно
   /// List. Пока предыдущий запрос не дошёл до актора, новые Task не заводятся (main зовёт это на каждом кадре скролла).
-  // ponytail: пока идут анимации, на один vsync может прийтись два commit'а — этот и vsync-commit. Апгрейд-путь:
-  // не заводить здесь Task, пока сцена анимирует: vsync-commit и так начинается с syncScrolls.
+  /// Пока commit идёт на каждом vsync'е, Task не заводится вовсе (решение 3 плана 23): vsync-commit начинается с
+  /// syncScrolls, а смещение, записанное после syncScrolls commit'а, погасившего кадры, добирает он сам
+  /// (`publishFrameDemand`).
   public nonisolated func scrollDidChange() {
-    guard !scrollCommitPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
+    guard Double(bitPattern: wakeDue.load(ordering: .relaxed)) != -.infinity,
+          !scrollCommitPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
     Task { @UIActor [self] in
       scrollCommitPending.store(false, ordering: .releasing)
       commit()
     }
   }
 
-  /// Render thread (SnapshotSource.onFrame), пока идут анимации: пересобрать snapshot под время показа следующего кадра.
-  /// Коалесцируется: пока Task не начался, новые не заводятся, а время берётся последнее.
-  /// Порядок seqCst на всех четырёх доступах: это store-buffer (запись времени → exchange флага против сброса
-  /// флага → чтения времени); с release/relaxed Task мог прочесть прошлое время, а render thread — ещё не
-  /// сброшенный флаг, и последний vsync терялся бы до следующего.
-  nonisolated func vsync(_ t: Double) {
-    vsyncTime.store(t.bitPattern, ordering: .sequentiallyConsistent)
-    guard !frameCommitPending.exchange(true, ordering: .sequentiallyConsistent) else { return }
-    // Время заведшего вызова, не последнего: коалесцированный vsync — тот же долгий хоп. Пишет только заводящий, и
-    // до создания Task — следующий заводящий возможен лишь после сброса флага, а Task читает до сброса.
-    hopStart.store(CACurrentMediaTime().bitPattern, ordering: .relaxed)
-    // ponytail: пока идут анимации, каждый vsync аллоцирует на render thread одну Task. Апгрейд-путь — долгоживущий
-    // потребитель на UIActor, которого будят через один слот (continuation), без новой задачи на кадр.
-    Task { @UIActor [self] in
-      record(.hop, CACurrentMediaTime() - Double(bitPattern: hopStart.load(ordering: .relaxed)))
-      frameCommitPending.store(false, ordering: .sequentiallyConsistent)
-      frameTime = Double(bitPattern: vsyncTime.load(ordering: .sequentiallyConsistent))
-      commit()
+  /// Render thread (SnapshotSource.onFrame), пока сцена просит кадры: пересобрать snapshot под время показа следующего
+  /// кадра. true — кадр заказан; false — до t сцене нечего менять (только TimelineView с minimumInterval, срок не
+  /// пришёл): UIActor не будим, и пропуском кадра это не считается. Коалесцируется: пока потребитель не забрал время,
+  /// vsync только переписывает его — commit идёт под последнее.
+  ///
+  /// Будит одного долгоживущего потребителя (решение 3 плана 23), а не заводит Task на кадр: resume continuation'а
+  /// ставит уже живую задачу в очередь UIActor. Пробуждения не теряются: `woken` и `parked` меняются только под замком
+  /// `wake`. vsync ставит `woken` и забирает `parked`, если потребитель спит; не спит — он работает (или ещё не начал)
+  /// и перед парковкой под тем же замком увидит `woken` — и не заснёт. Потребитель сбрасывает `woken` и забирает время
+  /// одним взятием замка: vsync до этого коалесцирован, и его время заберётся; после — увидит `woken == false` и
+  /// разбудит снова.
+  @discardableResult
+  nonisolated func vsync(_ t: Double) -> Bool {
+    guard t >= Double(bitPattern: wakeDue.load(ordering: .relaxed)) else { return false }
+    let sleeper = wake.withLock { w -> UnsafeContinuation<Void, Never>? in
+      w.time = t
+      guard !w.woken else { return nil }
+      w.woken = true
+      w.hopStart = CACurrentMediaTime()   // заводящего vsync'а, не последнего: коалесцированный — тот же долгий хоп
+      if w.consumer == nil {
+        // Цикл потребителя: спать до vsync'а, commit, снова спать. Сцену держит сильно только на время commit'а, между
+        // кадрами — слабо: сцена освобождается, её deinit будит спящего, и цикл выходит.
+        w.consumer = Task { @UIActor [weak self] in
+          while true {
+            await withUnsafeContinuation { c in
+              guard let self, self.park(c) else { return c.resume() }
+            }
+            guard let self else { return }
+            vsyncCommit()
+          }
+        }
+      }
+      return w.parked.take()
     }
+    sleeper?.resume()
+    return true
+  }
+
+  /// Задача потребителя vsync'ов (internal: тест ждёт её конца после освобождения сцены).
+  nonisolated var vsyncConsumer: Task<Void, Never>? { wake.withLock { $0.consumer } }
+
+  /// Потребитель: уснуть в `parked`. false — уже разбудили (vsync пришёл, пока шёл commit): спать нельзя.
+  private nonisolated func park(_ c: UnsafeContinuation<Void, Never>) -> Bool {
+    wake.withLock { w in
+      if w.woken { return false }
+      w.parked = c
+      return true
+    }
+  }
+
+  /// Потребитель разбужен: хоп — от вызова хука до сюда; commit под время последнего vsync'а.
+  private func vsyncCommit() {
+    let now = CACurrentMediaTime()
+    let (t, start) = wake.withLock { w in
+      w.woken = false
+      return (w.time, w.hopStart)
+    }
+    record(.hop, now - start)
+    frameTime = t
+    commit()
   }
 
   /// Время старта анимаций вне commit'а (setContent) и то, что передают `time` в императивные сеттеры с анимацией
@@ -431,8 +490,7 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// скролла), затем флаг анимаций для render thread: defer'ы идут в обратном порядке.
   @discardableResult
   public func commit() -> Bool {
-    // Пока идут анимации или в дереве активная TimelineView, render thread просит кадры (решение 6 плана 6, 2 плана 22).
-    defer { source.setAnimating(tree.isAnimating || keyboardInset != keyboard.to || !hooks.timelines.isEmpty) }
+    defer { publishFrameDemand() }
     defer { hooks.drain() }   // решение 1 плана 13: действия — после commit'а, вне реконсиляции
     let accessibility = accessibilityWanted.load(ordering: .relaxed)
     let previous = lastTick
@@ -521,6 +579,30 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     // одна COW-копия за кадр. Лечится третьим буфером или publish(inout), возвращающим предыдущий snapshot.
     swap(&front, &back)
     return true
+  }
+
+  /// Конец commit'а: кадры render thread'у, пока идут анимации или в дереве активная TimelineView (решение 6 плана 6,
+  /// 2 плана 22), и когда vsync будит UIActor (решение 3 плана 23). Commit, погасивший кадры на каждом vsync'е,
+  /// добирает скролл, записанный main'ом после его syncScrolls: scrollDidChange тогда commit не заводил. Сначала
+  /// `wakeDue`, потом version под замком ScrollOffsets; main пишет version под тем же замком, потом читает `wakeDue` —
+  /// замок упорядочивает пары: либо здесь видна его version, либо main видит новый `wakeDue` и заводит commit сам.
+  private func publishFrameDemand() {
+    let every = tree.isAnimating || keyboardInset != keyboard.to
+    let due = every ? -Double.infinity : hooks.timelines.isEmpty ? 0 : timelineDue()
+    let was = Double(bitPattern: wakeDue.exchange(due.bitPattern, ordering: .relaxed))
+    source.setAnimating(every || !hooks.timelines.isEmpty)
+    if was == -.infinity && due != -.infinity && scrollOffsets.version != syncedScrollVersion { schedule() }
+  }
+
+  /// Самый ранний срок кадровой пересборки активных TimelineView (как в markTimelines, с допуском 1 мс); −∞ — есть без
+  /// minimumInterval: на каждом кадре. Без аллокаций.
+  private func timelineDue() -> Double {
+    var due = Double.infinity
+    for b in hooks.timelines.values {
+      guard b.interval > 0 else { return -.infinity }
+      due = min(due, b.last + b.interval - 0.001)
+    }
+    return due
   }
 
   /// needsBuild активным TimelineView (решение 2 плана 22) напрямую: `invalidate` во время прохода отложил бы пометку в

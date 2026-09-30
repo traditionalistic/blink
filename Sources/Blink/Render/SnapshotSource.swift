@@ -46,7 +46,7 @@ public final class SnapshotSource: FrameSource, Sendable {
   private let animating = Atomic<Bool>(false)
   /// Хук — полем структуры, а не значением `Mutex` напрямую: иначе каждое чтение оборачивало бы его в thunk'и
   /// (задача 11a, см. `MirrorObserver` в Scene.swift).
-  private struct FrameHook { var call: (@Sendable (Double) -> Void)? }
+  private struct FrameHook { var call: (@Sendable (Double) -> Bool)? }
   private let frameHook = Mutex(FrameHook())
   /// Решение 1 плана 23 (биты Double): `committed` — время кадра последнего commit'а сцены, тихого или с публикацией
   /// (пишет UIActor); `ordered` — под какое время хук заказал кадр на прошлом `nextFrame`, 0 — не заказывал (только
@@ -107,10 +107,11 @@ public final class SnapshotSource: FrameSource, Sendable {
   func publish(_ s: FrameSnapshot) { latest.withLock { $0 = s } }
 
   /// Кого звать на vsync, пока setAnimating(true): Scene ставит себя в init. Зовётся только с известным временем
-  /// (`FrameContext.nextFrameTime > 0`; 0 — headless). Пока сцена не подключена к FrameLoop, vsync'ов нет: presentation
-  /// замирает и догоняет одним шагом при re-attach или на любом commit'е по часам. internal: слот один, и чужой
-  /// подписчик молча отключил бы анимации сцены.
-  func onFrame(_ f: (@Sendable (Double) -> Void)?) { frameHook.withLock { $0.call = f } }
+  /// (`FrameContext.nextFrameTime > 0`; 0 — headless). Возвращает, заказан ли кадр: false (сцене до этого времени
+  /// нечего менять) пропуском на следующем колбэке не считается. Пока сцена не подключена к FrameLoop, vsync'ов нет:
+  /// presentation замирает и догоняет одним шагом при re-attach или на любом commit'е по часам. internal: слот один, и
+  /// чужой подписчик молча отключил бы анимации сцены.
+  func onFrame(_ f: (@Sendable (Double) -> Bool)?) { frameHook.withLock { $0.call = f } }
 
   /// UIActor (Scene.commit): идут ли анимации.
   func setAnimating(_ on: Bool) { animating.store(on, ordering: .relaxed) }
@@ -132,8 +133,8 @@ public final class SnapshotSource: FrameSource, Sendable {
     // опубликовать до чтения latest, этот кадр показал бы содержимое на кадр раньше срока, а следующий — то же ещё раз.
     let s = latest.withLock { $0 }
     var order = 0.0
-    if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }).call {
-      f(context.nextFrameTime)
+    if context.nextFrameTime > 0, animating.load(ordering: .relaxed), let f = frameHook.withLock({ $0 }).call,
+       f(context.nextFrameTime) {
       order = context.nextFrameTime
     }
     ordered.store(order.bitPattern, ordering: .relaxed)
