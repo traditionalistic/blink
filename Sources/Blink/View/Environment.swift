@@ -38,8 +38,45 @@ public struct EnvironmentValues: Equatable, Sendable {
   /// целью ссылки. По умолчанию обработчика нет — ссылка для касаний обычный текст (тап уходит предку). Внутреннее:
   /// снаружи — только `.onLinkTap`; публичное `openURL(x)` (с `callAsFunction`) — когда понадобится вызов из кода.
   var openURL = OpenURLAction()
+  /// Значения своих ключей (`EnvironmentKey`). ponytail: линейный поиск по своим ключам, апгрейд — словарь, если у
+  /// поддерева их больше ~8.
+  var custom = ContiguousArray<CustomEntry>()
   public nonisolated init() {}
+
+  public subscript<K: EnvironmentKey>(_ key: K.Type) -> K.Value {
+    get {
+      let id = ObjectIdentifier(key)
+      for e in custom where e.key == id { return e.value as! K.Value }
+      return K.defaultValue
+    }
+    set {
+      let id = ObjectIdentifier(key)
+      if let i = custom.firstIndex(where: { $0.key == id }) { custom[i].value = newValue }
+      else { custom.append(CustomEntry(key: id, value: newValue)) }
+    }
+  }
 }
+
+/// Свой ключ окружения: `extension EnvironmentValues { var my: T { get { self[MyKey.self] } set { self[MyKey.self] =
+/// newValue } } }` — дальше работают `.environment(\.my, v)` и `@Environment(\.my)`. Значение `Sendable`:
+/// `EnvironmentValues` остаётся `Sendable`.
+public protocol EnvironmentKey {
+  associatedtype Value: Sendable
+  static var defaultValue: Value { get }
+}
+
+/// Значение своего ключа. Равенство — через открытие `any Equatable`; не-Equatable значение всегда «изменилось»
+/// (поддерево пересобирается, как при любом новом окружении).
+struct CustomEntry: Equatable, Sendable {
+  var key: ObjectIdentifier
+  var value: any Sendable
+  static func == (a: Self, b: Self) -> Bool {
+    guard a.key == b.key, let x = a.value as? any Equatable else { return false }
+    return isEqual(x, b.value)
+  }
+}
+
+private func isEqual<T: Equatable>(_ a: T, _ b: Any) -> Bool { (b as? T) == a }
 
 /// Действие открытия ссылки (решение 5 плана 15) — ссылка на ближайший `.onLinkTap`: его элемент и id бокса (слот
 /// элемента переиспользуется — id сверяется). Обработчик — в боксе (`LinkTapBox`), не здесь: замыкание сделало бы

@@ -1,4 +1,5 @@
 import Testing
+import Observation
 @testable import Blink
 
 private let red = RGBA(r: 1, g: 0, b: 0), green = RGBA(r: 0, g: 1, b: 0)
@@ -220,4 +221,50 @@ private struct Plain: View { var n: Int; var body: some View { Rectangle(fill: .
   r.setRoot(Plain(n: 1), under: root)
   #expect(r.store.layouts[ObjectIdentifier(Plain.self)]!.offsets.isEmpty)
   #expect((r.store.boxes[Int(r.rootElement)] as! ViewBox<Plain>).hasDynamicProperties == false)
+}
+
+@Test @UIActor func bindingConstantIgnoresWrites() {
+  let b = Binding.constant(3)
+  b.wrappedValue = 9
+  #expect(b.wrappedValue == 3)
+}
+
+private struct Form { var title = "a"; var age = 1 }
+
+private struct FormView: View {
+  @State fileprivate var form = Form()
+  var body: some View {
+    BodyCounter.hit("FormView")
+    return Rectangle(fill: red)
+  }
+}
+
+@Test @UIActor func bindingDynamicMemberWritesFieldAndInvalidatesOwner() {
+  let spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  let v = FormView()
+  r.setRoot(v, under: root)
+  let title = v.$form.title
+  #expect(title.wrappedValue == "a")
+  title.wrappedValue = "b"
+  #expect(v.form.title == "b" && v.form.age == 1 && spy.invalidated == [r.rootElement])
+}
+
+@UIActor @Observable private final class Person { var name = "x" }
+
+private struct PersonView: View {
+  @Bindable var person: Person
+  var body: some View { Rectangle(fill: red) }
+}
+
+@Test @UIActor func bindableWritesThroughToObject() {
+  let m = Person()
+  let v = PersonView(person: m)
+  let b = v.$person.name
+  b.wrappedValue = "y"
+  #expect(m.name == "y" && b.wrappedValue == "y")
+  let w = Bindable(m)
+  w.name.wrappedValue = "z"
+  #expect(m.name == "z")
 }

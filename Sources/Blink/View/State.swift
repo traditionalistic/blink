@@ -85,7 +85,7 @@ public protocol _DynamicProperty {
 }
 
 /// Ссылка на чужое состояние ($state). Замыкания — не горячий путь.
-@propertyWrapper public struct Binding<Value> {
+@propertyWrapper @dynamicMemberLookup public struct Binding<Value> {
   let getter: @UIActor () -> Value
   let setter: @UIActor (Value) -> Void
   public init(get: @escaping @UIActor () -> Value, set: @escaping @UIActor (Value) -> Void) { getter = get; setter = set }
@@ -94,4 +94,11 @@ public protocol _DynamicProperty {
     nonmutating set { setter(newValue) }
   }
   public var projectedValue: Binding<Value> { self }
+  /// Значение, запись в которое игнорируется.
+  @UIActor public static func constant(_ value: Value) -> Binding<Value> { Binding(get: { value }, set: { _ in }) }
+  /// `$state.title`: Binding на поле значения; запись пишет поле через родительский Binding.
+  @UIActor public subscript<T>(dynamicMember kp: WritableKeyPath<Value, T>) -> Binding<T> {
+    let parent = self
+    return Binding<T>(get: { parent.wrappedValue[keyPath: kp] }, set: { parent.wrappedValue[keyPath: kp] = $0 })
+  }
 }

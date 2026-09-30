@@ -125,3 +125,60 @@ private struct Toggler: View {
   #expect(counts == [2, 2, 2])                   // слот 0 (по умолчанию) + один слот модификатора на все циклы
   #expect(r.store.freeEnvironments.count == 1)
 }
+
+private struct MyKey: EnvironmentKey { static let defaultValue = 1 }
+extension EnvironmentValues {
+  fileprivate var my: Int { get { self[MyKey.self] } set { self[MyKey.self] = newValue } }
+}
+private final class Opaque: Sendable {}   // не Equatable
+private struct OpaqueKey: EnvironmentKey { static let defaultValue = Opaque() }
+extension EnvironmentValues {
+  fileprivate var opaque: Opaque { get { self[OpaqueKey.self] } set { self[OpaqueKey.self] = newValue } }
+}
+
+private struct MyReader: View, Equatable {
+  @Environment(\.my) private var my
+  nonisolated static func == (a: Self, b: Self) -> Bool { true }
+  var body: some View { BodyCounter.hit("MyReader"); return Rectangle(fill: my == 5 ? red : green) }
+}
+private struct OpaqueReader: View, Equatable {
+  @Environment(\.opaque) private var o
+  nonisolated static func == (a: Self, b: Self) -> Bool { true }
+  var body: some View { BodyCounter.hit("OpaqueReader"); return Rectangle(fill: red) }
+}
+
+@Test @UIActor func customKeyDefaultAndOverride() {
+  #expect(EnvironmentValues().my == 1)
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  let fill = { r.tree.paint[Int(r.tree.children(of: r.tree.children(of: root)[0])[0])].fill }
+  r.setRoot(VStack { MyReader() }, under: root)
+  #expect(fill() == green)
+  r.setRoot(VStack { MyReader() }.environment(\.my, 5), under: root)
+  #expect(fill() == red)
+}
+
+@Test @UIActor func customKeyChangeRebuildsReaderSameValueDoesNot() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  let hits = { BodyCounter.counts["MyReader", default: 0] }
+  let base = hits()
+  r.setRoot(VStack { MyReader() }.environment(\.my, 5), under: root)
+  #expect(hits() == base + 1)
+  r.setRoot(VStack { MyReader() }.environment(\.my, 6), under: root)
+  #expect(hits() == base + 2)
+  r.setRoot(VStack { MyReader() }.environment(\.my, 6), under: root)
+  #expect(hits() == base + 2)
+}
+
+@Test @UIActor func nonEquatableCustomValueRebuildsEveryTime() {
+  var r = Reconciler()
+  let root = r.tree.makeNode(.zstack)
+  let hits = { BodyCounter.counts["OpaqueReader", default: 0] }
+  let base = hits()
+  let o = Opaque()
+  for i in 1...3 {
+    r.setRoot(VStack { OpaqueReader() }.environment(\.opaque, o), under: root)
+    #expect(hits() == base + i)
+  }
+}
