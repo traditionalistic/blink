@@ -46,8 +46,8 @@ final class DemoViewController: UIViewController {
   /// Один на жизнь контроллера; пересоздаётся, только если устройство нового FrameLoop другое.
   private var sampler = ResourceSampler()
   private var samplerDevice: MTLDevice?
-  /// Показ, пропуски и поздние кадры: счётчики на начало текущей секунды и частоты за прошлую — оверлей
-  /// тикает 4 раза в секунду, и разность за четверть давала бы шаг 4/с.
+  /// Подтверждения показа, пропуски и подтверждённые поздние кадры: счётчики на начало секунды и частоты за прошлую.
+  /// Оверлей тикает 4 раза в секунду, и разность за четверть давала бы шаг 4/с.
   private var rateMark = (displayed: 0, missed: 0, late: 0, time: 0.0)
   private var rates = (displayed: 0.0, missed: 0.0, late: 0.0)
 
@@ -144,7 +144,7 @@ final class DemoViewController: UIViewController {
     case .feed: loop = try! host.attach(scene: feed.scene)
     case .stress: loop = try! host.attach(stress)
     }
-    loop?.measuresPresentation = true   // фактический fps и late в оверлее: presented-обработчик на каждый кадр
+    loop?.measuresPresentation = true   // нативные подтверждения fps и late в оверлее: presented-обработчик на каждый кадр
     rateMark = (0, 0, 0, CACurrentMediaTime())   // у нового FrameLoop счётчики с нуля
     rates = (0, 0, 0)
   }
@@ -153,7 +153,8 @@ final class DemoViewController: UIViewController {
     guard let loop, case let r = loop.stats else { return }
     if samplerDevice !== loop.device { samplerDevice = loop.device; sampler = ResourceSampler(device: loop.device) }
     let ms = { (s: Double) in s * 1000 }
-    // fps — фактический показ за прошлую секунду; симулятор показывает скользящую частоту отдачи.
+    // fps — нативные подтверждения за прошлую секунду (неполные при недоступных timestamp).
+    // Ноль подтверждений не доказывает замерший экран; симулятор показывает скользящую частоту отдачи.
     // encode — один renderer.encode: DisplayListBuilder и BatchBuilder отрабатывают внутри nextFrame до t0.
     // Debug собирается без -cross-module-optimization и медленнее Release в 4–5 раз: бюджет устройства
     // судим только по Release-сборке, поэтому Debug честно подписан в первой строке оверлея.
@@ -171,11 +172,12 @@ final class DemoViewController: UIViewController {
     #if targetEnvironment(simulator)
     let late = "n/a"   // в SDK симулятора нет presented-обработчика drawable'а: FrameLoop поздние не считает
     let fps = r.fps, fpsLabel = "submission fps"
+    let head = String(format: "%@ %.0f  missed %.0f/s late %@", fpsLabel, fps, rates.missed, late) + cfg
     #else
     let late = String(format: "%.0f/s", rates.late)
-    let fps = rates.displayed, fpsLabel = "fps"
+    let fps = rates.displayed, fpsLabel = "native-confirmed fps"
+    let head = String(format: "%@ %.0f%@\n incomplete; missed %.0f/s late %@", fpsLabel, fps, cfg, rates.missed, late)
     #endif
-    let head = String(format: "%@ %.0f  missed %.0f/s late %@", fpsLabel, fps, rates.missed, late) + cfg
     switch mode {
     case .tree:
       let u = tree.scene.stats

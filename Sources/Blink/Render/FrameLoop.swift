@@ -123,8 +123,9 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private static let loopIDs = Atomic<UInt64>(0)
   private let loopID = FrameLoop.loopIDs.add(1, ordering: .relaxed).newValue
 
-  /// Измерять ли фактический показ (`displayedCount`, `lastDisplayedTime`) и поздние кадры (`lateCount`): обработчик —
-  /// блок с контекстом на каждый кадр, поэтому только по флагу (оверлей, бенч). Пишет кто угодно, читает render thread.
+  /// Собирать нативные подтверждения показа (`displayedCount`, `lastDisplayedTime`, `lateCount`) и колбэки без
+  /// timestamp (`unconfirmedCount`). Диагностика неполна: отсутствие подтверждения не доказывает невидимость.
+  /// Обработчик — блок с контекстом на кадр, поэтому только по флагу (оверлей, бенч). Пишет кто угодно, читает render thread.
   /// На симуляторе не действует: в его SDK у `MTLDrawable` нет `addPresentedHandler`, эти метрики там всегда 0.
   public var measuresPresentation: Bool {
     get { presentationMeasured.load(ordering: .relaxed) }

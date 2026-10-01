@@ -16,18 +16,22 @@ public struct FrameStats: Sendable {
   private var frameTimes: [Double] = Array(repeating: 0, count: FrameStats.window)
   /// Кадров отдано на показ (`frameCompleted` после commit), не подтверждение показа; окно fps его не режет.
   public private(set) var presentedCount = 0
-  /// Фактически показанных drawable'ов (`presentedTime != 0`), только при `FrameLoop.measuresPresentation`.
-  /// На симуляторе presented-обработчика нет: счётчик остаётся 0.
+  /// Подтверждений нативного показа (`presentedTime != 0`), только при `FrameLoop.measuresPresentation`.
+  /// Неполный счётчик: отсутствие timestamp не доказывает невидимость. На симуляторе всегда 0.
   public private(set) var displayedCount = 0
-  /// Последний фактический показ в шкале CACurrentMediaTime; 0 — показ ещё не измерен.
+  /// Последний подтверждённый нативный показ в шкале CACurrentMediaTime; 0 — подтверждений нет.
+  /// При недоступных timestamp не отражает последний видимый кадр.
   public private(set) var lastDisplayedTime = 0.0
+  /// Presented-колбэков без timestamp (`presentedTime == 0`), только при `FrameLoop.measuresPresentation`.
+  /// Это отсутствие подтверждения, не доказательство выброшенного или позднего кадра.
+  public private(set) var unconfirmedCount = 0
   /// Колбэков display link'а — и тех, где кадр не строился (пробуждения в покое).
   public internal(set) var callbackCount = 0
   /// Колбэков, под время которых хук на прошлом колбэке заказал кадр, а commit под это время не отметился
   /// (`SnapshotSource.nextFrame`): UIActor не успел к дедлайну.
   public internal(set) var missedCount = 0
-  /// Кадров, показанных позже срока или выброшенных (`framePresented`); считается, только пока
-  /// `FrameLoop.measuresPresentation`.
+  /// Подтверждённых показов позже target + полпериода (`framePresented`); считается, только пока
+  /// `FrameLoop.measuresPresentation`. Без timestamp опоздание неизвестно.
   public private(set) var lateCount = 0
 
   public init() {}
@@ -43,14 +47,13 @@ public struct FrameStats: Sendable {
     presentedCount += 1
   }
 
-  /// Presented-обработчик drawable'а: показан позже `target` больше чем на полпериода или не показан вовсе
-  /// (`presentedTime == 0` — кадр выброшен) — поздний.
+  /// Presented-обработчик drawable'а: нулевой timestamp — только отсутствие подтверждения;
+  /// ненулевой позже `target` больше чем на полпериода — подтверждённый поздний показ.
   mutating func framePresented(at presentedTime: Double, target: Double, interval: Double) {
-    if presentedTime != 0 {
-      displayedCount += 1
-      lastDisplayedTime = max(lastDisplayedTime, presentedTime)
-    }
-    if presentedTime == 0 || presentedTime > target + 0.5 * interval { lateCount += 1 }
+    guard presentedTime != 0 else { unconfirmedCount += 1; return }
+    displayedCount += 1
+    lastDisplayedTime = max(lastDisplayedTime, presentedTime)
+    if presentedTime > target + 0.5 * interval { lateCount += 1 }
   }
 
   public func average(_ stage: Stage) -> Double {

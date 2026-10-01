@@ -36,29 +36,34 @@ import Synchronization
   #expect(s.gpuLoad == 1)   // не выше 1
 }
 
-/// Решение 1 плана 23: счётчик отданных кадров монотонный (окно fps его не режет); показ позже полупериода или
-/// выброшенный кадр (presentedTime 0) — поздний.
+/// Счётчик отдачи монотонный; поздними считаются только подтверждения позже полупериода.
+/// Нулевой timestamp не подтверждает показ и не доказывает опоздание.
 @Test func frameCountersOutliveWindowAndCountLatePresentation() {
   var s = FrameStats()
   for i in 0..<(FrameStats.window + 5) { s.frameCompleted(at: Double(i)) }
   #expect(s.presentedCount == FrameStats.window + 5)
-  #expect(s.displayedCount == 0)   // commit — ещё не фактический показ
+  #expect(s.displayedCount == 0)   // commit — ещё не подтверждение показа
   #expect(s.lastDisplayedTime == 0)
+  #expect(s.unconfirmedCount == 0)
   s.framePresented(at: 1.003, target: 1, interval: 0.008)   // в пределах полупериода — вовремя
   #expect(s.lateCount == 0)
   #expect(s.displayedCount == 1)
   #expect(s.lastDisplayedTime == 1.003)
   s.framePresented(at: 1.005, target: 1, interval: 0.008)   // позже полупериода
-  #expect(s.displayedCount == 2)   // поздний, но показан
+  #expect(s.displayedCount == 2)   // поздний подтверждённый показ
   #expect(s.lastDisplayedTime == 1.005)
-  s.framePresented(at: 0, target: 1, interval: 0.008)       // выброшен, не показан
-  #expect(s.lateCount == 2)
+  #expect(s.lateCount == 1)
+  #expect(s.unconfirmedCount == 0)
+  s.framePresented(at: 0, target: 1, interval: 0.008)       // timestamp недоступен
+  #expect(s.lateCount == 1)
+  #expect(s.unconfirmedCount == 1)
   #expect(s.displayedCount == 2)
-  #expect(s.lastDisplayedTime == 1.005)   // выброшенный кадр не меняет время
+  #expect(s.lastDisplayedTime == 1.005)   // без подтверждения время не меняется
   s.framePresented(at: 1.002, target: 1, interval: 0.008)   // колбэк пришёл не по порядку
   #expect(s.displayedCount == 3)
+  #expect(s.unconfirmedCount == 1)
   #expect(s.lastDisplayedTime == 1.005)
-  #expect(s.lateCount == 2)
+  #expect(s.lateCount == 1)
 }
 
 @Test func maximumIsLargestSampleInWindow() {
