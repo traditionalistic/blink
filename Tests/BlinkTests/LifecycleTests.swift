@@ -287,3 +287,55 @@ private struct BodyWriteWriter: View {
   #expect(s.source.snapshot.ops.first { $0.kind == .rect }!.frame.size.x == 2)
   #expect(s.source.snapshot.generation == before + 1)
 }
+
+@UIActor private final class CutoffClock { var now = 0.0 }
+enum CutoffOutcome: CaseIterable { case animated, noAnimation, overwritten, removed }
+
+private struct CutoffAnimation: View {
+  @State private var phase = 0
+  @State private var width: Float = 10
+  let animation: Animation?
+  let log: Log
+  func resize(_ value: Float) { width = value }
+  var body: some View {
+    Rectangle(fill: .white).frame(width: width, height: 10)
+      .onChange(of: phase, initial: true) { _, new in
+        if new < 3 {
+          phase = new + 1
+          if new == 2 {
+            withAnimation(nil) { width = 10 } completion: { log.events.append("earlier") }
+          }
+        } else {
+          withAnimation(animation) { width = 50 } completion: { log.events.append("completion") }
+        }
+      }
+  }
+}
+
+/// Четвёртый проход оставляет запись до следующего commit'а: animation и completion не теряются при отсечке.
+@Test(arguments: CutoffOutcome.allCases) @UIActor func cutoffKeepsAnimationAndCompletionUntilApplied(_ outcome: CutoffOutcome) {
+  let s = Scene(viewport: SIMD2(100, 100)), clock = CutoffClock(), log = Log()
+  s.clock = { clock.now }
+  let view = CutoffAnimation(animation: outcome == .noAnimation ? nil : .linear(duration: 1), log: log)
+  func width() -> Float { s.source.snapshot.ops.first { $0.kind == .rect }!.frame.size.x }
+  s.setContent(view); s.commit()
+  #expect(width() == 10 && !s.tree.isAnimating)
+  #expect(log.events == ["earlier"]) // Завершённая группа не ждёт чужой отложенной записи.
+  if outcome == .overwritten { view.resize(30) }
+  if outcome == .removed { s.setContent(Rectangle(fill: .black).frame(width: 20, height: 10)) }
+  s.commit()
+  if outcome == .animated {
+    #expect(width() == 10 && s.tree.isAnimating)
+    #expect(log.events == ["earlier"])
+    clock.now = 0.5; s.commit()
+    #expect(abs(width() - 30) < 0.001 && log.events == ["earlier"])
+    clock.now = 1; s.commit()
+    #expect(width() == 50 && !s.tree.isAnimating)
+  } else {
+    let expected: Float = outcome == .noAnimation ? 50 : outcome == .overwritten ? 30 : 20
+    #expect(width() == expected && !s.tree.isAnimating)
+  }
+  #expect(log.events == ["earlier", "completion"])
+  clock.now = 2; s.commit()
+  #expect(log.events == ["earlier", "completion"])
+}

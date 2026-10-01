@@ -40,8 +40,9 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// Токены @Observable, чей переход пришёл с чужого потока: ещё одна пересборка после ближайшего commit'а — он мог
   /// прочесть значение до того, как пишущий поток его сохранил (willSet раньше записи).
   private var rechecks: ContiguousArray<StateBox> = []
-  /// Анимации транзакций по элементам (решение 7 плана 6): invalidate внутри withAnimation; забираются ближайшим проходом.
-  private var transactions: [Int32: Animation] = [:]
+  /// Неприменённые транзакции по элементам: animation и completion-group (в том числе при animation nil).
+  /// Забираются проходом, который пересобирает элемент; отсечка цикла не завершает их completion раньше UI.
+  private var transactions: [Int32: (animation: Animation?, group: UInt32)] = [:]
   /// Completion транзакций, чьи изменения получила сцена (задача 8 плана 21): отпускаются в commit'е, когда записей их
   /// группы в дереве не осталось.
   private var completions: ContiguousArray<AnimationCompletion> = []
@@ -201,7 +202,7 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     if committing { pending.append(box); return }
     pendingStreak = 0
     elements.markNeedsBuild(box.element)
-    if let a = Transaction.animation { transactions[box.element] = a }
+    recordTransaction(for: box.element)
     schedule()
   }
 
@@ -220,8 +221,17 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     pendingStreak = 0
     claimCompletion()
     elements.markNeedsBuild(element)
-    if let a = Transaction.animation { transactions[element] = a }
+    recordTransaction(for: element)
     schedule()
+  }
+
+  /// Последняя запись задаёт транзакцию элемента; запись без неё отбрасывает прежнюю неприменённую анимацию.
+  private func recordTransaction(for element: Int32) {
+    if Transaction.animation != nil || Transaction.completion != nil {
+      transactions[element] = (Transaction.animation, Transaction.completion?.group ?? 0)
+    } else if !transactions.isEmpty {
+      transactions.removeValue(forKey: element)
+    }
   }
 
   /// Сцена ведёт completion текущей транзакции (задача 8 плана 21): её изменения придут ближайшим commit'ом.
@@ -239,7 +249,9 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     var i = 0
     while i < completions.count {
       let c = completions[i]
-      if tree.animations.isPending(group: c.group, removed: c.removed, at: now) { i += 1; continue }
+      // ponytail: pending-группу ищем линейно; счётчик по group, если массовые completion станут горячими.
+      if transactions.values.contains(where: { $0.group == c.group })
+        || tree.animations.isPending(group: c.group, removed: c.removed, at: now) { i += 1; continue }
       completions.remove(at: i)
       c.scenes -= 1
       if c.scenes == 0 { hooks.enqueue(c.action) }
@@ -580,13 +592,15 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     alignedStale = false
     // Анимация раскладки (решение 5 плана 9): после последнего layout сдвинувшиеся дети едут со старых мест.
     if tree.hasLayoutAnimations { tree.applyLayoutAnimations() }
-    // Completion транзакций (задача 8 плана 21) — по записям после tick'а, пересборки и FLIP, и у тихого commit'а.
+    // Применённые записи снимает withTransaction, переиспользованный слот — match. Неприменённые живые
+    // needsBuild держим до следующего commit'а; удалённые/уже чистые — отбрасываем до оценки completion.
+    if !transactions.isEmpty {
+      for e in transactions.keys where !elements.elements[Int(e)].flags.contains(.needsBuild) {
+        transactions.removeValue(forKey: e)
+      }
+    }
+    // Completion — по оставшимся транзакциям и записям после tick'а, пересборки и FLIP, и у тихого commit'а.
     if !completions.isEmpty { settleCompletions(at: now) }
-    // Применённые транзакции снимает сам проход (withTransaction); здесь — страховка для недошедших. Чистим здесь,
-    // а не в withReconciler: одного прохода может не хватить, чтобы дойти до всех текущих грязных элементов
-    // (сходимость окна List — несколько build→layout проходов этого же commit'а), и их транзакции должны дожить
-    // до прохода, который до них доберётся.
-    transactions.removeAll(keepingCapacity: true)
     if built { record(.build, buildTime) }
     if laidOut { record(.layout, layoutTime) }
     guard laidOut || tree.paintGeneration != publishedPaint || accessibility != publishedAccessibility else {

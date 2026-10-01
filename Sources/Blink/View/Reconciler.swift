@@ -30,8 +30,8 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   var animation: Animation?
   /// Время старта анимаций этого прохода (часы Scene).
   var time: Double = 0
-  /// Анимации транзакций по элементам (Scene.invalidate внутри withAnimation): пересборка элемента — под своей.
-  var transactions: [Int32: Animation] = [:]
+  /// Неприменённые транзакции элементов: своя animation (включая nil) и группа ожидающего completion.
+  var transactions: [Int32: (animation: Animation?, group: UInt32)] = [:]
   /// Острова сцены (решение 7 плана 7). nil — реконсиляция без Scene: остров в ней — ошибка программиста.
   var islands: IslandRegistry?
   /// Очередь отложенных действий сцены (решение 1 плана 13). nil — реконсиляция без Scene: onAppear не зовутся.
@@ -218,7 +218,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// (setContent, затем мутация без withAnimation в том же ходе) идёт без неё.
   mutating func withTransaction(of e: Int32, _ body: (inout Reconciler) -> Void) {
     let saved = animation
-    if !transactions.isEmpty, let a = transactions.removeValue(forKey: e) { animation = a }
+    if !transactions.isEmpty, let t = transactions.removeValue(forKey: e) { animation = t.animation }
     body(&self)
     animation = saved
   }
