@@ -324,18 +324,45 @@ private struct CutoffAnimation: View {
   if outcome == .overwritten { view.resize(30) }
   if outcome == .removed { s.setContent(Rectangle(fill: .black).frame(width: 20, height: 10)) }
   s.commit()
-  if outcome == .animated {
+  if outcome == .animated || outcome == .overwritten {
+    let target: Float = outcome == .overwritten ? 30 : 50
     #expect(width() == 10 && s.tree.isAnimating)
     #expect(log.events == ["earlier"])
     clock.now = 0.5; s.commit()
-    #expect(abs(width() - 30) < 0.001 && log.events == ["earlier"])
+    #expect(abs(width() - (10 + target) / 2) < 0.001 && log.events == ["earlier"])
     clock.now = 1; s.commit()
-    #expect(width() == 50 && !s.tree.isAnimating)
+    #expect(width() == target && !s.tree.isAnimating)
   } else {
-    let expected: Float = outcome == .noAnimation ? 50 : outcome == .overwritten ? 30 : 20
+    let expected: Float = outcome == .noAnimation ? 50 : 20
     #expect(width() == expected && !s.tree.isAnimating)
   }
   #expect(log.events == ["earlier", "completion"])
   clock.now = 2; s.commit()
   #expect(log.events == ["earlier", "completion"])
+}
+
+private struct SiblingStateAnimation: View {
+  @State private var width: Float = 10
+  @State private var highlighted = false
+  let log: Log
+  func update() {
+    withAnimation(.linear(duration: 1)) { width = 50 } completion: { log.events.append("completion") }
+    highlighted = true
+  }
+  var body: some View { Rectangle(fill: highlighted ? .black : .white).frame(width: width, height: 10) }
+}
+
+/// Запись соседнего State того же владельца не стирает анимацию, ожидающую общей пересборки.
+@Test @UIActor func siblingStateWriteKeepsOwnerAnimationAndCompletion() {
+  let s = Scene(viewport: SIMD2(100, 100)), clock = CutoffClock(), log = Log()
+  s.clock = { clock.now }
+  let view = SiblingStateAnimation(log: log)
+  func width() -> Float { s.source.snapshot.ops.first { $0.kind == .rect }!.frame.size.x }
+  s.setContent(view); s.commit()
+  view.update(); s.commit()
+  #expect(width() == 10 && s.tree.isAnimating && log.events.isEmpty)
+  clock.now = 0.5; s.commit()
+  #expect(abs(width() - 30) < 0.001 && log.events.isEmpty)
+  clock.now = 1; s.commit()
+  #expect(width() == 50 && !s.tree.isAnimating && log.events == ["completion"])
 }

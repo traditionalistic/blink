@@ -225,12 +225,10 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     schedule()
   }
 
-  /// Последняя запись задаёт транзакцию элемента; запись без неё отбрасывает прежнюю неприменённую анимацию.
+  /// Запоминаем транзакцию владельца до пересборки; обычные записи его State сохраняют ранее заданную анимацию.
   private func recordTransaction(for element: Int32) {
     if Transaction.animation != nil || Transaction.completion != nil {
       transactions[element] = (Transaction.animation, Transaction.completion?.group ?? 0)
-    } else if !transactions.isEmpty {
-      transactions.removeValue(forKey: element)
     }
   }
 
