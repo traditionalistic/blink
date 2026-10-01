@@ -57,7 +57,29 @@ private func bigPNG(side: Int = 4096) -> Data {
   window.makeKeyAndVisible()
   let scene = Scene(viewport: SIMD2(Float(size.width), Float(size.height)))
   await Task { @UIActor in content(scene); scene.commit() }.value
-  return (window, scene, try view.attach(scene: scene))
+  let loop = try view.attach(scene: scene)
+  #if !targetEnvironment(simulator)
+  loop.measuresPresentation = true
+  #endif
+  return (window, scene, loop)
+}
+
+/// На устройстве — фактический показ; симулятор без presented-обработчика проверяет только отдачу кадра.
+private extension FrameStats {
+  var measuredFrameCount: Int {
+    #if targetEnvironment(simulator)
+    presentedCount
+    #else
+    displayedCount
+    #endif
+  }
+  var measuredFrameTime: Double {
+    #if targetEnvironment(simulator)
+    lastFrameTime
+    #else
+    lastDisplayedTime
+    #endif
+  }
 }
 
 /// Колбэки display link'а идут вообще: в SwiftPM-процессе тестов без хоста drawable не возвращаются, и цикл встаёт
@@ -72,7 +94,7 @@ private func bigPNG(side: Int = 4096) -> Data {
       })
     }
     try await Task.sleep(for: .milliseconds(300))
-    linkDelivers = loop.stats.presentedCount >= 10
+    linkDelivers = loop.stats.presentedCount >= 10   // хост отдаёт drawable; фактический показ проверяют asserts
     withExtendedLifetime(scene) { loop.stop() }
     window.isHidden = true
   }
@@ -89,11 +111,11 @@ private func bigPNG(side: Int = 4096) -> Data {
   return loop.stats.callbackCount - c0
 }
 
-/// Ждёт (≤ `limit` с) кадр сверх `count`: true — отдан на показ.
+/// Ждёт (≤ `limit` с) кадр сверх `count`: показ на устройстве, отдача на симуляторе.
 @MainActor private func frame(after count: Int, _ loop: FrameLoop, limit: Double = 0.5) async -> Bool {
   let deadline = CACurrentMediaTime() + limit
   while CACurrentMediaTime() < deadline {
-    if loop.stats.presentedCount > count { return true }
+    if loop.stats.measuredFrameCount > count { return true }
     try? await Task.sleep(for: .milliseconds(1))
   }
   return false
@@ -140,7 +162,7 @@ final class TimelineCadenceBenchmark: XCTestCase {
     await Task { @UIActor in scene.setContent(Rectangle(fill: .black)); scene.commit() }.value
     let loop = try view.attach(scene: scene)
     #if !targetEnvironment(simulator)
-    loop.measuresPresentation = true   // поздние кадры (решение 1 плана 23) — только в SDK устройства
+    loop.measuresPresentation = true   // фактический показ и поздние кадры — только в SDK устройства
     #endif
     let links = LinkCounter()
     let link = CADisplayLink(target: links, selector: #selector(LinkCounter.tick))
@@ -162,11 +184,9 @@ final class TimelineCadenceBenchmark: XCTestCase {
     try await Task.sleep(for: .milliseconds(300))   // разогрев: пайплайны, первые drawable
     let (c0, l0, s0, t0) = (await Task { @UIActor in counter.count }.value, links.ticks, loop.stats, CACurrentMediaTime())
     try await Task.sleep(for: .seconds(1))
-    let (c1, l1, t1) = (await Task { @UIActor in counter.count }.value, links.ticks, CACurrentMediaTime())
-    // presented — `stats.fps`: скользящая частота по последним 120 показанным кадрам; колбэки и пропуски — разность
-    // монотонных счётчиков за секунду замера (решение 1 плана 23).
-    let stats = loop.stats
-    let presented = stats.fps
+    let (c1, l1, stats, t1) = (await Task { @UIActor in counter.count }.value, links.ticks, loop.stats, CACurrentMediaTime())
+    // Сборки, отдача, фактический показ, колбэки и пропуски — в одном окне s0…stats / t0…t1.
+    let submitted = Double(stats.presentedCount - s0.presentedCount) / (t1 - t0)
     // Пропуск — только когда не тикал и эталон: хоста на экране нет. Эталон тикал, а сборок нет — это и есть регресс
     // (assert ниже). После guard linkHz > 0 — деление в печати безопасно.
     guard l1 > l0 else {
@@ -177,7 +197,13 @@ final class TimelineCadenceBenchmark: XCTestCase {
     let linkHz = Double(l1 - l0) / (t1 - t0)
     let maxHz = UIScreen.main.maximumFramesPerSecond
     let thermal = ProcessInfo.processInfo.thermalState
-    print("timeline cadence \(Int(builds.rounded())) Hz, presented \(Int(presented.rounded())) Hz (display max \(maxHz))")
+    #if targetEnvironment(simulator)
+    let display = "displayed unavailable (simulator)"
+    #else
+    let displayed = Double(stats.displayedCount - s0.displayedCount) / (t1 - t0)
+    let display = "displayed \(Int(displayed.rounded())) Hz (\(stats.displayedCount - s0.displayedCount) frames)"
+    #endif
+    print("timeline cadence \(Int(builds.rounded())) Hz, submitted \(Int(submitted.rounded())) Hz (\(stats.presentedCount - s0.presentedCount) frames), \(display) (display max \(maxHz))")
     // Хоп — по окну последних 120 vsync-commit'ов сцены: на 120 Гц это секунда замера, реже — захватывает разогрев.
     let hop = scene.stats
     #if targetEnvironment(simulator)
@@ -201,6 +227,7 @@ final class TimelineCadenceBenchmark: XCTestCase {
       print("skipped assert: thermal \(thermal.name)")
     } else {
       XCTAssertGreaterThanOrEqual(builds, 0.9 * Double(maxHz))
+      XCTAssertGreaterThanOrEqual(displayed, 0.9 * Double(maxHz), "фактически показанные кадры реже 90% частоты экрана")
     }
     #else
     print("skipped assert: simulator")
@@ -225,14 +252,14 @@ final class TimelineCadenceBenchmark: XCTestCase {
     var latencies: [Double] = []
     for _ in 0..<5 {
       try await assertAsleep(loop, "перед сменой @State")
-      let p0 = loop.stats.presentedCount
+      let p0 = loop.stats.measuredFrameCount
       let t0 = await Task { @UIActor in
         let t = CACurrentMediaTime()
         switches.on?.wrappedValue.toggle()
         return t
       }.value
       guard await frame(after: p0, loop) else { return XCTFail("смена @State не показана за 0.5 с") }
-      latencies.append(loop.stats.lastFrameTime - t0)
+      latencies.append(loop.stats.measuredFrameTime - t0)
       try await Task.sleep(for: .milliseconds(100))   // снова уснуть: 4 пустых колбэка
     }
     latencies.sort()
@@ -257,11 +284,11 @@ final class TimelineCadenceBenchmark: XCTestCase {
     guard let id = scene.source.scrolls.first?.id else { return XCTFail("в snapshot'е нет скролла") }
     for k in 1...3 {
       try await assertAsleep(loop, "перед записью смещения")
-      let p0 = loop.stats.presentedCount
+      let p0 = loop.stats.measuredFrameCount
       let t0 = CACurrentMediaTime()
       scene.source.scrollOffsets.set(id, SIMD2(0, Double(k) * 50))
       guard await frame(after: p0, loop) else { return XCTFail("смещение скролла не показано за 0.5 с") }
-      XCTAssertLessThanOrEqual(loop.stats.lastFrameTime - t0, 2 / Double(UIScreen.main.maximumFramesPerSecond) + 0.004)
+      XCTAssertLessThanOrEqual(loop.stats.measuredFrameTime - t0, 2 / Double(UIScreen.main.maximumFramesPerSecond) + 0.004)
       try await Task.sleep(for: .milliseconds(100))
     }
   }
@@ -276,11 +303,11 @@ final class TimelineCadenceBenchmark: XCTestCase {
     defer { withExtendedLifetime(scene) { loop.stop() }; window.isHidden = true }
     try await Task.sleep(for: .milliseconds(200))
     try await assertAsleep(loop, "до картинки")
-    let p0 = loop.stats.presentedCount
+    let p0 = loop.stats.measuredFrameCount
     await Task { @UIActor in switches.image?.wrappedValue = true }.value
     let t0 = CACurrentMediaTime()
     guard await frame(after: p0 + 1, loop, limit: 3) else { return XCTFail("кадр с декодированной картинкой не показан за 3 с") }
-    print(String(format: "decode landed in %.0f ms", (loop.stats.lastFrameTime - t0) * 1000))
+    print(String(format: "decode landed in %.0f ms", (loop.stats.measuredFrameTime - t0) * 1000))
     try await Task.sleep(for: .milliseconds(200))
     try await assertAsleep(loop, "после картинки")
   }
@@ -299,10 +326,10 @@ final class TimelineCadenceBenchmark: XCTestCase {
     defer { link.invalidate(); withExtendedLifetime(scene) { loop.stop() }; window.isHidden = true }
     try await Task.sleep(for: .milliseconds(200))
     try await assertAsleep(loop, "до анимации")
-    let (p0, l0) = (loop.stats.presentedCount, links.ticks)
+    let (p0, l0) = (loop.stats.measuredFrameCount, links.ticks)
     await Task { @UIActor in withAnimation(.linear(duration: 0.3)) { switches.on?.wrappedValue = true } }.value
     try await Task.sleep(for: .milliseconds(300))
-    let (p1, l1) = (loop.stats.presentedCount, links.ticks)
+    let (p1, l1) = (loop.stats.measuredFrameCount, links.ticks)
     print("animation frames \(p1 - p0), reference ticks \(l1 - l0)")
     #if targetEnvironment(simulator)
     XCTAssertGreaterThanOrEqual(Double(p1 - p0), 0.5 * Double(l1 - l0), "анимация после сна идёт реже display link'а")
@@ -332,8 +359,9 @@ final class TimelineCadenceBenchmark: XCTestCase {
     try await Task.sleep(for: .milliseconds(300))
     XCTAssertEqual(loop.stats.callbackCount - c0, 0, "колбэки в фоне")
     XCTAssertEqual(loop.stats.presentedCount - p0, 0, "кадры в фоне")
+    let displayed0 = loop.stats.measuredFrameCount   // старые кадры могли завершить показ уже в фоне
     NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-    let fresh = await frame(after: p0, loop, limit: 0.2)
+    let fresh = await frame(after: displayed0, loop, limit: 0.2)
     XCTAssertTrue(fresh, "после возврата из фона нет кадра со свежим состоянием")
   }
 }

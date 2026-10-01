@@ -46,10 +46,10 @@ final class DemoViewController: UIViewController {
   /// Один на жизнь контроллера; пересоздаётся, только если устройство нового FrameLoop другое.
   private var sampler = ResourceSampler()
   private var samplerDevice: MTLDevice?
-  /// Пропуски и поздние кадры (решение 1 плана 23): счётчики на начало текущей секунды и частоты за прошлую — оверлей
+  /// Показ, пропуски и поздние кадры: счётчики на начало текущей секунды и частоты за прошлую — оверлей
   /// тикает 4 раза в секунду, и разность за четверть давала бы шаг 4/с.
-  private var rateMark = (missed: 0, late: 0, time: 0.0)
-  private var rates = (missed: 0.0, late: 0.0)
+  private var rateMark = (displayed: 0, missed: 0, late: 0, time: 0.0)
+  private var rates = (displayed: 0.0, missed: 0.0, late: 0.0)
 
   isolated deinit {
     overlayTimer?.invalidate(); loop?.stop()
@@ -144,16 +144,16 @@ final class DemoViewController: UIViewController {
     case .feed: loop = try! host.attach(scene: feed.scene)
     case .stress: loop = try! host.attach(stress)
     }
-    loop?.measuresPresentation = true   // late в оверлее: presented-обработчик на каждый кадр
-    rateMark = (0, 0, CACurrentMediaTime())   // у нового FrameLoop счётчики с нуля
-    rates = (0, 0)
+    loop?.measuresPresentation = true   // фактический fps и late в оверлее: presented-обработчик на каждый кадр
+    rateMark = (0, 0, 0, CACurrentMediaTime())   // у нового FrameLoop счётчики с нуля
+    rates = (0, 0, 0)
   }
 
   private func refreshOverlay() {
     guard let loop, case let r = loop.stats else { return }
     if samplerDevice !== loop.device { samplerDevice = loop.device; sampler = ResourceSampler(device: loop.device) }
     let ms = { (s: Double) in s * 1000 }
-    // fps — min(частота commit'ов, vsync): FrameLoop считает кадр только на новом поколении snapshot'а.
+    // fps — фактический показ за прошлую секунду; симулятор показывает скользящую частоту отдачи.
     // encode — один renderer.encode: DisplayListBuilder и BatchBuilder отрабатывают внутри nextFrame до t0.
     // Debug собирается без -cross-module-optimization и медленнее Release в 4–5 раз: бюджет устройства
     // судим только по Release-сборке, поэтому Debug честно подписан в первой строке оверлея.
@@ -164,15 +164,18 @@ final class DemoViewController: UIViewController {
     #endif
     let now = CACurrentMediaTime(), dt = now - rateMark.time
     if dt >= 1 {
-      rates = (Double(r.missedCount - rateMark.missed) / dt, Double(r.lateCount - rateMark.late) / dt)
-      rateMark = (r.missedCount, r.lateCount, now)
+      rates = (Double(r.displayedCount - rateMark.displayed) / dt,
+               Double(r.missedCount - rateMark.missed) / dt, Double(r.lateCount - rateMark.late) / dt)
+      rateMark = (r.displayedCount, r.missedCount, r.lateCount, now)
     }
     #if targetEnvironment(simulator)
     let late = "n/a"   // в SDK симулятора нет presented-обработчика drawable'а: FrameLoop поздние не считает
+    let fps = r.fps, fpsLabel = "submission fps"
     #else
     let late = String(format: "%.0f/s", rates.late)
+    let fps = rates.displayed, fpsLabel = "fps"
     #endif
-    let head = String(format: "fps %.0f  missed %.0f/s late %@", r.fps, rates.missed, late) + cfg
+    let head = String(format: "%@ %.0f  missed %.0f/s late %@", fpsLabel, fps, rates.missed, late) + cfg
     switch mode {
     case .tree:
       let u = tree.scene.stats

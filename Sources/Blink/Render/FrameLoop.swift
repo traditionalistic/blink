@@ -123,9 +123,9 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private static let loopIDs = Atomic<UInt64>(0)
   private let loopID = FrameLoop.loopIDs.add(1, ordering: .relaxed).newValue
 
-  /// Считать ли поздние кадры (`FrameStats.lateCount`, решение 1 плана 23): presented-обработчик drawable'а —
+  /// Измерять ли фактический показ (`displayedCount`, `lastDisplayedTime`) и поздние кадры (`lateCount`): обработчик —
   /// блок с контекстом на каждый кадр, поэтому только по флагу (оверлей, бенч). Пишет кто угодно, читает render thread.
-  /// На симуляторе не действует: в его SDK у `MTLDrawable` нет `addPresentedHandler`, `lateCount` там всегда 0.
+  /// На симуляторе не действует: в его SDK у `MTLDrawable` нет `addPresentedHandler`, эти метрики там всегда 0.
   public var measuresPresentation: Bool {
     get { presentationMeasured.load(ordering: .relaxed) }
     set { presentationMeasured.store(newValue, ordering: .relaxed) }

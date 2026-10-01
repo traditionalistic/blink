@@ -14,8 +14,13 @@ public struct FrameStats: Sendable {
   private var samples: [[Double]] = Array(repeating: Array(repeating: 0, count: FrameStats.window), count: Stage.allCases.count)
   private var counts: [Int] = Array(repeating: 0, count: Stage.allCases.count)
   private var frameTimes: [Double] = Array(repeating: 0, count: FrameStats.window)
-  /// Кадров отдано на показ (`frameCompleted`) — за всё время, окно fps его не режет.
+  /// Кадров отдано на показ (`frameCompleted` после commit), не подтверждение показа; окно fps его не режет.
   public private(set) var presentedCount = 0
+  /// Фактически показанных drawable'ов (`presentedTime != 0`), только при `FrameLoop.measuresPresentation`.
+  /// На симуляторе presented-обработчика нет: счётчик остаётся 0.
+  public private(set) var displayedCount = 0
+  /// Последний фактический показ в шкале CACurrentMediaTime; 0 — показ ещё не измерен.
+  public private(set) var lastDisplayedTime = 0.0
   /// Колбэков display link'а — и тех, где кадр не строился (пробуждения в покое).
   public internal(set) var callbackCount = 0
   /// Колбэков, под время которых хук на прошлом колбэке заказал кадр, а commit под это время не отметился
@@ -41,6 +46,10 @@ public struct FrameStats: Sendable {
   /// Presented-обработчик drawable'а: показан позже `target` больше чем на полпериода или не показан вовсе
   /// (`presentedTime == 0` — кадр выброшен) — поздний.
   mutating func framePresented(at presentedTime: Double, target: Double, interval: Double) {
+    if presentedTime != 0 {
+      displayedCount += 1
+      lastDisplayedTime = max(lastDisplayedTime, presentedTime)
+    }
     if presentedTime == 0 || presentedTime > target + 0.5 * interval { lateCount += 1 }
   }
 
@@ -65,6 +74,7 @@ public struct FrameStats: Sendable {
   /// Когда отдан на показ последний кадр (`frameCompleted`), 0 — кадров не было: задержка пробуждения (решение 5 плана 23).
   var lastFrameTime: Double { presentedCount > 0 ? frameTimes[(presentedCount - 1) % FrameStats.window] : 0 }
 
+  /// Скользящая частота отдачи последних `window` кадров (`frameCompleted`), не фактического показа.
   public var fps: Double {
     let n = min(presentedCount, FrameStats.window)
     guard n >= 2 else { return 0 }
