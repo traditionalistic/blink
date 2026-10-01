@@ -35,8 +35,10 @@ final class RingBuffer {
   func write<T>(_ items: ContiguousArray<T>) -> MTLBuffer {
     let bytes = items.count * MemoryLayout<T>.stride
     let buf = next(minimumLength: bytes)
-    items.withUnsafeBytes { src in
-      if let base = src.baseAddress { buf.contents().copyMemory(from: base, byteCount: bytes) }
+    // Keep the Metal call outside the closure to avoid Swift 6.3.3 Release error-register corruption.
+    let destination = buf.contents()
+    items.withUnsafeBufferPointer { src in
+      if let base = src.baseAddress { destination.copyMemory(from: base, byteCount: bytes) }
     }
     return buf
   }
