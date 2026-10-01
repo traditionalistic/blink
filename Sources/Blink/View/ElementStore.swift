@@ -1,4 +1,5 @@
 import Synchronization
+import Observation
 
 
 /// Dirty-состояние элемента: тот же инвариант, что у NodeFlags — помечен ⇒ помечены все предки,
@@ -60,23 +61,39 @@ import Synchronization
 /// возможности: willSet приходит до сохранения значения, и commit, запущенный переходом, может прочесть старое;
 /// поэтому переход просит у Scene ещё одну пересборку после ближайшего commit'а (Scene.recheck). Сохранение, которое
 /// опоздает и на неё, потеряется до следующей записи.
-@UIActor struct ObservationToken {
-  let box: StateBox
-  let onChange: @Sendable () -> Void
+@UIActor final class ObservationToken: Observable {
+  nonisolated let box: StateBox
+  private lazy var registrar = ObservationRegistrar()
+  private var cancelling = false
+  private lazy var onChange: @Sendable () -> Void = { @Sendable [weak self] in
+    guard let self else { return }
+    let token = self.box
+    if UIActor.isCurrent {
+      UIActor.assumeIsolated { if !self.cancelling { token.touch() } }
+      return
+    }
+    guard !token.hopPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
+    Task { @UIActor in
+      token.hopPending.store(false, ordering: .releasing)
+      token.touch()
+      (token.owner as? Scene)?.recheck(token)
+    }
+  }
 
   init(owner: (any Invalidating)?, element e: Int32) {
-    let token = StateBox((), element: e, owner: owner)
-    box = token
-    onChange = { [weak token] in
-      guard let token else { return }
-      if UIActor.isCurrent { UIActor.assumeIsolated { token.touch() }; return }
-      guard !token.hopPending.exchange(true, ordering: .acquiringAndReleasing) else { return }
-      Task { @UIActor in
-        token.hopPending.store(false, ordering: .releasing)   // до touch: запись после этой точки закажет свой переход
-        token.touch()
-        (token.owner as? Scene)?.recheck(token)
-      }
-    }
+    box = StateBox((), element: e, owner: owner)
+  }
+
+  /// Своя наблюдаемая зависимость снимает предыдущую заменяемую подписку целиком, без инвалидации UI.
+  /// Первая подписка поставлена до создания токена (нулевой путь без чтений): она живёт до записи модели.
+  /// ponytail: не больше двух живых подписок на область — первая и текущая; прямой cancel API уберёт первую.
+  func track<T>(_ apply: () -> T) -> T {
+    cancelling = true
+    registrar.withMutation(of: self, keyPath: \.cancelling) { cancelling = false }
+    return withObservationTracking({
+      registrar.access(self, keyPath: \.cancelling)
+      return apply()
+    }, onChange: arm())
   }
 
   /// Подписка поставлена: взвести токен.
@@ -94,7 +111,7 @@ import Synchronization
 @UIActor struct RowTokens<ID: Hashable> {
   private var tokens: [ID: ObservationToken] = [:]
   var isEmpty: Bool { tokens.isEmpty }
-  func armed(_ id: ID) -> Bool { tokens[id]?.box.armed == true }
+  func token(_ id: ID) -> ObservationToken? { tokens[id] }
   mutating func arm(_ id: ID, _ owner: (any Invalidating)?, _ e: Int32) -> @Sendable () -> Void {
     if let t = tokens[id] { return t.arm() }
     let t = ObservationToken(owner: owner, element: e)

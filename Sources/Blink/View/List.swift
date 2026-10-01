@@ -1,7 +1,7 @@
 /// Виртуализированный вертикальный список (спек §7, решение 5): элементы строятся только для окна строк вокруг
 /// видимой части плюс prefetch по направлению прокрутки; высоты всех строк — в кэше (RowHeights), ещё не
 /// построенные — по оценке. Строки окна сопоставляются по id, как в ForEach; ушедшая из окна строка удаляется вместе
-/// со своим @State. Строкам лучше быть Equatable: сдвиг окна проходит по всем строкам окна.
+/// со своим @State. id должны быть уникальны, как в ForEach. Строкам лучше быть Equatable: сдвиг окна проходит по всем строкам окна.
 public struct List<Data: RandomAccessCollection, ID: Hashable, Content: View>: PrimitiveView {
   public let data: Data
   let id: KeyPath<Data.Element, ID>
@@ -190,8 +190,9 @@ final class ListBox<Data: RandomAccessCollection, ID: Hashable, Content: View>: 
 
   /// Scene помечает элемент, когда нужное окно строк разошлось с построенным (скролл, замер высот).
   /// Токены чтений поиска sticky-заголовка по id строки (решение 3 плана 24).
-  /// ponytail: токен id, ушедшего из данных, живёт до удаления List (запись в его модель лишь пересоберёт List);
-  /// апгрейд — drop по removed из syncRows.
+  /// ponytail: токены всех когда-либо просмотренных/просканированных id живут до удаления List, включая далёкие и
+  /// удалённые из data. Для фиксированных N — O(N), при churn id растут; модели не удерживаются. Апгрейд — очистка
+  /// removed из syncRows и политика вытеснения дальних id, сохраняющая наблюдение поиска заголовков.
   var headers = RowTokens<ID>()
   override func willFree() { super.willFree(); headers.kill() }
 
@@ -251,7 +252,7 @@ extension Reconciler {
       // Чтение строки — своя область с токеном id: вновь прочитанные (набор зависит от прокрутки) и сработавшие
       // строки подписываются, взведённые — нет.
       func header(_ k: D.Index) -> Bool {
-        observe(e, armed: !box.headers.isEmpty && box.headers.armed(v.data[k][keyPath: v.id]),
+        observe(e, token: box.headers.isEmpty ? nil : box.headers.token(v.data[k][keyPath: v.id]),
                 arm: box.headers.arm(v.data[k][keyPath: v.id], owner, e)) { isHeader(v.data[k]) }
       }
       let top = min(tree.listTopRow(box.list), rows.upperBound - 1)

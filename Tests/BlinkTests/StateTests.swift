@@ -232,7 +232,9 @@ private struct Plain: View { var n: Int; var body: some View { Rectangle(fill: .
 private struct Form { var title = "a"; var age = 1 }
 
 private struct FormView: View {
-  @State fileprivate var form = Form()
+  @State private var form = Form()
+  var title: Binding<String> { $form.title }
+  var value: Form { form }
   var body: some View {
     BodyCounter.hit("FormView")
     return Rectangle(fill: red)
@@ -245,10 +247,10 @@ private struct FormView: View {
   let root = r.tree.makeNode(.zstack)
   let v = FormView()
   r.setRoot(v, under: root)
-  let title = v.$form.title
+  let title = v.title
   #expect(title.wrappedValue == "a")
   title.wrappedValue = "b"
-  #expect(v.form.title == "b" && v.form.age == 1 && spy.invalidated == [r.rootElement])
+  #expect(v.value.title == "b" && v.value.age == 1 && spy.invalidated == [r.rootElement])
 }
 
 @UIActor @Observable private final class Person { var name = "x" }

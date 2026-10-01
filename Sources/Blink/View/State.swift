@@ -108,6 +108,7 @@ public protocol _DynamicProperty {
   }
   public var projectedValue: Binding<Value> { self }
   /// Значение, запись в которое игнорируется. Не `@UIActor`, как в SwiftUI; `sending` — замыкания живут на UIActor.
+  /// Non-Sendable значение передаёт владение: его нельзя продолжать использовать в прежней области изоляции.
   public static func constant(_ value: sending Value) -> Binding<Value> { Binding(get: { value }, set: { _ in }) }
   /// `$state.title`: Binding на поле значения; запись пишет поле через родительский Binding.
   @UIActor public subscript<T>(dynamicMember kp: WritableKeyPath<Value, T>) -> Binding<T> {

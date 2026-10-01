@@ -493,3 +493,77 @@ private func block(_ s: DispatchSemaphore) { s.wait() }
   s.commit()
   #expect(texts(s).contains("after"))
 }
+
+/// Замыкание ForEach исполняет Blink даже без пользовательского composite-владельца.
+@Test @UIActor func primitiveRootForEachObservesAndReplacesModels() {
+  let original = (0..<3).map(Item.init)
+  let replacement = (0..<3).map(Item.init)
+  let s = Scene(viewport: SIMD2(100, 200))
+  s.setContent(VStack { ForEach(original) { Text($0.title) } }); s.commit()
+  original[0].title = "first"; s.commit()
+  #expect(texts(s) == ["first", "t1", "t2"])
+  s.setContent(VStack { ForEach(replacement) { Text($0.title) } }); s.commit()
+  replacement[0].title = "replacement"; s.commit()
+  #expect(texts(s) == ["replacement", "t1", "t2"])
+}
+
+/// Таймлайн заново создаёт List: поздняя запись не должна вызывать по callback на каждый прошлый кадр.
+@Test @UIActor func timelineListKeepsLiveSubscriptionsBounded() {
+  let items = (0..<20).map(Item.init), spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(TimelineView(.animation) { _ in
+    List(items, estimatedRowHeight: 20) { Text($0.title).frame(height: 20) }
+  }, under: root)
+  let timeline = r.rootElement
+  r.tree.layout(root: root, constraints: .tight(SIMD2(100, 100)))
+  for frame in 1...120 { r.time = Double(frame) / 60; r.rebuildElement(timeline) }
+  #expect(r.tree.texts.contains { $0.props.string == "t3" })
+  #expect(spy.invalidated.isEmpty, "замена подписки не инвалидирует UI")
+  spy.invalidated.removeAll()
+  items[3].title = "late"
+  #expect(!spy.invalidated.isEmpty && spy.invalidated.count <= 2)
+  for e in Set(spy.invalidated) { r.store.markNeedsBuild(e) }
+  r.rebuildDirty()
+  #expect(r.tree.texts.contains { $0.props.string == "late" })
+}
+
+/// Записи одной inline-строки не оставляют по регистрации на остальных строках при каждой пересборке composite.
+@Test @UIActor func compositeForEachKeepsLiveSubscriptionsBounded() {
+  let items = (0..<8).map(Item.init), spy = DirtySpy()
+  var r = Reconciler(owner: spy)
+  let root = r.tree.makeNode(.zstack)
+  r.setRoot(Rows(items: items), under: root)
+  for k in 0..<30 {
+    items[0].title = "w\(k)"
+    for e in Set(spy.invalidated) { r.store.markNeedsBuild(e) }
+    spy.invalidated.removeAll()
+    r.rebuildDirty()
+  }
+  #expect(spy.invalidated.isEmpty, "замена подписки не инвалидирует UI")
+  spy.invalidated.removeAll()
+  items[7].title = "late"
+  #expect(!spy.invalidated.isEmpty && spy.invalidated.count <= 2)
+  for e in Set(spy.invalidated) { r.store.markNeedsBuild(e) }
+  r.rebuildDirty()
+  #expect(r.tree.texts.contains { $0.props.string == "late" })
+}
+
+private struct SelectedRows: View {
+  let items: [Item]
+  let names: Bool
+  var body: some View { ForEach(items) { Text(names ? $0.title : String($0.header)) } }
+}
+
+/// Новые входы переключают и модель с тем же id, и прочитанное свойство — прежняя подписка не замораживает read set.
+@Test @UIActor func freshInputsReplaceObservationReadSets() {
+  let old = [Item(0)], current = [Item(0)]
+  let s = Scene(viewport: SIMD2(100, 100))
+  s.setContent(SelectedRows(items: old, names: true)); s.commit()
+  for _ in 0..<5 { s.setContent(SelectedRows(items: current, names: false)); s.commit() }
+  current[0].header = true; s.commit()
+  #expect(texts(s) == ["true"])
+  s.setContent(SelectedRows(items: current, names: true)); s.commit()
+  current[0].title = "name"; s.commit()
+  #expect(texts(s) == ["name"])
+}

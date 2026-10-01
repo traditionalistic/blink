@@ -256,8 +256,8 @@ final class DeclarativeBenchmark: XCTestCase {
       before = ElementBox.observationInstalls
       for _ in 0..<30 { items[row].count += 1; list.commit() }
       let writes = ElementBox.observationInstalls - before
-      print("list 30 writes to one row \(writes)")
-      XCTAssertLessThanOrEqual(writes, 30, "запись в строку переподписывает всё окно")
+      print("list 30 writes to one composite row \(writes)")
+      XCTAssertLessThanOrEqual(writes, 30, "запись в composite-строку переподписывает всё окно")
       XCTAssertLessThanOrEqual(frames, 1, "кадры TimelineView подписываются заново")
       sem.signal()
     }
