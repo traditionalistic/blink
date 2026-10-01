@@ -382,10 +382,12 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   func observe<T>(_ e: Int32, _ apply: () -> T) -> T {
     guard e != ElementStore.none else { return apply() }
     let box = store.boxes[Int(e)]!
+    let owner = owner
     return observe(e, armed: box.observation?.box.armed == true, arm: box.onObservableChange(owner, e), apply)
   }
 
   /// Область с токеном строки (RowTokens): armed и arm вычисляются лениво — без повтора и без чтений id не нужен.
+  /// В arm передавайте локальный owner: захват self.owner копирует весь Reconciler с ARC на каждую строку.
   func observe<T>(_ e: Int32, armed: @autoclosure () -> Bool, arm: @autoclosure () -> @Sendable () -> Void,
                   _ apply: () -> T) -> T {
     guard e != ElementStore.none else { return apply() }
@@ -467,7 +469,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
       var i = 0
       for d in v.data { if box.ids[i] != d[keyPath: v.id] { same = false; break }; i += 1 }
     }
-    let o = observing
+    let o = observing, owner = owner
     if same {
       var i = 0
       for d in v.data {

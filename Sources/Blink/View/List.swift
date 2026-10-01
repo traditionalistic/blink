@@ -247,6 +247,7 @@ extension Reconciler {
     var sticky: D.Index? = nil
     var stickyRow = -1, stickyRows = 0..<Int32.max
     if let isHeader = v.isHeader, !rows.isEmpty {
+      let owner = owner
       // Чтение строки — своя область с токеном id: вновь прочитанные (набор зависит от прокрутки) и сработавшие
       // строки подписываются, взведённые — нет.
       func header(_ k: D.Index) -> Bool {
