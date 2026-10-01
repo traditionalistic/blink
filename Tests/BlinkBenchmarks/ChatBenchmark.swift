@@ -23,6 +23,22 @@ final class ChatBenchmark: XCTestCase {
   func testChatAppendAndPrepend() async {
     let (append, prepend, settle, quiet, margins) = await Task { @UIActor () -> (Double, Double, Int, Int, SIMD2<Float>) in
       func seconds(_ d: Duration) -> Double { Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18 }
+      // Тихие commit не прогревают дописку/подгрузку после спящего vsync-бенча. Греем сами мутации фиксированно,
+      // в отдельной сцене: ниже остаются исходные 1000 строк, 21 замер и порог обобщённого пути.
+      do {
+        let warm = Scene(viewport: SIMD2(393, 852))
+        warm.setSafeArea(Insets(top: 59, leading: 0, bottom: 34, trailing: 0))
+        var ids = Array(0..<1000), next = 1000, first = 0
+        warm.setContent(Chat(ids: ids))
+        for _ in 0..<6 { warm.commit() }
+        for _ in 0..<100 {
+          ids.append(next); next += 1
+          warm.setContent(Chat(ids: ids)); warm.commit()
+          first -= 40
+          ids.insert(contentsOf: first..<first + 40, at: 0)
+          warm.setContent(Chat(ids: ids)); warm.commit()
+        }
+      }
       let s = Scene(viewport: SIMD2(393, 852))
       s.setSafeArea(Insets(top: 59, leading: 0, bottom: 34, trailing: 0))
       var ids = Array(0..<1000)
