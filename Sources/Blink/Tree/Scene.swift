@@ -260,7 +260,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 
   /// Забирает elements/tree/transactions в реконсилятор через swap (без COW) и возвращает. time — старт анимаций прохода,
   /// animation — анимация всего прохода (setContent внутри withAnimation).
-  private func withReconciler(time: Double, animation: Animation?, _ body: (inout Reconciler) -> Void) {
+  private func withReconciler(time: Double, animation: Animation?, deferPending: Bool = false,
+                              _ body: (inout Reconciler) -> Void) {
     // Внутри прохода self.elements/tree пустые: вложенный setContent/commit реконсилировал бы пустой store,
     // а его `committing = false` погасил бы флаг внешнего прохода.
     precondition(!committing, "реентерантная реконсиляция: setContent/commit из body")
@@ -281,6 +282,12 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     swap(&r.tree, &tree)
     swap(&r.transactions, &transactions)
     rootElement = r.rootElement
+    if !deferPending { applyPending() }
+  }
+
+  /// Записи body меняют значения сразу, но их инвалидация ждёт следующего commit'а. В цикле onChange держим pending
+  /// до конца всех проходов, чтобы dirty-root не втянул их в текущую публикацию.
+  private func applyPending() {
     if !pending.isEmpty {
       // Бокс мог умереть тем же проходом (его элемент удалён) — слот уже во freeList, метить его нельзя.
       for b in pending where b.element != ElementStore.none { elements.markNeedsBuild(b.element) }
@@ -535,8 +542,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
       let v = keyboardValue(at: now)
       if v != keyboardInset { keyboardInset = v; tree.markNeedsLayout(root) }
     }
-    // Проходы build → layout (до 4: окна List и safe area), пока окна List не сойдутся с нужными, а отступы safe area —
-    // с рамками: окно считается по размеру скролла и высотам строк, отступ — по рамке ноды в сцене, а их знает только
+    // Проходы build → onChange → layout (до 4: окна List, safe area и записи onChange), пока окна List не сойдутся
+    // с нужными, а отступы safe area — с рамками: окно считается по размеру скролла и высотам строк, отступ — по рамке ноды в сцене, а их знает только
     // layout. Маунт — 2+ прохода (окно неизвестно до первого layout); чистый скролл — 2. Корень — в viewport без
     // вставок кадра (решение 1 плана 14): safe area и клавиатуры.
     var laidOut = false, built = false
@@ -544,9 +551,10 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
     var pass = 0
     while true {
       if rootElement != ElementStore.none && elements.isDirty(rootElement) {
-        buildTime += timed(.build) { withReconciler(time: now, animation: nil) { $0.rebuildDirty() } }
+        buildTime += timed(.build) { withReconciler(time: now, animation: nil, deferPending: true) { $0.rebuildDirty() } }
         built = true
       }
+      hooks.drainChanges()
       var passLaidOut = false
       if tree.isDirty(root) {
         let i = frameInsets
@@ -561,10 +569,12 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
       }
       settleLists()   // якорь List после layout (решение 3 плана 13): доводка меняет окно — пройдёт в следующем проходе
       pass += 1
-      guard markListsNeedingRows() || tree.isDirty(root) else { break }
-      // Не сошлось за 4 прохода (окна List и safe area) — дособерём следующим commit'ом.
+      guard markListsNeedingRows() || tree.isDirty(root)
+        || (rootElement != ElementStore.none && elements.isDirty(rootElement)) || !hooks.changes.isEmpty else { break }
+      // Не сошлось за 4 прохода (окна List, safe area, onChange) — дособерём следующим commit'ом.
       if pass == 4 { schedule(); break }
     }
+    applyPending()
     // Точки `.viewAligned` (решение 2 плана 19) — по свежим рамкам детей.
     if (laidOut || alignedStale) && !alignedStops.isEmpty { updateAlignedStops() }
     alignedStale = false

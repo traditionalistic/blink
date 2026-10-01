@@ -8,6 +8,10 @@
   private var spare: [@UIActor () -> Void] = []
   /// Разбор идёт: commit, позванный из действия, очередь заново не разбирает — она разберётся следующим.
   private var draining = false
+  /// onChange разбирается внутри проходов commit'а, отдельно от действий после публикации.
+  var changes: [@UIActor () -> Void] = []
+  private var spareChanges: [@UIActor () -> Void] = []
+  private var drainingChanges = false
   /// Наблюдатели, чьё значение сменилось на оценке этого commit'а (аудит производительности финальной волны плана 13):
   /// разбор зовёт их действие с old/new, запомненными самим наблюдателем, — без замыкания на каждую смену.
   var pendingObservers: ContiguousArray<PendingObserver> = []
@@ -32,6 +36,16 @@
   func enqueue(_ f: @escaping @UIActor () -> Void) { queue.append(f) }
 
   var isEmpty: Bool { queue.isEmpty }
+
+  /// Одна пачка: действия, поставленные самим разбором, ждут следующего прохода (предел Scene — четыре).
+  func drainChanges() {
+    guard !drainingChanges, !changes.isEmpty else { return }
+    drainingChanges = true
+    swap(&changes, &spareChanges)
+    for action in spareChanges { action() }
+    spareChanges.removeAll(keepingCapacity: true)
+    drainingChanges = false
+  }
 
   /// Выполнить накопленное по порядку, затем действия сменившихся наблюдателей. Действие, пишущее @State, планирует
   /// следующий commit обычным путём.
@@ -90,5 +104,109 @@ extension View {
   /// Как `.onDisappear` у SwiftUI: после commit'а, в котором view ушла из дерева (строка List — из построенного окна).
   public func onDisappear(perform action: @escaping @UIActor () -> Void) -> _AppearModifier<Self> {
     .init(appear: nil, disappear: action, content: self)
+  }
+}
+
+
+/// Наблюдение значения: элемент без render-ноды, предыдущее значение живёт в боксе.
+public struct _ChangeModifier<Content: View, Value: Equatable>: PrimitiveView {
+  let value: Value
+  let initial: Bool
+  let action: @UIActor (Value, Value) -> Void
+  let content: Content
+
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, created) = r.match(Self.self, node: nil) { ChangeBox(view.value) }
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: ChangeBox<Value>.self)
+    let old = box.value
+    if created ? view.initial : old != view.value {
+      r.hooks?.changes.append { view.action(old, view.value) }
+    }
+    box.value = view.value
+    r.children(of: e) { $0.child(view.content) }
+    r.finish(e)
+  }
+}
+
+final class ChangeBox<Value: Equatable>: ElementBox {
+  var value: Value
+  init(_ value: Value) { self.value = value }
+}
+
+/// Асинхронное действие элемента; запуск — после commit'а, смена id/удаление — кооперативная отмена.
+public struct _TaskModifier<Content: View, ID: Equatable>: PrimitiveView {
+  let id: ID
+  let priority: TaskPriority?
+  let action: @UIActor () async -> Void
+  let content: Content
+
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let (e, created) = r.match(Self.self, node: nil) { TaskBox(view.id) }
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: TaskBox<ID>.self)
+    if created || box.id != view.id {
+      box.id = view.id
+      box.restart(priority: view.priority, action: view.action, hooks: r.hooks)
+    }
+    r.children(of: e) { $0.child(view.content) }
+    r.finish(e)
+  }
+}
+
+final class TaskBox<ID: Equatable>: ElementBox {
+  var id: ID
+  private var revision: UInt64 = 0
+  private var alive = true
+  private var task: Task<Void, Never>?
+  init(_ id: ID) { self.id = id }
+
+  /// Sendable-хэндл доступен в неизолированном deinit: уход всей Scene не зовёт willFree её элементов.
+  deinit { task?.cancel() }
+
+  func restart(priority: TaskPriority?, action: @escaping @UIActor () async -> Void, hooks: SceneHooks?) {
+    task?.cancel()
+    task = nil
+    revision &+= 1
+    let revision = revision
+    hooks?.enqueue { [weak self] in
+      guard let self, alive, self.revision == revision else { return }
+      task = Task(priority: priority) { @UIActor in
+        guard !Task.isCancelled else { return }
+        await action()
+      }
+    }
+  }
+
+  override func willFree() {
+    alive = false
+    task?.cancel()
+    task = nil
+  }
+}
+
+extension View {
+  /// Смена значения вызывает действие внутри commit'а; его записи состояния входят в ту же публикацию.
+  /// initial вызывает действие при появлении с одинаковыми old/new. Цикл ограничен четырьмя проходами за commit.
+  public func onChange<Value: Equatable>(of value: Value, initial: Bool = false,
+                                        _ action: @escaping @UIActor (Value, Value) -> Void) -> _ChangeModifier<Self, Value> {
+    .init(value: value, initial: initial, action: action, content: self)
+  }
+
+  /// Наблюдение значения без аргументов действия.
+  public func onChange<Value: Equatable>(of value: Value, initial: Bool = false,
+                                        _ action: @escaping @UIActor () -> Void) -> _ChangeModifier<Self, Value> {
+    onChange(of: value, initial: initial) { _, _ in action() }
+  }
+
+  /// Запускает действие на UIActor после появления. Удаление (у строки List — уход из построенного окна, включая
+  /// prefetch) отменяет его кооперативно: действие должно проверять cancellation или ждать отменяемую операцию.
+  public func task(priority: TaskPriority? = nil, _ action: @escaping @UIActor () async -> Void) -> _TaskModifier<Self, Bool> {
+    task(id: false, priority: priority, action)
+  }
+
+  /// Смена id сразу отменяет прежнюю задачу и запускает новую после commit'а. Устаревшие отложенные запуски пропускаются.
+  /// Отмена кооперативна: действие, игнорирующее её, может продолжиться после старта нового.
+  public func task<ID: Equatable>(id: ID, priority: TaskPriority? = nil,
+                                  _ action: @escaping @UIActor () async -> Void) -> _TaskModifier<Self, ID> {
+    .init(id: id, priority: priority, action: action, content: self)
   }
 }

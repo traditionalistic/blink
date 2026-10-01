@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import AVFoundation
 import Blink
+import Observation
 
 /// Тип медиа сообщения: фото (решение 6 плана 16), GIF и кружок-видео (решение 5 плана 17).
 enum MediaKind: Sendable, Equatable { case none, photo, gif, video }
@@ -89,9 +90,6 @@ private struct PhotoThumb: View, Equatable {
   let message: ChatMessage
   @State private var uploadProgress: Float = 0
   @State private var ringOpacity: Float = 1
-  /// Ревью Task 5 плана 17 (минор M3): строку могла переиспользовать виртуализация List внутри окна аплоада
-  /// (≤ 1.3 с) — без отмены таск дописал бы в уже отброшенный `@State`.
-  @State private var uploadTask: Task<Void, Never>?
 
   nonisolated static func == (a: PhotoThumb, b: PhotoThumb) -> Bool { a.message == b.message }
 
@@ -111,13 +109,9 @@ private struct PhotoThumb: View, Equatable {
           .opacity(ringOpacity)
       }
     }
-    .onAppear { if message.outgoing { startUpload() } }
-    .onDisappear { uploadTask?.cancel(); uploadTask = nil }
-  }
-
-  private func startUpload() {
-    withAnimation(.linear(duration: 0.8)) { uploadProgress = 1 }
-    uploadTask = Task { @UIActor in
+    .task {
+      guard message.outgoing else { return }
+      withAnimation(.linear(duration: 0.8)) { uploadProgress = 1 }
       try? await Task.sleep(for: .milliseconds(900))
       guard !Task.isCancelled else { return }
       withAnimation(.easeOut(duration: 0.4)) { ringOpacity = 0 }
@@ -465,13 +459,42 @@ private struct PhotoPage: View, Equatable {
   }
 }
 
+/// История чата — Observable-модель на UIActor: экран получает её из окружения, изменения сохраняют транзакции.
+@UIActor @Observable final class ChatModel {
+  private(set) var messages = ChatScreen.seedHistory()
+  private(set) var oldest = 1000
+  private var next = 100_000
+  /// Прежняя пружина вставки/удаления: строки окна едут FLIP'ом без заметного перелёта.
+  private static let feedAnimation = Animation.spring(response: 0.35, dampingFraction: 0.85)
+
+  func append(_ text: String, outgoing: Bool = true) {
+    withAnimation(Self.feedAnimation) { messages.append(ChatMessage(id: next, text: text, outgoing: outgoing)) }
+    next += 1
+  }
+
+  func remove(_ id: Int) {
+    withAnimation(Self.feedAnimation) { messages.removeAll { $0.id == id } }
+  }
+
+  func prepend() {
+    let count = min(40, oldest)
+    messages.insert(contentsOf: ChatScreen.history(from: oldest - count, count: count), at: 0)
+    oldest -= count
+  }
+
+  func receive() -> String {
+    let text = ChatScreen.text(next)
+    append(text, outgoing: false)
+    return text
+  }
+}
+
 /// Лента чата (планы 13–14): прижата к низу; шапка и композер — бары в безопасной области (материал до края экрана),
 /// лента уходит под них; долгое нажатие на пузырь открывает контекстное меню (затемнение, копия пузыря, панель
 /// действий); «печатает…» перед каждым входящим; цвета — по теме.
 struct ChatScreen: View {
   let feed: ChatFeed
-  @State private var messages = ChatScreen.seedHistory()
-  @State private var oldest = 1000
+  @Environment(ChatModel.self) private var model
   /// GIF-сообщение и кружок-видео (решение 5 плана 17): `DemoMedia` генерирует их в фоне при появлении сцены,
   /// `nil` до готовности — `GifBubble`/`VideoBubble` рисуют плашку-заглушку тех же размеров.
   @State private var gifSource: ImageSource?
@@ -483,7 +506,6 @@ struct ChatScreen: View {
   @State private var draft = ""
   @State private var atBottom = true
   @State private var scroller = ScrollController()
-  @State private var next = 100_000
   @State private var typing = false
   @State private var book = FrameBook()
   /// Высота композера — отступ «↓» от низа (решение 7 плана 14). Только высота: рамка едет с клавиатурой каждый кадр, её
@@ -518,8 +540,6 @@ struct ChatScreen: View {
   @Environment(\.colorScheme) private var colorScheme
 
   private static let panelWidth: Float = 200
-  /// Вставка и удаление сообщений (решение 5 плана 19): пружина без заметного перелёта — строки окна едут FLIP'ом.
-  private static let feedAnimation = Animation.spring(response: 0.35, dampingFraction: 0.85)
   // ponytail: высота пункта — оценка (симулятор не рисует текст, точный intrinsic height не проверить здесь).
   private static let panelItemHeight: Float = 44
 
@@ -547,7 +567,7 @@ struct ChatScreen: View {
 
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
-      List(messages, estimatedRowHeight: 44) { m in
+      List(model.messages, estimatedRowHeight: 44) { m in
         if m.isDate {
           DateHeader(text: m.text, palette: palette)
         } else {
@@ -560,7 +580,7 @@ struct ChatScreen: View {
                  onToggleVideo: { toggleVideo() }, onOpenMenu: { openMenu($0) })
             .layerEffect(.dissolve(progress: dissolving.contains(m.id) ? 1 : 0))
             .onLongPressGesture { openMenu(m) }
-            .onAppear { if m.id == oldest { loadOlder() } }
+            .onAppear { if m.id == model.oldest { loadOlder() } }
             // Переход строки (решение 1 плана 19) — самый внешний модификатор её содержимого: под `feedAnimation`
             // новое сообщение проявляется, пока лента въезжает снизу (FLIP окна), удалённое — после «Таноса»
             // (`.layerEffect` выше, решение 5 плана 20) — гаснет призраком.
@@ -784,7 +804,7 @@ struct ChatScreen: View {
   /// ScrollView, так что открыть ровно на тронутой странице проще, отфильтровав более ранние, чем прыгать в середину
   /// готовой ленты. Апгрейд — произвольный прыжок, когда понадобится прокрутка и назад.
   private func photoViewer(from tapped: ChatMessage) -> some View {
-    let pages = messages.filter { $0.media == .photo && $0.id >= tapped.id }
+    let pages = model.messages.filter { $0.media == .photo && $0.id >= tapped.id }
     return ZStack {
       // Подложка — не элемент VoiceOver (F1 финального ревью): иначе безымянная «кнопка» во весь экран получала бы фокус
       // первой и закрывала просмотр двойным тапом; закрыть — escape оверлея.
@@ -925,8 +945,7 @@ struct ChatScreen: View {
     let t = draft.trimmingCharacters(in: .whitespaces)
     guard !t.isEmpty else { return }
     // Под анимацией (решение 5 плана 19): у низа прижатая лента въезжает вверх на высоту нового, оно проявляется.
-    withAnimation(ChatScreen.feedAnimation) { messages.append(ChatMessage(id: next, text: t, outgoing: true)) }
-    next += 1
+    model.append(t)
     draft = ""
     replyTo = nil
     scroller.scrollTo(edge: .bottom, animated: false)   // сразу к низу и прижатие: новое сообщение встанет внизу
@@ -937,7 +956,7 @@ struct ChatScreen: View {
   /// плана 19, соседи съезжают FLIP'ом.
   private func delete(_ id: Int) {
     withAnimation(.linear(duration: 0.8)) { _ = dissolving.insert(id) } completion: {
-      withAnimation(ChatScreen.feedAnimation) { messages.removeAll { $0.id == id } }
+      model.remove(id)
       dissolving.remove(id)
     }
   }
@@ -971,8 +990,7 @@ struct ChatScreen: View {
   private func sendVoice() {
     let label = "🎤 \(ChatScreen.duration(recordSeconds))"
     stopRecording()
-    withAnimation(ChatScreen.feedAnimation) { messages.append(ChatMessage(id: next, text: label, outgoing: true)) }
-    next += 1
+    model.append(label)
     replyTo = nil   // как send(): ответ ушёл вместе с сообщением
     scroller.scrollTo(edge: .bottom, animated: false)
   }
@@ -981,13 +999,11 @@ struct ChatScreen: View {
   nonisolated static func duration(_ seconds: Int) -> String { "0:" + (seconds < 10 ? "0" : "") + "\(seconds)" }
 
   private func loadOlder() {
-    guard !loading, oldest > 0 else { return }
+    guard !loading, model.oldest > 0 else { return }
     loading = true
     Task { @UIActor in
       try? await Task.sleep(for: .milliseconds(300))
-      let count = min(40, oldest)
-      messages.insert(contentsOf: ChatScreen.history(from: oldest - count, count: count), at: 0)
-      oldest -= count
+      model.prepend()
       loading = false
     }
   }
@@ -995,9 +1011,7 @@ struct ChatScreen: View {
   /// Объявление входящего (решение 6, 7 плана 18): `.post()` сам проверяет VoiceOver — здесь ничего дополнительно
   /// не проверяется.
   private func receive() {
-    let text = ChatScreen.text(next)
-    withAnimation(ChatScreen.feedAnimation) { messages.append(ChatMessage(id: next, text: text, outgoing: false)) }
-    next += 1
+    let text = model.receive()
     AccessibilityNotification.Announcement("Новое сообщение: \(text)").post()
   }
 
@@ -1029,7 +1043,7 @@ struct ChatScreen: View {
   /// дальний тап после долгой прокрутки по факту промахивался (жест долетал не туда). «Фото 1057» — по-прежнему
   /// третье с конца, как до этого плана: инвариант старого комментария в chat.yaml не сдвинут.
   /// `outgoing` берётся из уже посчитанного `history()` (не задаётся заново), чтобы не дублировать её модуль.
-  private nonisolated static func seedHistory() -> [ChatMessage] {
+  fileprivate nonisolated static func seedHistory() -> [ChatMessage] {
     var h = history(from: 1000, count: 60)
     if let i = h.firstIndex(where: { $0.id == 1058 }) { h[i] = ChatMessage(id: 1058, text: "", outgoing: h[i].outgoing, media: .gif) }
     if let i = h.firstIndex(where: { $0.id == 1059 }) { h[i] = ChatMessage(id: 1059, text: "", outgoing: h[i].outgoing, media: .video) }
@@ -1089,7 +1103,7 @@ struct ChatScreen: View {
   func start() {
     if !started {
       started = true
-      scene.setContent(ChatScreen(feed: feed))
+      scene.setContent(ChatScreen(feed: feed).environment(ChatModel()))
     }
     guard task == nil else { return }
     let feed = feed
