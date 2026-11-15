@@ -25,7 +25,7 @@
 |---|---|---|
 | Чат Stratoapp | demo chat, планы 13–20, chat-readiness-final; Maestro прошёл на 7f8a40e | Повторная сверка актуального приложения и проверка последующих изменений |
 | Лента Stratoapp | инвентарь 72 возможностей, план 21, demo feed; Maestro прошёл на 7f8a40e | Не терять отложенные пункты §4 feed-readiness; повторная сверка |
-| 60/120 Гц и энергия | планы 22–23, FrameStats/ResourceUsage, TimelineView | Физическое устройство: cadence/present/hitches, idle/background; iPad подключён, собственные ProMotion iPhone недоступны при осмотре |
+| 60/120 Гц и энергия | планы 22–23, FrameStats/ResourceUsage, TimelineView; iPad 10 60 Гц и iPhone 16 Pro 120 Гц (2026-11-15) | Задержка показа редкого кадра принята временно — повторить после полной реализации рендерера |
 | Поток данных SUI | план 24, Mac 972/iOS 1037 passed на 8e01953 | Публичные ограничения Observation указаны в спеке; оценивать относительно новых сценариев |
 | Ввод текста | в библиотеке отсутствует; готовые UIKit-острова только в Demo | Подпроект 25: готовые TextField/TextEditor, binding, focus, submit, конфигурация и авторост |
 | Системные взаимодействия | отдельные жесты и ручные overlay в Demo | Подпроект 26: нативные меню, выделение/копирование, хаптика; Section/swipe-actions сверить с приложением |
@@ -46,10 +46,12 @@ UIActor ≤4 мс, render ≤3 мс, main ≤1 мс. Mac/Simulator не дока
 - [x] Проверить полный BENCH и покрывающие тесты; подтвердить no-read/quiet/partial allocation-инварианты.
 - [x] Измерить непрерывный подтверждённый cadence на доступном физическом устройстве: 59 Гц на iPad 60 Гц.
 - [x] Принять исправленный контракт диагностики и проверить исходные submission/idle gates.
-- [ ] Независимо измерить фактическую задержку редкого кадра; нулевой native timestamp недостаточен для этого.
-- [ ] Проверить исходные бюджеты iPhone 15 Pro и 120 Гц на подходящем устройстве.
-- [ ] После приёмки диагностики начать подпроект 25; две предыдущие аппаратные проверки остаются в финальной
-  приёмке, а не считаются выполненными при переходе к вводу.
+- [x] Независимо измерить фактическую задержку редкого кадра: системная трасса iPhone 16 Pro, медиана 21.4 мс
+  (2.57 периода), UIView 28.4 мс. Цель ≤2 периодов не достигается и UIKit; принято временно (см. ниже).
+- [x] Проверить бюджеты и 120 Гц: iPhone 16 Pro 50/50, 120 native-подтверждений/с; бюджеты приняты по
+  iPhone 16 Pro и iPad 10 (A14 слабее A17 Pro iPhone 15 Pro, A18 Pro сильнее).
+- [x] После приёмки диагностики начать подпроект 25. Задержку редкого кадра пересмотреть после полной реализации
+  рендерера; в финальной приёмке повторить cadence/BENCH на iPhone 120 Гц.
 
 Работа через subagent-driven-development: один source-implementer одновременно, проверка diff и доказательств,
 Axiom для performance/concurrency/UIKit. Технические решения — в локальном SDD-журнале.
@@ -119,9 +121,9 @@ native-счётчик не подтвердил видимое содержим�
 | Непрерывный Timeline, собственный iPad 60 Гц | 59 native-подтверждений/с, 60 сборок/с; gate пройден на `e8d559f` |
 | Покой | 0 callbacks/с в исходном workload; сохранён строгий idle gate |
 | Пробуждение, scroll, decode, animation, foreground | Все исходные submission/idle gates пройдены на `840c093`; фактический показ этим не доказан |
-| Фактический показ редкого кадра за ≤2 периода | Не доказан; поздний screenshot не измеряет эту задержку |
-| 120 Гц / ProMotion | Не проверено: подходящее собственное устройство недоступно |
-| UIActor ≤4 мс, render ≤3 мс, main ≤1 мс на iPhone 15 Pro | Не доказано замерами другого устройства |
+| Фактический показ редкого кадра за ≤2 периода | Не достигается (iPhone 16 Pro: медиана 2.57 периода, UIView 3.40); принято временно, пересмотр после полной реализации рендерера |
+| 120 Гц / ProMotion | iPhone 16 Pro: 120 сборок/отправок/native-подтверждений в секунду, missed/late/unconfirmed 0 |
+| UIActor ≤4 мс, render ≤3 мс, main ≤1 мс | Приняты по iPhone 16 Pro (худшие 0.85/1.08/0.005 мс) и iPad 10; сам iPhone 15 Pro не измерялся |
 
 Отдельно Release correctness обнаружил ошибку сгенерированного Swift 6.3.3 кода: array-copy closure
 оставляло адрес Metal-буфера в регистре ошибки x21, а вызывающий код принимал его за Error. Проверка
@@ -150,3 +152,34 @@ decode submission 208 мс. Все числа submission остаются име
 Полный Release correctness на итоговом source `840c093` — **928/928**, 0 skipped; вместе с BENCH это
 972 прошедшие Mac-проверки. Xcresult `baseline-final-correctness.xcresult`; повторного изменения source после
 этих проверок нет.
+
+## Исполнение: iPhone 16 Pro 120 Гц, 2026-11-15
+
+Собственный iPhone 16 Pro (iPhone17,1), iOS 26.5.2, Release `a522f30`, thermal nominal, без Low Power Mode.
+Полный `BlinkBenchmarksDevice`: **50/50** (44 BENCH + 6 cadence/idle), 0 skipped. Непрерывный Timeline:
+120 сборок, 120 отправок и **120 native-подтверждений** в секунду при `maximumFramesPerSecond` 120; missed,
+confirmed-late и unconfirmed — 0; hop avg 98 µs / max 1109 µs; GPU avg 1.01 мс. Покой 0 callbacks/с;
+State submission median 5.2 / max 6.3 мс; animation 33 отправки на 37 reference ticks; decode submission 155 мс.
+Худшие device-замеры бюджетов: UIActor — composites 2k 0.85 мс, declarative 2k 0.40 мс; render — cold atlas
+text rich 1.08 мс, media video nextFrame 0.91 мс; main — a11y resolve 0.005 мс. Chat append/prepend 0.113/0.073 мс,
+feed 60 posts build+commit 0.529 мс, scroll median 0.007 мс. Allocation-инварианты прежние.
+
+Фактический показ редкого кадра измерен независимо от `presentedTime`: у одиночных кадров он и на iPhone
+в 9–10 случаях из 10 нулевой. Метод: временный зонд ставит `OSSignposter.emitEvent` (pointsOfInterest) в
+момент смены `@State` на UIActor; `xctrace record --template 'Animation Hitches' --instrument 'Points of
+Interest' --all-processes`. В `metal-io-surface-access` находится запись приложения в свою IOSurface,
+в `display-surface-swap` — swap этой же surface на дисплей (прямой flip без композиции); задержка — `timestamp`
+swap минус signpost. Эталон UIKit — тот же экран с `UIView`: первый swap, сгенерированный после изменения.
+На трассе Blink этот упрощённый метод совпал с точной цепочкой во всех 20 кадрах. Экспорт xctrace на этом
+устройстве работает, в отличие от iPad.
+
+| 20 одиночных изменений после сна, 120 Гц | Медиана | Min | Max | > 2 периодов |
+|---|---|---|---|---|
+| Blink, `@State` | 21.4 мс (2.57) | 17.3 | 44.1 (первый после 3 с покоя) | 20/20 |
+| `UIView` frame+color на main | 28.4 мс (3.40) | 20.5 | 35.2 | 20/20 |
+| Blink, `preferredFrameLatency = 1` (эксперимент, откатан) | 21.0 мс (2.52) | 17.7 | 40.8 | 20/20 |
+
+Раскладка Blink: до записи GPU 1.3–9.5 мс (ожидание vsync после пробуждения), GPU ~1.7 мс, затем ~6.5 мс до
+генерации swap и ещё ~6.5 мс до показа. Минимум ≈2.05 периода — у самой платформы, `preferredFrameLatency = 1`
+задержку не меняет. Решение пользователя 2026-11-15: принять как есть, после полной реализации рендерера пройтись
+ещё раз. Зонд удалён; метод выше достаточен для повтора.
