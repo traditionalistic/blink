@@ -7,6 +7,8 @@ private struct Badge: UIViewRepresentable {
   let text: String
   @MainActor func makeUIView() -> UILabel { UILabel() }
   @MainActor func updateUIView(_ v: UILabel) { v.text = text }
+  /// Teardown считается в tag самого view: exact-once без счётчика, общего для параллельных тестов.
+  @MainActor static func dismantleUIView(_ v: UILabel) { v.tag += 1 }
 }
 
 /// Полоса 30, бейдж 60×20 по центру, скролл высотой 100 с двадцатью бейджами по 40 pt.
@@ -52,6 +54,7 @@ private struct Stack: View {
   #expect(await eventuallyOnMain { a.text == "B" })                       // тот же view, updateUIView
   await Task { @UIActor in scene.setContent(Page(text: "B", show: false)) }.value
   #expect(await eventuallyOnMain { a.superview == nil })                  // удалённый из дерева остров снят
+  #expect(a.tag == 1)                                                      // teardown — один раз, до снятия
 }
 
 /// Острова верхнего уровня — в порядке отрисовки snapshot'а (не по superview на момент появления): B объявлен вторым
@@ -80,7 +83,7 @@ private struct Stack: View {
   let sv = try #require(view.scrollViews.values.first)
   sv.contentOffset = CGPoint(x: 0, y: 600)
   #expect(await eventuallyOnMain { row0.isHidden && label(view, "row 15")?.isHidden == false })
-  #expect(row0.superview === sv)
+  #expect(row0.superview === sv && row0.tag == 0)                          // culling — не teardown
   _ = scene
 }
 
@@ -160,10 +163,11 @@ private struct Gated: View {
   let row1 = try #require(label(view, "row 1"))
   view.detach()
   #expect(a.superview == nil && row1.superview == nil && view.scene == nil)
+  #expect(a.tag == 1 && row1.tag == 1)                                     // teardown каждого — один раз
   #expect(view.islandViews.isEmpty && view.scrollViews.isEmpty && view.hostElements.isEmpty)
   #expect(view.accessibilityElements?.contains { ($0 as? UILabel)?.text == "A" } != true)
   await Task { @UIActor in scene.setContent(Page(text: "B")); scene.commit() }.value
   try? await Task.sleep(for: .milliseconds(50))
-  #expect(view.islandViews.isEmpty && a.superview == nil)
+  #expect(view.islandViews.isEmpty && a.superview == nil && a.tag == 1)
 }
 #endif

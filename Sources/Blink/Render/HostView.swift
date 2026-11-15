@@ -24,9 +24,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// UILabel/UIImageView касаний не принимают сами, и включать их нельзя — остров съел бы тап строки под ним. width —
   /// ширина предложения при последнем измерении (−1 — не мерили), size — последний размер sizeThatFits, отправленный
   /// сцене, sent — отправляли ли его вообще (решение 3 плана 16): первый замер уходит и nil'ом — у сцены мог остаться
-  /// размер прошлого host'а.
+  /// размер прошлого host'а. maker — тип значения, создавшего view (план 25): teardown перед снятием зовётся им, когда
+  /// значения в реестре уже нет.
   struct IslandSlot {
     let view: UIView
+    let maker: any _Island.Type
     var version: UInt64 = 0
     var restore: Bool?
     var width: Float = -1
@@ -237,9 +239,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     return loop
   }
 
-  /// Отцепляет сцену: снимает наблюдатель зеркала, UIScrollView и острова зеркала, элементы accessibility (были —
-  /// layoutChanged), жесты перестают находить цели. FrameLoop не останавливает — им владеет вызывающий: рисование
-  /// идёт, пока цикл не остановят или не attach'ат другой источник. Смещения скроллов остаются в ScrollOffsets сцены.
+  /// Отцепляет сцену: снимает наблюдатель зеркала, UIScrollView и острова зеркала (после teardown), элементы
+  /// accessibility (были — layoutChanged), жесты перестают находить цели. FrameLoop не останавливает — им владеет
+  /// вызывающий: рисование идёт, пока цикл не остановят или не attach'ат другой источник. Смещения скроллов остаются
+  /// в ScrollOffsets сцены.
   public func detach() { detachScene() }
 
   private func detachScene() {
@@ -269,7 +272,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     lastModalNode = nil
     accessibilityBuilt = -.infinity
     accessibilityDeferred = false
-    for (_, slot) in islandViews { slot.view.removeFromSuperview() }
+    for (_, slot) in islandViews {
+      slot.maker._dismantleView(slot.view)
+      slot.view.removeFromSuperview()
+    }
     islandViews.removeAll()
     islandIDs.removeAll()
     if exposed { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
@@ -717,9 +723,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Острова snapshot'а s: view создаётся, когда остров впервые попал в кадр; _updateView — когда в реестре версия новее;
   /// после него и при смене предложенной ширины остров перемеряется sizeThatFits (решение 3 плана 16); view лежит в своём
   /// контейнере (host или UIScrollView скролла — прокрутка двигает его сама) по frame и прозрачности кадра. Ушедший из
-  /// кадра (culling) прячется и хранит состояние; удалённый из реестра снимается. Острова верхнего уровня — над
-  /// UIScrollView зеркала, под остальными subview host'а (оверлеи), в порядке отрисовки snapshot'а
-  /// (`s.islands` — pre-order): k-й остров верхнего уровня этого прохода переезжает на индекс `base + k`, где base —
+  /// кадра (culling) прячется и хранит состояние; удалённый из реестра снимается после teardown (_dismantleView).
+  /// Острова верхнего уровня — над UIScrollView зеркала, под остальными subview host'а (оверлеи), в порядке отрисовки
+  /// snapshot'а (`s.islands` — pre-order): k-й остров верхнего уровня этого прохода переезжает на индекс `base + k`, где base —
   /// число ведущих UIScrollView; переезд — только если он ещё не там. subviews host'а — мостом раз на проход, как в
   /// syncScrollViews (аудит производительности плана 16: `firstIndex(of:)` на каждый остров — O(n²)); любая вставка или
   /// переезд view сбрасывает копию. ponytail: острова внутри одного скролла держат
@@ -744,7 +750,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         guard let v = entry.content._makeView() as? UIView else {
           preconditionFailure("\(type(of: entry.content)) вернул не UIView")
         }
-        slot = IslandSlot(view: v)
+        slot = IslandSlot(view: v, maker: type(of: entry.content))
         islandIDs[ObjectIdentifier(v)] = item.id
       }
       let width = item.proposal.isFinite ? item.proposal : Float(bounds.width)
@@ -786,6 +792,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
     for (id, slot) in islandViews where !seen.contains(id) {
       if scene.islands.entry(id) == nil {
+        slot.maker._dismantleView(slot.view)
         slot.view.removeFromSuperview()
         islandViews[id] = nil
         islandIDs[ObjectIdentifier(slot.view)] = nil

@@ -17,6 +17,10 @@ public protocol UIViewRepresentable: _Island {
   /// остров заполняет constraints. Host зовёт на main после updateUIView, при смене предложенной ширины и по
   /// BlinkIsland.invalidateSize; новый размер — следующим commit'ом.
   @MainActor func sizeThatFits(_ proposal: SIMD2<Float>, uiView: UIViewType) -> SIMD2<Float>?
+  /// Teardown перед снятием view (план 25), как у SwiftUI: остров удалён из дерева или host отцеплен — снять цели,
+  /// делегаты, фокус. Culling его не зовёт: спрятанный view хранит состояние. Reattach host'а создаст новый view
+  /// makeUIView. По умолчанию ничего.
+  @MainActor static func dismantleUIView(_ uiView: UIViewType)
 }
 
 extension UIViewRepresentable {
@@ -26,6 +30,8 @@ extension UIViewRepresentable {
   @MainActor public func _sizeThatFits(_ proposal: SIMD2<Float>, view: AnyObject) -> SIMD2<Float>? {
     sizeThatFits(proposal, uiView: view as! UIViewType)
   }
+  @MainActor public static func dismantleUIView(_ uiView: UIViewType) {}
+  @MainActor public static func _dismantleView(_ view: AnyObject) { dismantleUIView(view as! UIViewType) }
 }
 
 /// Острова host'а (решение 3 плана 16).

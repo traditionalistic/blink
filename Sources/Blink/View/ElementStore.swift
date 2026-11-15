@@ -146,6 +146,9 @@ struct PropertyLayout { var offsets: [Int] }
   /// (UInt32 с переносом, 0 пропускается): событие, дошедшее до удалённой цели, просто теряется.
   var gestures: [UInt32: GestureBox] = [:]
   var nextGestureID: UInt32 = 0
+  /// Владельцы полей ввода по id (план 25): правка из очереди сцены находит своего. id — из того же счётчика, что цели
+  /// жестов, и тоже не переиспользуются: правка удалённого поля теряется, чужому полю не достаётся.
+  var fields: [UInt32: TextFieldBox] = [:]
 
   public nonisolated init() { environments = [EnvironmentValues()] }
   /// Оболочка под swap в `Scene.withReconciler`: пустая таблица окружений не аллоцирует — проход build (пересборка по
@@ -223,6 +226,7 @@ struct PropertyLayout { var offsets: [Int] }
       case let g as GestureBox: gestures[g.id] = nil
       case let t as TextLinksBox: for g in t.links { gestures[g.id] = nil }
       case let a as AccessibilityActionBox: for g in a.actions { gestures[g.id] = nil }
+      case let f as TextFieldBox: fields[f.field] = nil
       default: break
       }
     }
@@ -250,7 +254,13 @@ struct PropertyLayout { var offsets: [Int] }
     gestures[g.id] = g
   }
 
-  /// Следующий id счётчика целей (0 пропускается): цели жестов и боксы `.onLinkTap`.
+  /// Выдать владельцу поля id и записать его в реестр (при создании элемента TextField).
+  mutating func register(_ f: TextFieldBox) {
+    f.field = issueID()
+    fields[f.field] = f
+  }
+
+  /// Следующий id счётчика целей (0 пропускается): цели жестов, боксы `.onLinkTap`, поля ввода.
   mutating func issueID() -> UInt32 {
     nextGestureID &+= 1
     if nextGestureID == 0 { nextGestureID = 1 }

@@ -9,11 +9,15 @@ public protocol _Island: PrimitiveView, Sendable {
   @MainActor func _updateView(_ view: AnyObject)
   /// Свой размер на предложение (предложенная листу ширина, ∞) (решение 3 плана 16); nil — лист заполняет constraints.
   @MainActor func _sizeThatFits(_ proposal: SIMD2<Float>, view: AnyObject) -> SIMD2<Float>?
+  /// Teardown view перед тем, как host его снимет: остров удалён из дерева или host отцеплен (не culling — спрятанный
+  /// view живёт) (план 25). static: значения острова в реестре к этому времени уже нет — host хранит тип создателя.
+  @MainActor static func _dismantleView(_ view: AnyObject)
 }
 
 extension _Island {
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) { r.island(view) }
   @MainActor public func _sizeThatFits(_ proposal: SIMD2<Float>, view: AnyObject) -> SIMD2<Float>? { nil }
+  @MainActor public static func _dismantleView(_ view: AnyObject) {}
 }
 
 /// Острова сцены (решение 7 плана 7): UIActor пишет содержимое при реконсиляции, main читает при синхронизации зеркала.
@@ -50,10 +54,13 @@ public final class IslandRegistry: Sendable {
     }
   }
 
+  /// Острова id уже нет — ничего: правка поля, чей setter синхронно убрал поле (план 25), не воскрешает запись — main
+  /// иначе держал бы мёртвый view спрятанным, без teardown.
   func update(_ id: UInt32, _ content: any _Island) {
     state.withLock { s in
+      guard let i = s.entries.index(forKey: id) else { return }
       s.version &+= 1
-      s.entries[id] = Entry(content: content, version: s.version)
+      s.entries.values[i] = Entry(content: content, version: s.version)
     }
   }
 
@@ -65,8 +72,9 @@ public final class IslandRegistry: Sendable {
   }
 }
 
-/// Бокс элемента-острова: id в реестре; освобождение элемента убирает остров (main снимет view).
-final class IslandBox: ElementBox {
+/// Бокс элемента-острова: id в реестре; освобождение элемента убирает остров (main снимет view). Не final: владелец
+/// поля ввода (TextFieldBox, план 25) — тот же остров со своим состоянием.
+class IslandBox: ElementBox {
   let registry: IslandRegistry
   var id: UInt32 = 0
   init(_ registry: IslandRegistry) { self.registry = registry }
@@ -79,8 +87,12 @@ extension Reconciler {
   mutating func island<V: _Island>(_ view: V) {
     guard let islands else { preconditionFailure("\(V.self): остров вне Scene — у Reconciler нет IslandRegistry") }
     let (e, created) = match(V.self, node: .island) { IslandBox(islands) }
-    let box = unsafeDowncast(store.boxes[Int(e)]!, to: IslandBox.self)
-    if created { box.id = islands.add(view) } else { islands.update(box.id, view) }
+    islandLeaf(e, unsafeDowncast(store.boxes[Int(e)]!, to: IslandBox.self), view, created: created)
+  }
+
+  /// Содержимое острова элемента e — в реестр (создание выдаёт id), id — в ноду, нода — на место.
+  mutating func islandLeaf(_ e: Int32, _ box: IslandBox, _ content: any _Island, created: Bool) {
+    if created { box.id = box.registry.add(content) } else { box.registry.update(box.id, content) }
     let n = store.elements[Int(e)].node
     tree.setIsland(n, id: box.id)
     place(n)

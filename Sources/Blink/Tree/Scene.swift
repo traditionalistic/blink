@@ -9,6 +9,13 @@ import Synchronization
 /// результат и в Release аллоцирует thunk на каждое чтение.
 private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 
+/// Событие очереди сцены: жест (решение 8 плана 6) или правка поля ввода (план 25) — main ставит их в одну очередь,
+/// и порядок между ними сохраняется: обработчик тапа после правки видит её текст.
+enum SceneEvent: Sendable {
+  case gesture(GestureEvent)
+  case edit(TextEdit)
+}
+
 /// Владелец дерева на UIActor. commit() — кадр UI-стадий: tick анимаций → build dirty-элементов → layout грязного →
 /// snapshot → publish в SnapshotSource. Ничего не изменилось → commit() ничего не делает, и render thread не рисует.
 /// Пока анимации идут, commit'ы просит и render thread — на каждом vsync'е, под время показа следующего кадра.
@@ -89,10 +96,11 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   private nonisolated let accessibilityWanted = Atomic<Bool>(false)
   /// С accessibility ли собран опубликованный snapshot.
   private var publishedAccessibility = false
-  /// Недоставленные события жестов (решение 8 плана 6): main дописывает, UIActor разбирает по одному. dragChanged той же
-  /// цели, что последнее событие в очереди, заменяет его — между ходами UIActor от пачки доходит последний, порядок
-  /// событий сохраняется. Разборщик один: задача заводится, только когда предыдущий уже закончил.
-  private nonisolated let gestureInbox = Mutex<(events: [GestureEvent], draining: Bool)>(([], false))
+  /// Недоставленные события жестов и правки полей (решение 8 плана 6, план 25): main дописывает, UIActor разбирает по
+  /// одному. dragChanged той же цели, что последнее событие в очереди, заменяет его — между ходами UIActor от пачки
+  /// доходит последний, порядок событий сохраняется; правки не коалесцируются. Разборщик один: задача заводится, только
+  /// когда предыдущий уже закончил.
+  private nonisolated let inbox = Mutex<(events: [SceneEvent], draining: Bool)>(([], false))
   /// main уже завёл Task с commit'ом по сдвигу скролла, и тот ещё не начался.
   private nonisolated let scrollCommitPending = Atomic<Bool>(false)
 
@@ -680,12 +688,18 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
   /// шло, — тогда оно теряется. dragChanged (и longPressChanged, pinchChanged — решение 4 плана 16) коалесцируются
   /// (решение 8 плана 6): если последнее в очереди — того же вида и цели, оно просто заменяется — пальцу важна
   /// последняя точка, а задача на каждое событие копила бы очередь, пока UIActor занят кадром.
-  public nonisolated func dispatch(_ e: GestureEvent) {
-    let spawn = gestureInbox.withLock { s -> Bool in
+  public nonisolated func dispatch(_ e: GestureEvent) { enqueue(.gesture(e)) }
+
+  /// Main (TextFieldSession, план 25): правка поля — в ту же очередь, что жесты. Строка снята на main до постановки.
+  nonisolated func dispatch(_ e: TextEdit) { enqueue(.edit(e)) }
+
+  private nonisolated func enqueue(_ e: SceneEvent) {
+    let spawn = inbox.withLock { s -> Bool in
       // ponytail: сравнивается только последнее — pinchChanged и dragChanged одной цели вперемешку (зум с перемещением)
       // не коалесцируются: пара лишних вызовов обработчиков на застрявший кадр (разбор — за один ход UIActor). Апгрейд —
       // искать назад по хвосту коалесцируемых событий пару (kind, target).
-      if e.kind.coalesces, let last = s.events.last, last.kind == e.kind, last.target == e.target {
+      if case .gesture(let g) = e, g.kind.coalesces, case .gesture(let last)? = s.events.last, last.kind == g.kind,
+         last.target == g.target {
         s.events[s.events.count - 1] = e
       } else {
         s.events.append(e)
@@ -694,17 +708,22 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
       s.draining = true
       return true
     }
-    if spawn { Task { @UIActor [self] in drainGestures() } }
+    if spawn { Task { @UIActor [self] in drain() } }
   }
 
   /// UIActor: доставить очередь по порядку; события, пришедшие во время разбора, достаются этому же проходу.
   /// Поэтому обработчик, который всегда шлёт новое событие (dispatch из handle), крутит этот цикл внутри одного хода
-  /// UIActor без commit'ов.
-  private func drainGestures() {
-    while let e = gestureInbox.withLock({ s -> GestureEvent? in
+  /// UIActor без commit'ов. Правка удалённого поля (его id в fields уже нет) теряется, как жест удалённой цели.
+  private func drain() {
+    while let e = inbox.withLock({ s -> SceneEvent? in
       if s.events.isEmpty { s.draining = false; return nil }
       return s.events.removeFirst()
-    }) { handle(e) }
+    }) {
+      switch e {
+      case .gesture(let g): handle(g)
+      case .edit(let t): elements.fields[t.field]?.edited(t, in: self)
+      }
+    }
   }
 
   /// UIActor: обработчик цели e.target (internal — тесты зовут без прыжка). Обработчик пишет @State → invalidate →
