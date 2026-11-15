@@ -20,7 +20,10 @@ public struct TextField: PrimitiveView {
     }
     let (e, created) = r.match(Self.self, node: .island) { TextFieldBox(islands) }
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: TextFieldBox.self)
-    if created { r.store.register(box) }
+    if created {
+      box.element = e
+      r.store.register(box)
+    }
     box.binding = view.text
     box.title = view.title
     box.adopt(view.text.wrappedValue)
@@ -31,36 +34,61 @@ public struct TextField: PrimitiveView {
 /// Владелец поля (план 25) — бокс его элемента-острова: живёт, пока поле в дереве, и переживает native-сессии (detach,
 /// reattach host'а). Binding — из последней реконсиляции: правку получает текущий setter, а не замороженный при
 /// makeUIView. Модель — текст, каким его последним прочёл getter, поколение программных замен и последняя
-/// обработанная правка; всё это уходит на main patch'ем (TextFieldContent).
+/// обработанная правка; всё это уходит на main patch'ем (TextFieldContent). Patch пишется только при сборке —
+/// реконсиляцией поля или пересборкой его элемента (rebuild): после пересборки родителей getter уже свежий.
 final class TextFieldBox: IslandBox {
   /// id в ElementStore.fields: правка из очереди сцены находит владельца по нему.
   var field: UInt32 = 0
+  /// Свой элемент: правка пересобирает его — patch уходит и без инвалидации чужого состояния.
+  var element = ElementStore.none
   var binding = Binding<String>.constant("")
   var title = ""
   private var text = ""
   private var generation: UInt64 = 0
   private var acked = (session: UInt64(0), seq: UInt64(0))
+  /// Строка последней правки, которую getter сразу после setter'а не вернул: отверг, нормализовал или отстаёт
+  /// (`Binding(get: { value }, set: onChange)` — value снят при body родителя, свежий будет после его пересборки).
+  private var unconfirmed: String?
 
   /// Значение getter'а, отличное от модели, — программная замена (новое поколение): правки документа, сделанные до неё,
-  /// её не отменят. Присваивание прежнего значения не заметить — оно заменой не считается.
+  /// её не отменят. Исключение — значение, равное неподтверждённой правке: это getter догнал setter, а не программа;
+  /// модель принимает его без нового поколения, и patch остаётся эхом, ограниченным номером правки. Пределы: запись
+  /// программой ровно этой строки, пока подтверждения нет, тоже примется эхом (не перебьёт ввод, сделанный после неё);
+  /// присваивание прежнего значения не заметить вовсе.
   func adopt(_ value: String) {
     guard value != text else { return }
     text = value
+    if value == unconfirmed {
+      unconfirmed = nil
+      return
+    }
+    unconfirmed = nil
     generation &+= 1
   }
 
   /// UIActor, очередь сцены: правка нативного документа. Сперва — замена, которую программа сделала после прошлого
   /// чтения: правка документа до замены отбрасывается. Иначе — текущий setter и сразу getter: отвергнувший или
-  /// нормализовавший Binding вернёт своё. Patch уходит и без инвалидации (setter вне состояния view, constant).
+  /// нормализовавший Binding вернёт своё. Patch уходит ближайшей сборкой своего элемента — и без инвалидации
+  /// (setter вне состояния view, constant), и уже после пересборки родителя, чей getter отставал. Предел: отстающий
+  /// getter до пересборки не покажет и программную запись — правка, разобранная в это окно, её перепишет.
   func edited(_ e: TextEdit, in scene: Scene) {
     adopt(binding.wrappedValue)
     if e.basis == generation {
       binding.wrappedValue = e.text
       text = binding.wrappedValue
+      unconfirmed = text == e.text ? nil : e.text
     }
     acked = (e.session, e.seq)
+    guard scene.elements.fields[field] === self else { return }   // setter убрал поле из дерева
+    scene.invalidate(element: element)
+  }
+
+  /// Пересборка своего элемента после правки (родитель не пересобирался): getter — окончательный, patch — в реестр.
+  override func rebuild(_ r: inout Reconciler, element e: Int32) {
+    guard let scene = r.owner as? Scene else { preconditionFailure("TextField вне Scene") }
+    adopt(binding.wrappedValue)
     registry.update(id, content(scene))
-    scene.setNeedsCommit()
+    r.finish(e)
   }
 
   func content(_ scene: Scene) -> TextFieldContent {
@@ -172,11 +200,13 @@ extension TextFieldContent: UIViewRepresentable {
     return SIMD2(proposal.x, Float(h.rounded(.up)))
   }
 
-  /// Teardown (поле удалено, host отцеплен): сессия молчит, действие снято, фокус отдан.
+  /// Teardown (поле удалено, host отцеплен): фокус отдан, затем сессия молчит и действие снято. Фокус — первым:
+  /// уходя, UIKit может дописать документ (принять автоисправление, завершить marked text) — эта правка ещё
+  /// уходит живому владельцу.
   @MainActor static func dismantleUIView(_ f: NativeTextField) {
+    f.resignFirstResponder()
     f.session.end()
     f.removeAction(identifiedBy: NativeTextField.editAction, for: .editingChanged)
-    f.resignFirstResponder()
   }
 }
 #else

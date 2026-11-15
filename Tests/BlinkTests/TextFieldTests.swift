@@ -2,7 +2,7 @@ import Testing
 import Synchronization
 @testable import Blink
 
-enum DraftSetter: Sendable { case plain, rejecting, uppercasing }
+enum DraftSetter: Sendable { case plain, rejecting, uppercasing, lagging }
 
 /// Модель поля вне view, без @State: тест пишет её как программа (вне пересборки), а setter её не инвалидирует —
 /// patch обязан дойти до main сам.
@@ -14,7 +14,7 @@ enum DraftSetter: Sendable { case plain, rejecting, uppercasing }
   var binding: Binding<String> {
     Binding(get: { self.text }, set: { v in
       switch self.setter {
-      case .plain: self.text = v
+      case .plain, .lagging: self.text = v
       case .rejecting: break
       case .uppercasing: self.text = v.uppercased()
       }
@@ -25,13 +25,29 @@ enum DraftSetter: Sendable { case plain, rejecting, uppercasing }
 /// Поле и под ним обычная тап-цель (y 40…60), которая читает модель.
 private struct Form: View {
   let draft: Draft
+  @State private var rebuilds = 0
   var body: some View {
     VStack(spacing: 0) {
-      TextField("Name", text: draft.binding).frame(height: 40)
+      TextField("Name", text: binding).frame(height: 40)
       Rectangle(fill: .white).frame(height: 20).onTapGesture { draft.taps.append(draft.text) }
     }
   }
+  /// `.lagging` — как дочерняя view, которой родитель отдал value и setter: getter — значение, снятое при body, setter
+  /// пишет модель и пересобирает родителя. Сразу после setter'а getter отдаёт старое — подтвердит пересборка.
+  private var binding: Binding<String> {
+    guard draft.setter == .lagging else { return draft.binding }
+    let value = draft.text
+    return Binding(get: { value }, set: { [draft] v in
+      draft.text = v
+      rebuilds += 1
+    })
+  }
 }
+
+/// Держит очередь UIActor (своя DispatchSerialQueue, не общий пул), пока main не откроет gate: всё, что main поставит
+/// в неё до этого, разберётся после. Ожидание — опросом, не семафором: семафор, который отпускает поток ниже по QoS,
+/// Thread Performance Checker отмечает как инверсию приоритетов.
+@UIActor private func hold(_ gate: borrowing Atomic<Bool>) { while !gate.load(ordering: .acquiring) {} }
 
 /// Нативный документ сценария: строка вместо UITextField поверх той же сессии.
 @MainActor private final class Document {
@@ -64,6 +80,9 @@ enum FieldStep: Sendable {
   case tap
   /// Промежуточная проверка: нативный документ сейчас такой.
   case document(String)
+  /// main правит документ, пока UIActor занят; снимается patch, который main прочёл бы в окне между разбором
+  /// очереди и commit'ом (зеркало синхронизируется в любой момент, по прошлому уведомлению).
+  case typeInWindow(String)
 }
 
 struct FieldScenario: Sendable, CustomTestStringConvertible {
@@ -105,6 +124,13 @@ private let scenarios: [FieldScenario] = [
                 steps: [.type("hello"), .sync, .deliver(1), .type("hellox"), .write("preset"), .rebuild, .sync,
                         .deliver(2)],
                 document: "preset", model: "preset", writes: 1),
+  FieldScenario(name: "lagging getter confirms late, newer input is kept", setter: .lagging,
+                steps: [.type("a"), .sync, .type("ab"), .sync, .deliver(1), .document("ab"), .deliver(2)],
+                document: "ab", model: "ab", writes: 0),
+  FieldScenario(name: "lagging getter's stale readback never reaches main", setter: .lagging,
+                steps: [.type("a"), .sync, .deliver(1), .typeInWindow("ab"), .deliver(2), .document("ab"), .sync,
+                        .deliver(3)],
+                document: "ab", model: "ab", writes: 0),
   FieldScenario(name: "edit reaches the model before an ordinary tap",
                 steps: [.type("hello"), .tap, .sync, .deliver(1)], document: "hello", model: "hello", writes: 0,
                 taps: ["hello"]),
@@ -151,6 +177,15 @@ private let scenarios: [FieldScenario] = [
       scene.dispatch(GestureEvent(kind: .tap, target: tap, location: SIMD2(50, 50)))
     case .document(let s):
       #expect(doc.text == s)
+    case .typeInWindow(let s):
+      let gate = Atomic<Bool>(false)
+      let held = Task { @UIActor in hold(gate) }
+      doc.type(s)                                             // разбор — сразу после hold, commit — после снимка
+      let window = Task { @UIActor in scene.islands.entry(island)?.content as? TextFieldContent }
+      gate.store(true, ordering: .releasing)
+      await held.value
+      patches.append(try #require(await window.value))
+      typed = true
     }
   }
   let (model, taps) = await Task { @UIActor in (draft.text, draft.taps) }.value
@@ -198,10 +233,6 @@ private struct Field: View {
   try #require(view.islandViews.values.first?.view as? UITextField)
 }
 
-/// Держит очередь UIActor (своя DispatchSerialQueue, не общий пул), пока main не откроет gate: всё, что main поставит
-/// в неё до этого, разберётся после. Ожидание — опросом, не семафором: семафор, который отпускает поток ниже по QoS,
-/// Thread Performance Checker отмечает как инверсию приоритетов.
-@UIActor private func hold(_ gate: borrowing Atomic<Bool>) { while !gate.load(ordering: .acquiring) {} }
 
 /// Жизнь поля (план 25): правка, принятая до detach, доходит по порядку; detach снимает сессию — удержанный старый
 /// UITextField молчит; reattach — новый view и новая сессия того же владельца; удаление поля из дерева — смерть
