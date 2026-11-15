@@ -111,7 +111,8 @@ extension BlinkHostView {
   /// id скролла и острова (F5 финального ревью): `BlinkScrollView` — свой view Blink, id ставится всегда (и снимается);
   /// view острова — чужой: id ставится, только пока свой у него nil, — id из UIKit-кода острова побеждает.
   /// ponytail: однажды поставленный Blink'ом id острова при смене модификатора не меняется (view уже не nil); апгрейд —
-  /// помнить поставленный id в `IslandSlot` и заменять только его.
+  /// помнить поставленный id в `IslandSlot` и заменять только его. Подпись и подсказку острова (план 25: модификатор
+  /// над полем ввода) модификатор ставит всегда — она главнее UIKit-кода.
   /// Выпавшие из кэша объекты (сняты, ушли за экран, под модальным; F2 финального ревью) теряют host: VoiceOver
   /// может ещё держать их, но активация и действия вернут false — накрытая модальным живая цель недостижима.
   func rebuildAccessibility(_ s: FrameSnapshot) {
@@ -138,6 +139,10 @@ extension BlinkHostView {
       case .island:
         guard let v = islandViews[UInt32(bitPattern: item.index)]?.view else { continue }
         if v.accessibilityIdentifier == nil, !item.props.identifier.isEmpty { v.accessibilityIdentifier = item.props.identifier }
+        // Подпись и подсказка модификатора над островом (план 25, finishRecord) — его view; заданное модификатором
+        // главнее подписи из UIKit-кода. ponytail: снятый модификатор подпись не снимает, как и id.
+        if !item.props.label.isEmpty, v.accessibilityLabel != item.props.label { v.accessibilityLabel = item.props.label }
+        if !item.props.hint.isEmpty, v.accessibilityHint != item.props.hint { v.accessibilityHint = item.props.hint }
         entry = v
       case .part, .container:
         continue                                             // частей и контейнеров после resolve нет

@@ -78,7 +78,7 @@ public struct Spacer: PrimitiveView, Equatable {
 }
 
 /// Текстовый лист (нода .text). Шрифт (разрешённый по Dynamic Type) — из окружения (.font); цвет — свой базовый
-/// (`Text.foregroundColor`), иначе из окружения (`View.foregroundColor`); лимит строк — свой.
+/// (`Text.foregroundColor`), иначе из окружения (`View.foregroundColor`); лимит строк — свой, без него — `.lineLimit`.
 /// Спаны, выравнивание строк и межстрочный интервал — Task 3 плана 15 (решение 6): спаны — свои (склеены `+`/модификаторами),
 /// выравнивание и интервал — из окружения (`.multilineTextAlignment`/`.lineSpacing`), хвост — свой (`.trailingReserve`).
 /// Equatable: при пересборке родителя равные Text не трогают ноду (setText сравнивает props).
@@ -155,7 +155,9 @@ public struct Text: PrimitiveView, Equatable {
     // Резерв со стилем — тем же отношением размеров, что `Font(size:relativeTo:)` (решение I3 финальной волны плана 15).
     var reserve = view.reserve
     if let style = view.reserveStyle { reserve *= Font(size: 1, relativeTo: style).resolved(for: env.dynamicTypeSize).size }
-    r.text(Self.self, TextProps(view.string, font: env.font.resolved(for: env.dynamicTypeSize), maxLines: view.maxLines,
+    // Свой лимит ближе `.lineLimit` окружения (план 25); Int окружения — в Int32 насыщением.
+    let maxLines = view.maxLines != 0 ? view.maxLines : Int32(clamping: env.lineLimit?.max ?? 0)
+    r.text(Self.self, TextProps(view.string, font: env.font.resolved(for: env.dynamicTypeSize), maxLines: maxLines,
                                 rightToLeft: env.layoutDirection == .rightToLeft, spans: view.spans, alignment: env.textAlignment,
                                 lineSpacing: env.lineSpacing, trailingReserve: reserve), color: view.color ?? env.foregroundColor)
   }

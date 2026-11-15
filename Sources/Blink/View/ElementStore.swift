@@ -254,7 +254,7 @@ struct PropertyLayout { var offsets: [Int] }
     gestures[g.id] = g
   }
 
-  /// Выдать владельцу поля id и записать его в реестр (при создании элемента TextField).
+  /// Выдать владельцу поля id и записать его в реестр (при создании элемента поля ввода).
   mutating func register(_ f: TextFieldBox) {
     f.field = issueID()
     fields[f.field] = f

@@ -147,6 +147,21 @@ private struct Probe: _Island {
           == ["s", ""])
 }
 
+/// Подпись поля (план 25): `.accessibilityLabel` над островом, рядом с которым в элементе ничего нет, — подпись самого
+/// острова, а не элемент поверх (системный view остаётся единственным элементом поля). С частью рядом (текст без
+/// своей подписи у владельца), с целью тапа или с двумя островами — элемент, как раньше.
+@Test @UIActor func labelledIslandStaysTheOnlyElement() {
+  let field = items(Probe().frame(width: 20, height: 20).accessibilityLabel("Comment").accessibilityIdentifier("c"))
+  #expect(field.map(\.kind) == [.island] && field.map(\.props.label) == ["Comment"])
+  #expect(field.map(\.props.identifier) == ["c"])
+  #expect(items(HStack { Text("a"); Probe().frame(width: 20, height: 20) }.accessibilityElement()).map(\.kind)
+          == [.element])
+  #expect(items(Probe().frame(width: 20, height: 20).onTapGesture {}.accessibilityLabel("Tap")).map(\.kind)
+          == [.element])
+  #expect(items(HStack { Probe().frame(width: 20, height: 20); Probe().frame(width: 20, height: 20) }
+                  .accessibilityLabel("Two")).map(\.kind) == [.element])
+}
+
 /// Адресная активация (решение 2 плана 18): target — hitID цели тапа, сделавшей ноду элементом, или цели-части, если
 /// у владельца своей нет; у элемента без цели и у цели под `.allowsHitTesting(false)` — 0.
 @Test @UIActor func elementsCarryTheirTapTarget() throws {

@@ -5,8 +5,8 @@ import Synchronization
 enum DraftSetter: Sendable { case plain, rejecting, uppercasing, lagging }
 
 /// Модель поля вне view, без @State: тест пишет её как программа (вне пересборки), а setter её не инвалидирует —
-/// patch обязан дойти до main сам.
-@UIActor private final class Draft {
+/// patch обязан дойти до main сам. Общая с host-тестами полей (TextInputHostTests).
+@UIActor final class Draft {
   var text = ""
   var taps: [String] = []
   let setter: DraftSetter
@@ -49,15 +49,26 @@ private struct Form: View {
 /// Thread Performance Checker отмечает как инверсию приоритетов.
 @UIActor private func hold(_ gate: borrowing Atomic<Bool>) { while !gate.load(ordering: .acquiring) {} }
 
-/// Нативный документ сценария: строка вместо UITextField поверх той же сессии.
+/// Нативный документ сценария: строка вместо UITextField поверх той же сессии. composing — идёт marked text: patch
+/// откладывается сессией, как у UITextField/UITextView.
 @MainActor private final class Document {
   let session: TextFieldSession
   var text = ""   // как модель сценария на старте
+  var composing = false
   /// Сколько patch'ей записано в документ: равная строка не пишется (сбросила бы выделение).
   var writes = 0
   init(_ c: TextFieldContent) { session = TextFieldSession(c) }
   func type(_ s: String) { text = s; session.edited(s) }
   func deliver(_ c: TextFieldContent) {
+    guard let c = session.admit(c, composing: composing) else { return }
+    write(c)
+  }
+  /// Composition завершилась, строка документа та же: отложенный patch — сейчас.
+  func unmark() {
+    composing = false
+    if let c = session.resume(composing: false) { write(c) }
+  }
+  private func write(_ c: TextFieldContent) {
     guard let t = session.patch(c, document: text) else { return }
     text = t
     writes += 1
@@ -83,6 +94,10 @@ enum FieldStep: Sendable {
   /// main правит документ, пока UIActor занят; снимается patch, который main прочёл бы в окне между разбором
   /// очереди и commit'ом (зеркало синхронизируется в любой момент, по прошлому уведомлению).
   case typeInWindow(String)
+  /// main: IME правит документ marked text'ом — правка уходит, composition идёт.
+  case compose(String)
+  /// main: composition завершилась (unmark), строка документа та же.
+  case unmark
 }
 
 struct FieldScenario: Sendable, CustomTestStringConvertible {
@@ -131,6 +146,22 @@ private let scenarios: [FieldScenario] = [
                 steps: [.type("a"), .sync, .deliver(1), .typeInWindow("ab"), .deliver(2), .document("ab"), .sync,
                         .deliver(3)],
                 document: "ab", model: "ab", writes: 0),
+  FieldScenario(name: "replacement during composition waits for unmark, then wins",
+                steps: [.type("he"), .sync, .deliver(1), .compose("heni"), .write("preset"), .rebuild, .sync,
+                        .deliver(2), .document("heni"), .unmark],
+                document: "preset", model: "preset", writes: 1),
+  FieldScenario(name: "normalization during composition is applied once after unmark", setter: .uppercasing,
+                steps: [.compose("ni"), .sync, .deliver(1), .document("ni"), .compose("nih"), .sync, .deliver(2),
+                        .document("nih"), .unmark],
+                document: "NIH", model: "NIH", writes: 1),
+  FieldScenario(name: "only the latest replacement pending in composition is applied",
+                steps: [.compose("a"), .write("x"), .rebuild, .sync, .deliver(1), .write("y"), .rebuild, .sync,
+                        .deliver(2), .document("a"), .unmark],
+                document: "y", model: "y", writes: 1),
+  FieldScenario(name: "an echo pending at unmark never overwrites newer composed text",
+                steps: [.compose("に"), .sync, .deliver(1), .compose("日本"), .unmark, .document("日本"), .sync,
+                        .deliver(2)],
+                document: "日本", model: "日本", writes: 0),
   FieldScenario(name: "edit reaches the model before an ordinary tap",
                 steps: [.type("hello"), .tap, .sync, .deliver(1)], document: "hello", model: "hello", writes: 0,
                 taps: ["hello"]),
@@ -139,6 +170,7 @@ private let scenarios: [FieldScenario] = [
 /// Протокол поля (план 25): правки идут очередью сцены, после каждой — текущий setter и getter; patch несёт поколение
 /// замен и границу правок. Старое эхо (и пустое) не перетирает более новый ввод, отвергнутое и нормализованное
 /// возвращается в документ, программная замена побеждает правки старого документа, тап после правки видит её.
+/// Во время composition документ не трогается: замена или нормализация ждёт unmark и применяется одна, последняя.
 @Test(arguments: scenarios) @MainActor func nativeDocumentAndModelConverge(_ row: FieldScenario) async throws {
   let scene = Scene(viewport: SIMD2(100, 100))
   let draft = await Task { @UIActor in
@@ -186,6 +218,12 @@ private let scenarios: [FieldScenario] = [
       await held.value
       patches.append(try #require(await window.value))
       typed = true
+    case .compose(let s):
+      doc.composing = true
+      doc.type(s)
+      typed = true
+    case .unmark:
+      doc.unmark()
     }
   }
   let (model, taps) = await Task { @UIActor in (draft.text, draft.taps) }.value
@@ -223,10 +261,16 @@ private struct Field: View {
   }
 }
 
-/// Пользователь правит UITextField: UIKit шлёт `.editingChanged` на каждую правку документа.
-@MainActor private func type(_ f: UITextField, _ s: String) {
-  f.text = s
-  f.sendActions(for: .editingChanged)
+/// Пользователь правит поле: UIKit шлёт `.editingChanged` (UITextField) или textViewDidChange (UITextView) на каждую
+/// правку документа. Общий с TextInputHostTests.
+@MainActor func type(_ v: UIView, _ s: String) {
+  if let f = v as? UITextField {
+    f.text = s
+    f.sendActions(for: .editingChanged)
+  } else if let t = v as? UITextView {
+    t.text = s
+    t.delegate?.textViewDidChange?(t)
+  }
 }
 
 @MainActor private func textField(_ view: BlinkHostView) throws -> UITextField {

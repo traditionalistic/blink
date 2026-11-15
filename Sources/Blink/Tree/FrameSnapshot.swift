@@ -463,7 +463,7 @@ public enum SnapshotBuilder {
       : accessibility(tree, i, frame: box, clip: clip, scroll: scroll, access: access, interactive: interactive,
                       muted: &muted, idFrom: &idFrom, record: &record, into: &out)
     // Конец поддерева записи ноды (решения 3, 5 плана 18) — после детей, как у цели жеста.
-    defer { if record >= 0 { out.accessibility[Int(record)].end = Int32(out.accessibility.count) } }
+    defer { if record >= 0 { finishRecord(Int(record), into: &out) } }
     // Нода только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18): после поддерева — её id элементам
     // без своего. Вложенная такая нода отработала раньше — ближайшая побеждает.
     defer { if idFrom >= 0 { inheritIdentifier(tree.accessibility[Int(tree.nodes[n].payload)].identifier, from: idFrom,
@@ -833,7 +833,25 @@ public enum SnapshotBuilder {
                                                                 origin: origin, size: box.size, index: payload,
                                                                 props: AccessibilityProps(),
                                                                 end: Int32(out.accessibility.count + 1)))
+    } else if access >= 0, !box.isEmpty {
+      // Остров в элементе модификатора (`.accessibilityLabel` на поле ввода, план 25) — кандидат: владелец станет
+      // записью острова (finishRecord), если рядом в нём ничего не окажется. Второй остров — отказ: id 0 не бывает.
+      let k = Int(access)
+      let owner = out.accessibility[k]
+      guard owner.kind == .element, owner.target == 0, owner.links.isEmpty, owner.props.actions.isEmpty else { return }
+      out.accessibility[k].index = owner.index == -1 ? payload : 0
     }
+  }
+
+  /// Конец поддерева записи r (решения 3, 5 плана 18). Элемент модификатора, в котором один остров и ни одной части,
+  /// — сам остров со своими подписью и id (план 25): системный view (поле ввода) остаётся единственным элементом, а не
+  /// прячется под элементом Blink поверх. Иначе остров, как раньше, закрыт элементом.
+  private static func finishRecord(_ r: Int, into out: inout FrameSnapshot) {
+    out.accessibility[r].end = Int32(out.accessibility.count)
+    let index = out.accessibility[r].index
+    guard out.accessibility[r].kind == .element, index != -1 else { return }
+    if index != 0, out.accessibility[r].end == r + 1 { out.accessibility[r].kind = .island }
+    else { out.accessibility[r].index = -1 }
   }
 
   /// Левый верхний угол frame в координатах контейнера на main (решение 3 плана 7): сцены (скролла нет) или контента

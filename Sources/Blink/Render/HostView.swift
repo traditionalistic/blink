@@ -731,8 +731,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// переезд view сбрасывает копию. ponytail: острова внутри одного скролла держат
   /// порядок первого появления (addSubview) — не порядок отрисовки; апгрейд — тот же insertSubview по индексу.
   /// ponytail: направление Blink UIKit-view острова не получает (semanticContentAttribute) — только traits host'а: под
-  /// `.environment(\.layoutDirection, …)` рамка острова отражена, а плейсхолдер поля и UISwitch — нет. Апгрейд — нести
-  /// RTL-флаг ноды в IslandItem и ставить semanticContentAttribute.
+  /// `.environment(\.layoutDirection, …)` рамка острова отражена, а UISwitch — нет (поля ввода плана 25 ставят его сами
+  /// из своей настройки). Апгрейд — нести RTL-флаг ноды в IslandItem и ставить semanticContentAttribute.
   func syncIslands(_ s: FrameSnapshot) {
     guard let scene else { return }
     var seen = Set<UInt32>()
