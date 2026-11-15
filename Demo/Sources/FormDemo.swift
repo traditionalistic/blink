@@ -31,44 +31,16 @@ struct SwitchIsland: UIViewRepresentable {
   }
 }
 
-/// UITextField острова (спек §1: ввод текста — остров). Пока пользователь печатает, текст поля — его: update не
-/// перетирает набранное значением из состояния, которое на ход UIActor позади.
-final class BlinkTextField: UITextField {
-  var onChange: (@UIActor (String) -> Void)?
-}
-
-struct TextFieldIsland: UIViewRepresentable {
-  let text: String
-  let placeholder: String
-  let id: String
-  let onChange: @UIActor (String) -> Void
-
-  @MainActor func makeUIView() -> BlinkTextField {
-    let f = BlinkTextField()
-    f.borderStyle = .roundedRect
-    f.autocorrectionType = .no
-    f.addAction(UIAction { [weak f] _ in
-      guard let f, let change = f.onChange else { return }
-      let t = f.text ?? ""
-      Task { @UIActor in change(t) }
-    }, for: .editingChanged)
-    return f
-  }
-
-  @MainActor func updateUIView(_ f: BlinkTextField) {
-    f.onChange = onChange
-    f.placeholder = placeholder
-    f.accessibilityIdentifier = id
-    if f.text != text, !f.isFirstResponder { f.text = text }
-  }
-}
-
 /// Шапка под оверлеем, под ней ScrollView: заголовок (trait header), поле имени, приветствие, дюжина строк «название +
-/// переключатель», счётчик включённых и поле «Комментарий» внизу (клавиатура). Острова едут вместе с контентом
-/// скролла — лежат в его UIScrollView. Заголовок — стиль .title: растёт с Dynamic Type; в RTL переключатели слева.
+/// переключатель», счётчик включённых и поле «Комментарий» внизу (клавиатура). Поля — библиотечные TextField (план 25):
+/// имя — однострочное, комментарий растёт до пяти строк, дальше прокручивается внутри; автоисправление выключено
+/// на всей форме — признак наследуется окружением. Острова (поля, переключатели) едут вместе с контентом скролла —
+/// лежат в его UIScrollView. Заголовок — стиль .title: растёт с Dynamic Type; в RTL переключатели слева.
 struct FormScreen: View {
   static let titles = ["Уведомления", "Звук", "Тёмная тема", "Геолокация", "Автообновление", "Сотовые данные",
                        "Bluetooth", "Синхронизация", "Резервная копия", "Аналитика", "Подсказки", "Жесты"]
+  static let fieldInsets = Insets(top: 12, leading: 12, bottom: 12, trailing: 12)
+  static let fieldFill = RGBA(r: 0.17, g: 0.17, b: 0.21)
   @State private var enabled: Set<Int> = [0]
   @State private var name = ""
   @State private var comment = ""
@@ -79,7 +51,11 @@ struct FormScreen: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           Text("Настройки").font(.system(.title, weight: 700)).accessibilityAddTraits(.header)
-          TextFieldIsland(text: name, placeholder: "Имя", id: "name-field") { name = $0 }.frame(height: 44)
+          TextField("Имя", text: $name)
+            .textContentType(.name)
+            .padding(FormScreen.fieldInsets)
+            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .accessibilityIdentifier("name-field")
           Text(name.isEmpty ? "Имя не задано" : "Привет, \(name)!")
           ForEach(0..<FormScreen.titles.count) { i in
             HStack(spacing: 12) {
@@ -93,9 +69,14 @@ struct FormScreen: View {
           }
           Text("Включено: \(enabled.count)")
           // Поле в самом низу формы (решение 6 плана 10): клавиатура его не закрывает — скролл выезжает, корень укорачивается.
-          TextFieldIsland(text: comment, placeholder: "Комментарий", id: "comment-field") { comment = $0 }.frame(height: 44)
+          TextField("Комментарий", text: $comment, axis: .vertical)
+            .lineLimit(1...5)
+            .padding(FormScreen.fieldInsets)
+            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .accessibilityIdentifier("comment-field")
         }
         .padding(16)
+        .autocorrectionDisabled()
       }
     }
     .foregroundColor(RGBA(r: 0.92, g: 0.92, b: 0.95))
