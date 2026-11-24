@@ -33,10 +33,11 @@ struct SwitchIsland: UIViewRepresentable {
 
 /// Шапка под оверлеем, под ней ScrollView: заголовок (trait header), поле имени, приветствие, дюжина строк «название +
 /// переключатель», счётчик включённых и поле «Комментарий» внизу (клавиатура). Поля — библиотечные TextField (план 25):
-/// имя — однострочное, комментарий растёт до пяти строк, дальше прокручивается внутри; автоисправление выключено
+/// имя — однострочное, комментарий растёт до 13 строк, дальше прокручивается внутри; автоисправление выключено
 /// на всей форме — признак наследуется окружением. Острова (поля, переключатели) едут вместе с контентом скролла —
 /// лежат в его UIScrollView. Заголовок — стиль .title: растёт с Dynamic Type; в RTL переключатели слева.
 struct FormScreen: View {
+  private enum Field: Hashable { case name, password }
   static let titles = ["Уведомления", "Звук", "Тёмная тема", "Геолокация", "Автообновление", "Сотовые данные",
                        "Bluetooth", "Синхронизация", "Резервная копия", "Аналитика", "Подсказки", "Жесты"]
   static let fieldInsets = Insets(top: 12, leading: 12, bottom: 12, trailing: 12)
@@ -44,6 +45,9 @@ struct FormScreen: View {
   @State private var enabled: Set<Int> = [0]
   @State private var name = ""
   @State private var comment = ""
+  @State private var password = ""
+  @State private var notes = ""
+  @FocusState private var focus: Field?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -53,10 +57,21 @@ struct FormScreen: View {
           Text("Настройки").font(.system(.title, weight: 700)).accessibilityAddTraits(.header)
           TextField("Имя", text: $name)
             .textContentType(.name)
+            .submitLabel(.next)
+            .focused($focus, equals: .name)
+            .onSubmit { focus = .password }
             .padding(FormScreen.fieldInsets)
             .background(FormScreen.fieldFill, cornerRadius: 10)
             .accessibilityIdentifier("name-field")
           Text(name.isEmpty ? "Имя не задано" : "Привет, \(name)!")
+          SecureField("Пароль", text: $password)
+            .textContentType(.password)
+            .submitLabel(.done)
+            .focused($focus, equals: .password)
+            .onSubmit { focus = nil }
+            .padding(FormScreen.fieldInsets)
+            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .accessibilityIdentifier("password-field")
           ForEach(0..<FormScreen.titles.count) { i in
             HStack(spacing: 12) {
               Text(FormScreen.titles[i]).flexGrow(1)
@@ -68,9 +83,14 @@ struct FormScreen: View {
             .frame(minHeight: 52)   // подпись, перенесённая на крупном тексте, растит строку
           }
           Text("Включено: \(enabled.count)")
+          TextEditor(text: $notes)
+            .frame(height: 100)
+            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .accessibilityLabel("Заметки")
+            .accessibilityIdentifier("notes-editor")
           // Поле в самом низу формы (решение 6 плана 10): клавиатура его не закрывает — скролл выезжает, корень укорачивается.
           TextField("Комментарий", text: $comment, axis: .vertical)
-            .lineLimit(1...5)
+            .lineLimit(1...13)
             .padding(FormScreen.fieldInsets)
             .background(FormScreen.fieldFill, cornerRadius: 10)
             .accessibilityIdentifier("comment-field")

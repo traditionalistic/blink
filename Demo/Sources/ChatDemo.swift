@@ -355,54 +355,6 @@ struct TypingDots: View {
   }
 }
 
-/// Остров композера (решение 6 плана 16): `UITextView`, сам себе delegate (как `BlinkTextField` — сам себе цель
-/// action). Изменение уходит `onChange` замыканием из последнего `updateUIView` (поле могло пересобраться с новым), и
-/// сразу же `BlinkIsland.invalidateSize` — не дожидаясь круга через UIActor и обратно, иначе поле дёргалось бы кадром
-/// позже набора.
-final class BlinkTextView: UITextView, UITextViewDelegate {
-  var onChange: (@UIActor (String) -> Void)?
-
-  func textViewDidChange(_ textView: UITextView) {
-    if let change = onChange {
-      let t = textView.text ?? ""
-      Task { @UIActor in change(t) }
-    }
-    BlinkIsland.invalidateSize(textView)
-  }
-}
-
-struct ChatTextView: UIViewRepresentable {
-  let text: String
-  let onChange: @UIActor (String) -> Void
-
-  @MainActor func makeUIView() -> BlinkTextView {
-    let v = BlinkTextView()
-    v.delegate = v
-    v.backgroundColor = .clear
-    v.font = .preferredFont(forTextStyle: .body)
-    v.isScrollEnabled = false
-    v.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
-    return v
-  }
-
-  @MainActor func updateUIView(_ v: BlinkTextView) {
-    v.onChange = onChange
-    v.accessibilityIdentifier = "chat-field"
-    if v.text != text, !v.isFirstResponder || text.isEmpty { v.text = text }
-  }
-
-  /// Растёт до 5 строк, дальше — прокрутка внутри (решение 6 плана 16): высота — `sizeThatFits` на предложенной
-  /// ширине, зажатая пятью строками текста; `isScrollEnabled` включается тем же порогом.
-  @MainActor func sizeThatFits(_ p: SIMD2<Float>, uiView v: BlinkTextView) -> SIMD2<Float>? {
-    let w = CGFloat(p.x)
-    let fit = v.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
-    let lineHeight = v.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
-    let maxHeight = lineHeight * 5 + v.textContainerInset.top + v.textContainerInset.bottom
-    v.isScrollEnabled = fit.height > maxHeight + 0.5
-    return SIMD2(p.x, Float(min(fit.height, maxHeight)))
-  }
-}
-
 /// Входящие ленты и «печатает…»: таймер ведёт ChatDemo (останавливается вместе со сценой), экран подписывается
 /// на onAppear (решение 10 плана 14).
 @UIActor final class ChatFeed {
@@ -504,6 +456,7 @@ struct ChatScreen: View {
   @State private var videoPlaying = false
   @State private var loading = false
   @State private var draft = ""
+  @FocusState private var composing: Bool
   @State private var atBottom = true
   @State private var scroller = ScrollController()
   @State private var typing = false
@@ -730,7 +683,7 @@ struct ChatScreen: View {
     .frame(width: 40, height: 40)
   }
 
-  /// Композер (решение 6 плана 16): полоса ответа над ним, если есть `replyTo`; поле — растущий `ChatTextView`, кроме
+  /// Композер (решение 6 плана 16): полоса ответа над ним, если есть `replyTo`; поле — вертикальный `TextField`, кроме
   /// записи (тогда — «● 0:03 ← отмена»); справа — «↑» c текстом или 🎤 без него. Круглые кнопки — стекло (решение 5
   /// плана 20): «↑» — с синим тоном отправки, 🎤 при записи — с красным. iPad: композер идёт за отстыкованной
   /// клавиатурой (`keyboardLayoutGuide` host'а, решение 4 плана 20), плавающая его не поднимает — проверка на
@@ -745,10 +698,16 @@ struct ChatScreen: View {
           // Остров всегда над Metal (§11): под меню — приглушён, под просмотром фото — прозрачность 0 (M2 финальной
           // волны плана 16), иначе набранный текст и каретка висели бы поверх чёрного просмотра. Опасити 0 выводит
           // остров из кадра: host прячет view (`isHidden`) — касаний он тоже не берёт.
-          ChatTextView(text: draft) { draft = $0 }
+          TextField("", text: $draft, axis: .vertical)
+            .lineLimit(1...5)
+            .focused($composing)
+            .foregroundColor(palette.text)
+            .padding(Insets(top: 8, leading: 9, bottom: 8, trailing: 9))
             .frame(minHeight: 36)
             .opacity(viewingPhoto != nil || profileOpen ? 0 : (menu == nil ? 1 : 0.35))
             .flexGrow(1)
+            .accessibilityLabel("Сообщение")
+            .accessibilityIdentifier("chat-field")
         }
         trailingButton
       }
@@ -793,7 +752,7 @@ struct ChatScreen: View {
       ZStack { Text("↑").font(Font(size: 18, weight: 700)) }
         .frame(width: 36, height: 36)
         .glassEffect(.regular.tint(RGBA(r: 0.23, g: 0.48, b: 0.96, a: 0.75)))
-        .onTapGesture { send() }
+        .onTapGesture(submitting: $composing, clearingText: true, perform: send)
         .accessibilityLabel("Отправить")
         .accessibilityIdentifier("chat-send")   // решение 7 плана 18
     }
@@ -901,27 +860,20 @@ struct ChatScreen: View {
     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = ChatMenu(message: m, frame: f, composerTop: top) }
   }
 
-  /// Просмотр фото (M2 финальной волны плана 16): скрытое под ним поле отдаёт клавиатуру — иначе она закрывала бы низ
-  /// просмотра, а набор шёл бы в невидимое поле. Острова вне кадра `updateUIView` не получают, поэтому — через UIKit.
+  /// Просмотр фото (M2 финальной волны плана 16): композер отдаёт фокус при открытии просмотра.
   private func openPhoto(_ m: ChatMessage) {
     viewingPhoto = m
-    resignKeyboard()
+    composing = false
   }
 
   /// Профиль (решение 5 плана 19): поле под ним скрыто, как под просмотром фото, — клавиатуру тоже отдаёт.
   private func openProfile() {
     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { profileOpen = true }
-    resignKeyboard()
+    composing = false
   }
 
   private func closeProfile() {
     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { profileOpen = false }
-  }
-
-  private func resignKeyboard() {
-    Task { @MainActor in
-      UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
   }
 
   private func closeMenu() {
@@ -941,12 +893,11 @@ struct ChatScreen: View {
     }
   }
 
-  private func send() {
-    let t = draft.trimmingCharacters(in: .whitespaces)
+  private func send(_ submitted: String) {
+    let t = submitted.trimmingCharacters(in: .whitespaces)
     guard !t.isEmpty else { return }
     // Под анимацией (решение 5 плана 19): у низа прижатая лента въезжает вверх на высоту нового, оно проявляется.
     model.append(t)
-    draft = ""
     replyTo = nil
     scroller.scrollTo(edge: .bottom, animated: false)   // сразу к низу и прижатие: новое сообщение встанет внизу
   }
