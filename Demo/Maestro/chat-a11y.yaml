@@ -51,3 +51,12 @@ appId: dev.blink.BlinkDemo
     visible: "Проверка a11y-идентификаторов.*"
     timeout: 5000
 - takeScreenshot: chat-a11y-bottom
+# После отправки клавиатура остаётся открытой. Следующий черновик набирается без повторного тапа по полю.
+- tapOn:
+    id: "chat-field"
+- inputText: "Первый черновик"
+- tapOn:
+    id: "chat-send"
+- assertVisible: "Первый черновик.*"
+- inputText: "Следующий черновик"
+- assertVisible: "Следующий черновик"
