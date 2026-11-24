@@ -66,7 +66,15 @@ private struct Form: View {
   /// Composition завершилась, строка документа та же: отложенный patch — сейчас.
   func unmark() {
     composing = false
-    if let c = session.resume(composing: false) { write(c) }
+    if let c = session.resume(document: text, composing: false) { write(c) }
+  }
+  /// IME заменил marked text строкой s (кандидат, insertText) — порядок UIKit: сперва выделение (composition уже
+  /// кончилась), потом правка, которая читает документ, каким он стал к этому времени.
+  func commit(_ s: String) {
+    text = s
+    composing = false
+    if let c = session.resume(document: text, composing: false) { write(c) }
+    session.edited(text)
   }
   private func write(_ c: TextFieldContent) {
     guard let t = session.patch(c, document: text) else { return }
@@ -98,6 +106,8 @@ enum FieldStep: Sendable {
   case compose(String)
   /// main: composition завершилась (unmark), строка документа та же.
   case unmark
+  /// main: composition завершилась другой строкой; выделение — раньше правки.
+  case commit(String)
 }
 
 struct FieldScenario: Sendable, CustomTestStringConvertible {
@@ -162,6 +172,14 @@ private let scenarios: [FieldScenario] = [
                 steps: [.compose("に"), .sync, .deliver(1), .compose("日本"), .unmark, .document("日本"), .sync,
                         .deliver(2)],
                 document: "日本", model: "日本", writes: 0),
+  FieldScenario(name: "a commit that changes the string keeps UIKit's result over a pending echo",
+                steps: [.type("he"), .sync, .deliver(1), .compose("heni"), .sync, .deliver(2), .commit("heX"),
+                        .document("heX"), .sync, .deliver(3)],
+                document: "heX", model: "heX", writes: 0),
+  FieldScenario(name: "a replacement pending in composition still wins over a changing commit",
+                steps: [.type("he"), .sync, .deliver(1), .compose("heni"), .write("preset"), .rebuild, .sync,
+                        .deliver(2), .commit("heX"), .document("preset"), .sync, .deliver(3)],
+                document: "preset", model: "preset", writes: 1),
   FieldScenario(name: "edit reaches the model before an ordinary tap",
                 steps: [.type("hello"), .tap, .sync, .deliver(1)], document: "hello", model: "hello", writes: 0,
                 taps: ["hello"]),
@@ -224,6 +242,9 @@ private let scenarios: [FieldScenario] = [
       typed = true
     case .unmark:
       doc.unmark()
+    case .commit(let s):
+      doc.commit(s)
+      typed = true
     }
   }
   let (model, taps) = await Task { @UIActor in (draft.text, draft.taps) }.value

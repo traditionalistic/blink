@@ -41,10 +41,10 @@ extension NativeTextInput {
     if let t = session.patch(c, document: document) { replace(with: t) }
   }
 
-  /// Composition могла кончиться (правка, выделение, конец редактирования): отложенный patch — сейчас; размер —
-  /// заново, host мерил документ до него.
+  /// Composition могла кончиться (правка, выделение, конец редактирования): отложенный patch — сейчас, после
+  /// документа, каким его оставил UIKit (session.resume); размер — заново, host мерил документ до patch'а.
   func settle() {
-    guard let c = session.resume(composing: isComposing) else { return }
+    guard let c = session.resume(document: document, composing: isComposing) else { return }
     receive(c)
     BlinkIsland.invalidateSize(self)
   }

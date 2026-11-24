@@ -102,9 +102,11 @@ extension HostKeyboardTests {
   }
 
   /// Marked text (план 25): эхо правки с marked text документ не трогает; программная замена во время composition
-  /// ждёт её конца и ложится один раз на unmark. Teardown с marked text: фокус снят, а набранное — уже в модели (правка
-  /// несёт строку вместе с marked text). Что настоящий IME или автоисправление дописывают при уходе фокуса, здесь не
-  /// видно: программный marked text resign не завершает — это проверка на устройстве.
+  /// ждёт её конца и ложится один раз на unmark. Commit, сменивший строку (UIKit сообщает о выделении раньше правки),
+  /// остаётся, хотя эхо прежней marked-правки отложено; отложенная замена побеждает и его. Teardown с marked text:
+  /// фокус снят, а набранное — уже в модели (правка несёт строку вместе с marked text). Что настоящий IME или
+  /// автоисправление дописывают при уходе фокуса, здесь не видно: программный marked text resign не завершает —
+  /// это проверка на устройстве.
   @Test(arguments: [false, true]) func markedTextDefersReplacementUntilCompositionEnds(vertical: Bool) async throws {
     let draft = await Task { @UIActor in Draft(.plain) }.value
     let (window, view, scene, loop) = try await windowed { $0.setContent(Focused(draft: draft, vertical: vertical)) }
@@ -122,12 +124,30 @@ extension HostKeyboardTests {
     field.unmarkText()
     #expect(field.markedTextRange == nil && text(field) == "preset")
     #expect(await eventually { draft.text == "preset" })
+    // Commit другой строкой (insertText поверх marked text), пока эхо marked-правки отложено: остаётся результат UIKit.
     try select(field, 6..<6)
+    field.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+    #expect(await eventually { draft.text == "presetni" })
+    #expect(await caughtUp(view, scene))
+    field.insertText("X")
+    #expect(field.markedTextRange == nil && text(field) == "presetX")
+    #expect(await eventually { draft.text == "presetX" })
+    // Настоящая замена, отложенная в composition, побеждает и такой commit.
+    field.setMarkedText("yo", selectedRange: NSRange(location: 2, length: 0))
+    #expect(await eventually { draft.text == "presetXyo" })
+    await replace("other", draft, scene, vertical: vertical)
+    #expect(await caughtUp(view, scene))
+    #expect(field.markedTextRange != nil && text(field) == "presetXyo")
+    field.insertText("Z")
+    #expect(field.markedTextRange == nil && text(field) == "other")
+    #expect(await caughtUp(view, scene))
+    #expect(await Task { @UIActor in draft.text }.value == "other" && text(field) == "other")
+    try select(field, 5..<5)
     field.setMarkedText("x", selectedRange: NSRange(location: 1, length: 0))
-    #expect(await eventually { draft.text == "presetx" })
+    #expect(await eventually { draft.text == "otherx" })
     view.detach()
     #expect(!field.isFirstResponder)
-    #expect(await Task { @UIActor in draft.text }.value == "presetx")
+    #expect(await Task { @UIActor in draft.text }.value == "otherx")
   }
 }
 

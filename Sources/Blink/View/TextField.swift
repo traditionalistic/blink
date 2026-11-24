@@ -203,6 +203,8 @@ struct TextFieldContent: _Island {
   private var generation: UInt64
   /// Patch, отложенный до конца composition (последний пришедший).
   private var pending: TextFieldContent?
+  /// Строка документа, какой сессия знает её последней: отправленная правкой или записанная patch'ем.
+  private var last = ""
 
   init(_ c: TextFieldContent) {
     Self.issued &+= 1
@@ -212,10 +214,12 @@ struct TextFieldContent: _Island {
     generation = c.generation
   }
 
-  /// Документ изменился (ввод, вставка, автоисправление): строка — в очередь сцены.
+  /// Документ изменился (ввод, вставка, автоисправление): строка — в очередь сцены. Та же, что сессия уже знает, —
+  /// не правка: уведомление UIKit после commit'а, записанного в resume, или unmark без смены строки.
   func edited(_ text: String) {
-    guard let scene else { return }
+    guard let scene, text != last else { return }
     seq &+= 1
+    last = text
     scene.dispatch(TextEdit(field: field, session: id, seq: seq, basis: generation, text: text))
   }
 
@@ -229,7 +233,9 @@ struct TextFieldContent: _Island {
     } else if c.session == id ? c.seq != seq : seq != 0 {
       return nil
     }
-    return c.text == document ? nil : c.text
+    guard c.text != document else { return nil }
+    last = c.text
+    return c.text
   }
 
   /// Пришёл patch. Идёт composition (marked text, Writing Tools) — отложить его целиком, последний: ради эха документ и
@@ -244,11 +250,14 @@ struct TextFieldContent: _Island {
   }
 
   /// Composition могла кончиться (unmark, смена выделения, конец редактирования — строка при этом могла не смениться):
-  /// отложенный patch — один раз; его эхо по-прежнему ограничено номером правки (patch). Без отложенного остаётся
-  /// результат UIKit.
-  func resume(composing: Bool) -> TextFieldContent? {
+  /// отложенный patch — один раз; его эхо по-прежнему ограничено номером правки (patch). Документ сперва уходит
+  /// правкой: commit, сменивший строку, UIKit объявляет выделением раньше правки — без этого эхо прежней marked-правки
+  /// сочлось бы последним и вернуло старую строку поверх commit'а. Без отложенной замены остаётся результат UIKit;
+  /// отложенная (новое поколение) побеждает commit. document читается, только когда есть отложенный.
+  func resume(document: @autoclosure () -> String, composing: Bool) -> TextFieldContent? {
     guard !composing, let c = pending else { return nil }
     pending = nil
+    edited(document())
     return c
   }
 
