@@ -47,7 +47,7 @@ private struct Form: View {
 /// Держит очередь UIActor (своя DispatchSerialQueue, не общий пул), пока main не откроет gate: всё, что main поставит
 /// в неё до этого, разберётся после. Ожидание — опросом, не семафором: семафор, который отпускает поток ниже по QoS,
 /// Thread Performance Checker отмечает как инверсию приоритетов.
-@UIActor private func hold(_ gate: borrowing Atomic<Bool>) { while !gate.load(ordering: .acquiring) {} }
+@UIActor func hold(_ gate: borrowing Atomic<Bool>) { while !gate.load(ordering: .acquiring) {} }
 
 /// Нативный документ сценария: строка вместо UITextField поверх той же сессии. composing — идёт marked text: patch
 /// откладывается сессией, как у UITextField/UITextView.

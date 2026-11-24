@@ -52,8 +52,7 @@ final class BlinkAccessibilityElement: UIAccessibilityElement {
           !live || scene.source.hasTapTarget(id) else { return false }
     let f = accessibilityFrameInContainerSpace
     let centre = container.convert(CGPoint(x: f.midX, y: f.midY), to: host)
-    scene.dispatch(GestureEvent(kind: kind, target: id, location: SIMD2(Float(centre.x), Float(centre.y))))
-    return true
+    return host.activate(kind, target: id, at: centre)
   }
 
   override func accessibilityPerformEscape() -> Bool {
@@ -138,6 +137,13 @@ extension BlinkHostView {
         entry = v
       case .island:
         guard let v = islandViews[UInt32(bitPattern: item.index)]?.view else { continue }
+        if v is NativeTextInput {
+          v.accessibilityIdentifier = item.props.identifier.isEmpty ? nil : item.props.identifier
+          v.accessibilityLabel = item.props.label.isEmpty ? nil : item.props.label
+          v.accessibilityHint = item.props.hint.isEmpty ? nil : item.props.hint
+          entry = v
+          break
+        }
         if v.accessibilityIdentifier == nil, !item.props.identifier.isEmpty { v.accessibilityIdentifier = item.props.identifier }
         // Подпись и подсказка модификатора над островом (план 25, finishRecord) — его view; заданное модификатором
         // главнее подписи из UIKit-кода. ponytail: снятый модификатор подпись не снимает, как и id.

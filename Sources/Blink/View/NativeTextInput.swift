@@ -24,6 +24,7 @@ import UIKit
   var textContentType: UITextContentType! { get set }
   var autocapitalizationType: UITextAutocapitalizationType { get set }
   var autocorrectionType: UITextAutocorrectionType { get set }
+  var returnKeyType: UIReturnKeyType { get set }
 }
 
 extension NativeTextInput {
@@ -31,40 +32,110 @@ extension NativeTextInput {
 
   /// Patch с UIActor. Во время composition — отложен целиком (session.admit): ни текста, ни выделения, ни стиля ради
   /// эха. Иначе — настройка, если сменилась, и текст, если patch его меняет (равный не пишется — выделение цело).
-  func receive(_ c: TextFieldContent) {
-    guard let c = session.admit(c, composing: isComposing) else { return }
-    if applied != c.setup {
+  @discardableResult func receive(_ c: TextFieldContent) -> Bool {
+    session.focus = c.focus
+    session.tracksSelection = c.tracksSelection
+    guard let c = session.admit(c, composing: isComposing) else { return false }
+    let configured = applied != c.setup
+    if configured {
       configureStyle(c.setup)
       configure(c.setup)
       applied = c.setup
     }
-    if let t = session.patch(c, document: document) { replace(with: t) }
+    guard session.accepts(c) else { return configured }
+    session.writing = true
+    defer { session.writing = false }
+    let replacement = session.patch(c, document: document)
+    if let replacement { replace(with: replacement) }
+    if let offsets = c.selection, offsets != selectedOffsets { select(offsets) }
+    if c.tracksSelection { session.rememberSelection(selectedOffsets) }
+    return configured || replacement != nil
   }
 
   /// Composition могла кончиться (правка, выделение, конец редактирования): отложенный patch — сейчас, после
   /// документа, каким его оставил UIKit (session.resume); размер — заново, host мерил документ до patch'а.
   func settle() {
-    guard let c = session.resume(document: document, composing: isComposing) else { return }
-    receive(c)
-    BlinkIsland.invalidateSize(self)
+    guard !session.writing, let c = session.resume(document: document, composing: isComposing,
+                                                   selection: session.tracksSelection ? selectedOffsets : nil)
+    else { return }
+    if receive(c) { BlinkIsland.invalidateSize(self) }
   }
 
   /// Документ — t; выделение остаётся на месте, зажатое в t по границам составных символов (эмодзи, суррогатные пары
   /// не режутся). Offsets UITextInput — UTF-16, как у NSString.
+  private var selectedOffsets: Range<Int>? {
+    guard let range = selectedTextRange else { return nil }
+    let start = offset(from: beginningOfDocument, to: range.start)
+    let end = offset(from: beginningOfDocument, to: range.end)
+    return start >= 0 && start <= end ? start..<end : nil
+  }
+
+  private func select(_ offsets: Range<Int>) {
+    guard let a = position(from: beginningOfDocument, offset: offsets.lowerBound),
+          let b = position(from: beginningOfDocument, offset: offsets.upperBound) else { return }
+    selectedTextRange = textRange(from: a, to: b)
+  }
+
   private func replace(with t: String) {
-    let old = selectedTextRange.map {
-      (offset(from: beginningOfDocument, to: $0.start), offset(from: beginningOfDocument, to: $0.end))
-    }
+    let old = selectedOffsets
     setDocument(t)
-    guard let (lo, hi) = old else { return }
+    guard let old else { return }
     let s = t as NSString
     func clamp(_ i: Int) -> Int {
       let i = min(max(i, 0), s.length)
       return i < s.length ? s.rangeOfComposedCharacterSequence(at: i).location : i
     }
-    guard let a = position(from: beginningOfDocument, offset: clamp(lo)),
-          let b = position(from: beginningOfDocument, offset: clamp(hi)) else { return }
-    selectedTextRange = textRange(from: a, to: b)
+    select(clamp(old.lowerBound)..<clamp(old.upperBound))
+  }
+
+  func documentChanged() {
+    guard !session.writing else { return }
+    session.edited(document, selection: session.tracksSelection ? selectedOffsets : nil)
+  }
+
+  func selectionChanged() {
+    if session.tracksSelection { documentChanged() }
+    settle()
+  }
+
+  func activate(_ descriptor: SubmitActivation, gesture: UInt32) {
+    guard session.targets(descriptor) else { return }
+    if markedTextRange != nil { unmarkText() }
+    guard !isComposing else { return }
+    settle()
+    documentChanged()
+    guard session.activate(descriptor, gesture: gesture), descriptor.clears else { return }
+    session.writing = true
+    let changed = !document.isEmpty
+    if changed { setDocument("") }
+    if selectedOffsets != 0..<0 { select(0..<0) }
+    session.writing = false
+    if changed, applied?.kind == .vertical { BlinkIsland.invalidateSize(self) }
+  }
+
+  func refreshFocus() {
+    guard let scene = session.scene, !session.focus.isEmpty else { return }
+    let requests = session.focus.filter { session.handledFocus[$0.target.id] != $0.revision }
+    guard !requests.isEmpty else { return }
+    var desired: FocusRequest?
+    for request in requests where request.wanted {
+      let match = scene.islands.focusTarget(request.target.id)
+      guard let island = match.island,
+            (scene.islands.entry(island)?.content as? TextFieldContent)?.field == session.field else { continue }
+      #if DEBUG
+      if match.ambiguous { print("Blink FocusState: multiple candidates, focusing the first") }
+      #endif
+      desired = request
+      break
+    }
+    if desired != nil {
+      guard window != nil, !isHidden, !bounds.isEmpty, isUserInteractionEnabled else { return }
+      if isFirstResponder { session.focused(true) }
+      else if !becomeFirstResponder() { return }
+    } else if isFirstResponder, requests.contains(where: { !$0.wanted && $0.revision != 0 }) {
+      if !resignFirstResponder() { return }
+    }
+    for request in requests { session.handledFocus[request.target.id] = request.revision }
   }
 
   /// Стиль и признаки ввода из окружения. Шрифт — тот же CTFont, что у Text (FontTable), Dynamic Type уже в его размере;
@@ -83,6 +154,7 @@ extension NativeTextInput {
     autocapitalizationType = s.traits.autocapitalization.flatMap { UITextAutocapitalizationType(rawValue: $0.raw) }
       ?? .sentences
     autocorrectionType = s.traits.autocorrectionDisabled ? .no : .default
+    returnKeyType = s.traits.returnKey.flatMap { UIReturnKeyType(rawValue: $0.rawValue) } ?? .default
   }
 }
 
@@ -114,7 +186,7 @@ final class NativeTextField: UITextField, NativeTextInput, UITextFieldDelegate {
     delegate = self
     addAction(UIAction(identifier: Self.editAction) { [weak self] _ in
       guard let self else { return }
-      session.edited(document)
+      documentChanged()
       settle()
     }, for: .editingChanged)
   }
@@ -128,7 +200,7 @@ final class NativeTextField: UITextField, NativeTextInput, UITextFieldDelegate {
     isSecureTextEntry = s.kind == .secure
     attributedPlaceholder = NSAttributedString(string: s.prompt ?? s.title,
                                                attributes: [.foregroundColor: s.placeholderColor])
-    titleLabel = s.prompt == nil || s.title.isEmpty ? nil : s.title
+    titleLabel = s.title.isEmpty ? nil : s.title
   }
 
   /// `.accessibilityLabel` поля host кладёт сюда же; без неё — заголовок.
@@ -143,8 +215,16 @@ final class NativeTextField: UITextField, NativeTextInput, UITextFieldDelegate {
     return SIMD2(width, Float(h.rounded(.up)))
   }
 
-  func textFieldDidChangeSelection(_ textField: UITextField) { settle() }
-  func textFieldDidEndEditing(_ textField: UITextField) { settle() }
+  override func didMoveToWindow() { super.didMoveToWindow(); refreshFocus() }
+  func textFieldDidChangeSelection(_ textField: UITextField) { selectionChanged() }
+  func textFieldDidBeginEditing(_ textField: UITextField) { session.focused(true) }
+  func textFieldDidEndEditing(_ textField: UITextField) { settle(); session.focused(false) }
+  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    guard !isComposing else { return true }
+    documentChanged()
+    session.submit()
+    return true
+  }
 
   /// Фокус — первым: уходя, UIKit может дописать документ (принять автоисправление, завершить marked text) — эта
   /// правка ещё уходит живому владельцу. Затем сессия молчит, действие и delegate сняты.
@@ -235,7 +315,11 @@ final class NativeTextView: UITextView, NativeTextInput, UITextViewDelegate {
     let insets = textContainerInset.top + textContainerInset.bottom
     let limits = applied?.lines
     let lo = px(line * CGFloat(limits?.min ?? 1) + insets)
-    let hi = limits.map { px(line * CGFloat($0.max) + insets) } ?? .infinity
+    var hi = limits.map { px(line * CGFloat($0.max) + insets) } ?? .infinity
+    if let limits, content > hi, abs(textContainer.size.width - CGFloat(width)) <= 1 / scale,
+       let cap = lineCap(limits.max) {
+      hi = max(lo, px(cap + insets))
+    }
     let scrolls = content > hi
     if isScrollEnabled != scrolls {
       isScrollEnabled = scrolls
@@ -244,14 +328,31 @@ final class NativeTextView: UITextView, NativeTextInput, UITextViewDelegate {
     return SIMD2(width, Float(min(max(content, lo), hi)))
   }
 
+  private func lineCap(_ limit: Int) -> CGFloat? {
+    guard let manager = textLayoutManager else { return nil }
+    var remaining = limit
+    var bottom: CGFloat = 0
+    manager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout, .ensuresExtraLineFragment]) { fragment in
+      for line in fragment.textLineFragments {
+        remaining -= 1
+        bottom = fragment.layoutFragmentFrame.minY + line.typographicBounds.maxY
+        if remaining == 0 { return false }
+      }
+      return true
+    }
+    return remaining == 0 && bottom > 0 ? bottom : nil
+  }
+
   func textViewDidChange(_ textView: UITextView) {
-    session.edited(document)
+    documentChanged()
     showPlaceholder()
     if kind == .vertical { BlinkIsland.invalidateSize(self) }
     settle()
   }
-  func textViewDidChangeSelection(_ textView: UITextView) { settle() }
-  func textViewDidEndEditing(_ textView: UITextView) { settle() }
+  override func didMoveToWindow() { super.didMoveToWindow(); refreshFocus() }
+  func textViewDidChangeSelection(_ textView: UITextView) { selectionChanged() }
+  func textViewDidBeginEditing(_ textView: UITextView) { session.focused(true) }
+  func textViewDidEndEditing(_ textView: UITextView) { settle(); session.focused(false) }
   func textViewWritingToolsDidEnd(_ textView: UITextView) { settle() }
 
   /// Порядок — как у NativeTextField.dismantle.

@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import Synchronization
 import Testing
 import UIKit
 @testable import Blink
@@ -151,6 +152,192 @@ extension HostKeyboardTests {
   }
 }
 
+@UIActor private final class InputActions {
+  enum Field: Hashable { case first, second }
+  let draft = Draft(.plain)
+  var identity: FocusState<Field?>.Binding?
+  var secondFocus: FocusState<Bool>.Binding?
+  var selection: TextSelection?
+  var submitted: [String] = []
+}
+
+private struct FocusForm: View {
+  let actions: InputActions
+  var handler = "inner"
+  var blocking = false
+  var firstPresent = true
+  @FocusState private var identity: InputActions.Field?
+  @FocusState private var secondFocus: Bool
+
+  var body: some View {
+    actions.identity = $identity
+    actions.secondFocus = $secondFocus
+    return VStack(spacing: 0) {
+      if firstPresent {
+        TextField("First", text: actions.draft.binding,
+                  selection: Binding(get: { actions.selection }, set: { actions.selection = $0 }))
+          .focused($identity, equals: .first)
+          .submitLabel(.search)
+          .onSubmit { actions.submitted.append("\(handler):\(actions.draft.text)") }
+          .onSubmit(of: .search) { actions.submitted.append("search") }
+          .submitScope(blocking)
+          .onSubmit { actions.submitted.append("outer") }
+          .frame(height: 40)
+      }
+      TextField("Second", text: .constant(""), axis: .vertical)
+        .focused($identity, equals: .second)
+        .focused($secondFocus)
+        .onSubmit { actions.submitted.append("vertical") }
+        .frame(height: 40)
+    }
+  }
+}
+
+private struct SendForm: View {
+  let actions: InputActions
+  @FocusState private var field: Bool
+
+  var body: some View {
+    VStack(spacing: 0) {
+      TextField("Message", text: actions.draft.binding, axis: .vertical)
+        .focused($field)
+        .onSubmit { actions.submitted.append("return") }
+        .frame(height: 40)
+      Text("Send").frame(height: 40)
+        .onTapGesture(submitting: $field, clearingText: true) { actions.submitted.append($0) }
+        .accessibilityIdentifier("send")
+    }
+  }
+}
+
+extension HostKeyboardTests {
+  @Test func focusAndSelectionFollowTheLiveFieldAndSubmitScope() async throws {
+    let actions = await Task { @UIActor in InputActions() }.value
+    let (view, scene, loop) = try await host(size: SIMD2(300, 400)) { $0.setContent(FocusForm(actions: actions)) }
+    let islands = scene.source.snapshot.islands
+    let first = try #require(view.islandViews[islands[0].id]?.view as? NativeTextField)
+    let second = try #require(view.islandViews[islands[1].id]?.view as? NativeTextView)
+    first.inputView = UIView()
+    second.inputView = UIView()
+    let window = UIWindow(frame: view.frame)
+    defer { first.resignFirstResponder(); second.resignFirstResponder(); loop.stop(); window.isHidden = true }
+
+    await Task { @UIActor in actions.identity?.wrappedValue = .first }.value
+    #expect(await caughtUp(view, scene))
+    #expect(!first.isFirstResponder)
+    await Task { @UIActor in actions.identity?.wrappedValue = nil }.value
+    #expect(await caughtUp(view, scene))
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    #expect(!first.isFirstResponder)
+
+    view.removeFromSuperview()
+    await Task { @UIActor in actions.identity?.wrappedValue = .first }.value
+    #expect(await caughtUp(view, scene))
+    #expect(!first.isFirstResponder)
+    window.addSubview(view)
+    #expect(await eventuallyOnMain { first.isFirstResponder })
+    first.insertText("a😀b")
+    try select(first, 1..<3)
+    // Программная запись selectedTextRange может не вызвать delegate. Доставляем тот же callback, что от UIKit.
+    first.textFieldDidChangeSelection(first)
+    let selected = await eventually { actions.draft.text == "a😀b" && actions.selection?.offsets(in: "a😀b") == 1..<3 }
+    let observed = await Task { @UIActor in
+      "\(actions.draft.text.debugDescription), \(String(describing: actions.selection?.offsets(in: actions.draft.text)))"
+    }.value
+    let nativeSelection = try selection(first)
+    #expect(selected, "Model: \(observed), native: \(nativeSelection), tracking: \(first.session.tracksSelection)")
+    let invalid = String.Index(utf16Offset: 2, in: "a😀b")
+    await Task { @UIActor in
+      actions.selection = TextSelection(insertionPoint: invalid)
+      scene.setContent(FocusForm(actions: actions, handler: "fresh", blocking: true))
+    }.value
+    #expect(await caughtUp(view, scene))
+    #expect(try selection(first) == 1..<3)
+    #expect(first.returnKeyType == .search)
+    first.insertText("X")
+    _ = first.textFieldShouldReturn(first)
+    #expect(await eventually { actions.submitted == ["fresh:aXb"] })
+
+    await Task { @UIActor in actions.identity?.wrappedValue = .second }.value
+    #expect(await eventuallyOnMain { second.isFirstResponder && !first.isFirstResponder })
+    first.textFieldDidEndEditing(first)
+    second.insertText("\n")
+    #expect(await eventually { actions.identity?.wrappedValue == .second && actions.secondFocus?.wrappedValue == true })
+    #expect(await Task { @UIActor in actions.submitted }.value == ["fresh:aXb"])
+    await Task { @UIActor in actions.secondFocus?.wrappedValue = false }.value
+    #expect(await eventuallyOnMain { !second.isFirstResponder })
+    #expect(await eventually { actions.identity?.wrappedValue == nil })
+
+    #expect(focus(first))
+    #expect(await eventually { actions.identity?.wrappedValue == .first })
+    await Task { @UIActor in scene.setContent(FocusForm(actions: actions, firstPresent: false)) }.value
+    #expect(await eventually { actions.identity?.wrappedValue == nil })
+    #expect(await eventuallyOnMain { !first.isFirstResponder && first.superview == nil })
+  }
+
+  @Test func sendClearsImmediatelyAndKeepsTheNextDraftAcrossTwoActivations() async throws {
+    let actions = await Task { @UIActor in InputActions() }.value
+    let (window, view, scene, loop) = try await windowed { $0.setContent(SendForm(actions: actions)) }
+    let field = try input(view)
+    defer { field.resignFirstResponder(); loop.stop(); window.isHidden = true }
+    try #require(focus(field))
+    func sendElement() -> BlinkAccessibilityElement? {
+      view.accessibilityElements?.compactMap { $0 as? BlinkAccessibilityElement }
+        .first { $0.accessibilityIdentifier == "send" }
+    }
+    try #require(await eventuallyOnMain { sendElement() != nil })
+    let send = try #require(sendElement())
+    let frame = send.accessibilityFrameInContainerSpace
+    let old = try #require(scene.islands.entry(scene.source.snapshot.islands[0].id)?.content as? TextFieldContent)
+    let gate = Atomic(false)
+    let began = Atomic(false)
+    let held = Task { @UIActor in began.store(true, ordering: .releasing); hold(gate) }
+    defer { gate.store(true, ordering: .releasing) }
+    try #require(await eventuallyOnMain { began.load(ordering: .acquiring) })
+
+    field.insertText("hel")
+    field.setMarkedText("lo", selectedRange: NSRange(location: 2, length: 0))
+    try #require(field.markedTextRange != nil)
+    #expect(view.deliver(.tap, at: CGPoint(x: frame.midX, y: frame.midY)))
+    #expect(text(field).isEmpty && field.isFirstResponder && field.markedTextRange == nil)
+    field.insertText("x")
+    #expect(send.accessibilityActivate())
+    #expect(text(field).isEmpty && field.isFirstResponder)
+    field.insertText("y")
+    old._updateView(field)
+    #expect(text(field) == "y")
+
+    gate.store(true, ordering: .releasing)
+    await held.value
+    #expect(await eventually { actions.submitted == ["hello", "x"] && actions.draft.text == "y" })
+    #expect(await caughtUp(view, scene))
+    #expect(text(field) == "y" && field.isFirstResponder)
+
+    func patch() throws -> TextFieldContent {
+      try #require(scene.islands.entry(scene.source.snapshot.islands[0].id)?.content as? TextFieldContent)
+    }
+    #expect(send.accessibilityActivate())
+    #expect(await eventually { actions.submitted.last == "y" && actions.draft.text.isEmpty })
+    #expect(await caughtUp(view, scene))
+    let emptyA = try patch()
+    field.insertText("z")
+    #expect(send.accessibilityActivate())
+    #expect(await eventually { actions.submitted.last == "z" && actions.draft.text.isEmpty })
+    #expect(await caughtUp(view, scene))
+    let emptyB = try patch()
+    let acknowledgements = await Task { @UIActor in
+      emptyA.text.isEmpty && emptyB.text.isEmpty && emptyA.epoch < emptyB.epoch
+    }.value
+    #expect(acknowledgements)
+    field.insertText("next")
+    emptyB._updateView(field)
+    emptyA._updateView(field)
+    #expect(text(field) == "next")
+    #expect(await eventually { actions.draft.text == "next" })
+  }
+}
+
 private struct Growing: View {
   let draft: Draft
   var width: Float?
@@ -173,10 +360,14 @@ private struct Growing: View {
   func px(_ v: CGFloat) -> Float { Float((v * scale).rounded(.up) / scale) }
   func lines(_ n: Int) -> Float { px((tv.font?.lineHeight ?? 0) * CGFloat(n)) }
   #expect(await eventuallyOnMain { height() == lines(1) })
-  type(tv, "a\nb")
+  type(tv, "a\n")
   #expect(await eventuallyOnMain { height() == lines(2) } && !tv.isScrollEnabled)
+  type(tv, "a\nb\nc")
+  let threeLines = px(tv.sizeThatFits(CGSize(width: tv.bounds.width, height: .greatestFiniteMagnitude)).height)
+  #expect(await eventuallyOnMain { height() == threeLines } && !tv.isScrollEnabled)
   type(tv, "a\nb\nc\nd\ne")
-  #expect(await eventuallyOnMain { height() == lines(3) } && tv.isScrollEnabled)
+  let capped = await eventuallyOnMain { height().map { abs($0 - threeLines) <= Float(1 / scale) } == true }
+  #expect(capped && tv.isScrollEnabled, "Native height \(String(describing: height())) for three lines at \(threeLines)")
   type(tv, "a")
   #expect(await eventuallyOnMain { height() == lines(1) } && !tv.isScrollEnabled && tv.contentOffset == .zero)
   let words = String(repeating: "word ", count: 4)

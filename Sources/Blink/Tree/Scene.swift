@@ -14,6 +14,8 @@ private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 enum SceneEvent: Sendable {
   case gesture(GestureEvent)
   case edit(TextEdit)
+  case focus(TextFocusEvent)
+  case submit(TextSubmission)
 }
 
 /// Владелец дерева на UIActor. commit() — кадр UI-стадий: tick анимаций → build dirty-элементов → layout грязного →
@@ -692,6 +694,8 @@ enum SceneEvent: Sendable {
 
   /// Main (TextFieldSession, план 25): правка поля — в ту же очередь, что жесты. Строка снята на main до постановки.
   nonisolated func dispatch(_ e: TextEdit) { enqueue(.edit(e)) }
+  nonisolated func dispatch(_ e: TextFocusEvent) { enqueue(.focus(e)) }
+  nonisolated func dispatch(_ e: TextSubmission) { enqueue(.submit(e)) }
 
   private nonisolated func enqueue(_ e: SceneEvent) {
     let spawn = inbox.withLock { s -> Bool in
@@ -722,6 +726,8 @@ enum SceneEvent: Sendable {
       switch e {
       case .gesture(let g): handle(g)
       case .edit(let t): elements.fields[t.field]?.edited(t, in: self)
+      case .focus(let f): elements.fields[f.field]?.focused(f)
+      case .submit(let s): elements.fields[s.field]?.submit(s, in: self)
       }
     }
   }

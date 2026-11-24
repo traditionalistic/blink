@@ -11,6 +11,7 @@ struct TextInputTraits: Equatable, Sendable {
   var contentType: String?
   var autocapitalization: TextInputAutocapitalization?
   var autocorrectionDisabled = false
+  var returnKey: SubmitLabel?
 }
 
 /// Автокапитализация ввода, как `TextInputAutocapitalization` SwiftUI.
@@ -50,6 +51,10 @@ extension EnvironmentValues {
 }
 
 extension View {
+  public func submitLabel(_ label: SubmitLabel) -> _EnvironmentModifier<Self, SubmitLabel?> {
+    environment(\.textInputTraits.returnKey, label)
+  }
+
   public func textInputAutocapitalization(_ autocapitalization: TextInputAutocapitalization?)
     -> _EnvironmentModifier<Self, TextInputAutocapitalization?> {
     environment(\.textInputTraits.autocapitalization, autocapitalization)

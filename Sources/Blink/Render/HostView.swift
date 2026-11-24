@@ -755,10 +755,17 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       }
       let width = item.proposal.isFinite ? item.proposal : Float(bounds.width)
       var remeasure = slot.width != width
-      if slot.version != entry.version {
-        entry.content._updateView(slot.view)
+      let updated = slot.version != entry.version
+      let wasHidden = slot.view.isHidden
+      let wasInteractive = slot.view.isUserInteractionEnabled
+      if updated {
+        if let input = slot.view as? NativeTextInput, let content = entry.content as? TextFieldContent {
+          remeasure = input.receive(content) || remeasure
+        } else {
+          entry.content._updateView(slot.view)
+          remeasure = true
+        }
         slot.version = entry.version
-        remeasure = true
       }
       if container === self {
         let want = base + topIndex
@@ -788,16 +795,24 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
       }
       if remeasure { measure(item.id, entry.content, &slot, width: width, scene: scene) }
       islandViews[item.id] = slot
+      if updated || wasHidden || !wasInteractive && item.interactive {
+        (slot.view as? NativeTextInput)?.refreshFocus()
+      }
       seen.insert(item.id)
     }
     for (id, slot) in islandViews where !seen.contains(id) {
-      if scene.islands.entry(id) == nil {
+      if let entry = scene.islands.entry(id) {
+        slot.view.isHidden = true
+        if slot.version != entry.version, let input = slot.view as? NativeTextInput,
+           let content = entry.content as? TextFieldContent {
+          input.session.focus = content.focus
+          input.refreshFocus()
+        }
+      } else {
         slot.maker._dismantleView(slot.view)
         slot.view.removeFromSuperview()
         islandViews[id] = nil
         islandIDs[ObjectIdentifier(slot.view)] = nil
-      } else {
-        slot.view.isHidden = true
       }
     }
   }
@@ -907,8 +922,20 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// активация элемента accessibility зовут напрямую.
   @discardableResult
   func deliver(_ kind: GestureEvent.Kind, at p: CGPoint) -> Bool {
-    guard let scene, let id = target(kind.mask, at: p) else { return false }
-    scene.dispatch(GestureEvent(kind: kind, target: id, location: SIMD2(Float(p.x), Float(p.y))))
+    guard let id = target(kind.mask, at: p) else { return false }
+    return activate(kind, target: id, at: p)
+  }
+
+  func activate(_ kind: GestureEvent.Kind, target id: UInt32, at p: CGPoint) -> Bool {
+    guard let scene else { return false }
+    if kind == .tap, let activation = scene.islands.submitActivation(id) {
+      let match = scene.islands.focusTarget(activation.focus.id)
+      if !match.ambiguous, let island = match.island, let input = islandViews[island]?.view as? NativeTextInput {
+        input.activate(activation, gesture: id)
+      }
+    } else {
+      scene.dispatch(GestureEvent(kind: kind, target: id, location: SIMD2(Float(p.x), Float(p.y))))
+    }
     return true
   }
 

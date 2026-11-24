@@ -31,11 +31,13 @@ public final class IslandRegistry: Sendable {
 
   private struct State {
     var entries: [UInt32: Entry] = [:]
+    var submitActivations: [UInt32: SubmitActivation] = [:]
     var nextID: UInt32 = 0
     var version: UInt64 = 0
   }
 
   private let state = Mutex(State())
+  private let hasSubmitActivations = Atomic(false)
 
   public init() {}
 
@@ -43,6 +45,36 @@ public final class IslandRegistry: Sendable {
   public func entry(_ id: UInt32) -> Entry? { state.withLock { $0.entries[id] } }
 
   public var version: UInt64 { state.withLock { $0.version } }
+
+  func setSubmitActivation(_ activation: SubmitActivation?, for gesture: UInt32) {
+    state.withLock { s in
+      s.submitActivations[gesture] = activation
+      hasSubmitActivations.store(!s.submitActivations.isEmpty, ordering: .releasing)
+    }
+  }
+
+  func submitActivation(_ gesture: UInt32) -> SubmitActivation? {
+    guard hasSubmitActivations.load(ordering: .acquiring) else { return nil }
+    return state.withLock { $0.submitActivations[gesture] }
+  }
+
+  func focusTarget(_ id: UInt64) -> (island: UInt32?, ambiguous: Bool) {
+    state.withLock { s in
+      var first: UInt32?
+      var ambiguous = false
+      for (island, entry) in s.entries {
+        guard let field = entry.content as? TextFieldContent,
+              field.focus.contains(where: { $0.target.id == id }) else { continue }
+        if let previous = first {
+          first = min(previous, island)
+          ambiguous = true
+        } else {
+          first = island
+        }
+      }
+      return (first, ambiguous)
+    }
+  }
 
   /// Новый остров → его id. 0 и UInt32.max пропускаются: 0 — «нет», а max в payload ноды совпал бы с RenderTree.none.
   func add(_ content: any _Island) -> UInt32 {
