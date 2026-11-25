@@ -1,4 +1,5 @@
 import Blink
+import Observation
 import UIKit
 
 struct ChatNavigationActions: Sendable {
@@ -199,7 +200,7 @@ private struct ChatDetailsScreen: View {
   }
 }
 
-private struct InboxConversation {
+private struct InboxConversation: Identifiable, Sendable {
   let id: Int
   let name: String
   let isDirect: Bool
@@ -207,99 +208,128 @@ private struct InboxConversation {
   var inRequests = false
 }
 
-@MainActor private final class ChatInboxController: UITableViewController {
-  private var rows: [InboxConversation]
-  private let open: (Int) -> Void
+@UIActor @Observable private final class ChatInboxModel {
+  var rows: [InboxConversation]
+  var showsRequests = false
+
+  nonisolated init(rows: [InboxConversation]) { _rows = rows }
+
+  func update(_ id: Int, _ apply: (inout InboxConversation) -> Void) {
+    guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+    apply(&rows[index])
+  }
+}
+
+private struct ChatInboxScreen: View {
+  let model: ChatInboxModel
+  let open: @MainActor @Sendable (Int) -> Void
+  let confirmRemoval: @MainActor @Sendable (InboxConversation) -> Void
+  @State private var openRow: Int?
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    let palette = ChatPalette.of(colorScheme)
+    let rows = model.rows.filter { $0.inRequests == model.showsRequests }
+      .sorted { ($0.pinned ? 0 : 1, $0.id) < ($1.pinned ? 0 : 1, $1.id) }
+    List(rows, estimatedRowHeight: 72) { row in
+      HStack(spacing: 12) {
+        Image(systemName: row.pinned ? "pin.fill" : "bubble.left.fill")
+          .foregroundColor(palette.accent)
+          .frame(width: 28)
+          .accessibilityHidden()
+        VStack(alignment: .leading, spacing: 4) {
+          Text(row.name).font(.system(.body, weight: 600))
+          if row.pinned { Text("Закреплён").font(.system(.caption)).foregroundColor(palette.secondaryText) }
+        }
+        Spacer()
+        Image(systemName: "chevron.forward").foregroundColor(palette.secondaryText).accessibilityHidden()
+      }
+      .padding(Insets(top: 12, leading: 16, bottom: 12, trailing: 16))
+      .frame(minHeight: 72)
+      .background(palette.incoming)
+      .onTapGesture { Task { @MainActor in open(row.id) } }
+      .accessibilityLabel(row.name)
+      .accessibilityValue(row.pinned ? "Закреплён" : "")
+      .accessibilityIdentifier(row.id == 0 ? "chat-conversation" : "chat-conversation-\(row.id)")
+      .swipeActions(id: row.id, openRow: $openRow, allowsFullSwipe: false, actions: actions(for: row))
+      .padding(Insets(top: 1, leading: 16, bottom: 1, trailing: 16))
+    }
+    .onScrollPhaseChange { _, phase in if phase == .interacting { openRow = nil } }
+    .background(palette.background)
+    .foregroundColor(palette.text)
+    .onChange(of: model.showsRequests) { openRow = nil }
+  }
+
+  private func actions(for row: InboxConversation) -> [SwipeAction] {
+    var actions: [SwipeAction] = []
+    if !row.inRequests {
+      actions.append(SwipeAction(row.pinned ? "Открепить" : "Закрепить",
+                                 systemImage: row.pinned ? "pin.slash" : "pin",
+                                 tint: RGBA(r: 0.08, g: 0.34, b: 0.75)) {
+        model.update(row.id) { $0.pinned.toggle() }
+      })
+    }
+    if row.isDirect {
+      actions.append(SwipeAction(row.inRequests ? "Вернуть" : "В запросы", systemImage: "tray",
+                                 tint: RGBA(r: 0.31, g: 0.24, b: 0.61)) {
+        model.update(row.id) { $0.inRequests.toggle(); $0.pinned = false }
+      })
+    }
+    actions.append(SwipeAction("Удалить", systemImage: "trash", tint: RGBA(r: 0.73, g: 0.12, b: 0.18)) {
+      Task { @MainActor in confirmRemoval(row) }
+    })
+    return actions
+  }
+}
+
+@MainActor private final class ChatInboxController: BlinkScreenController {
+  private let model: ChatInboxModel
   private let remove: (Int) -> Void
   private let folders = UISegmentedControl(items: ["Чаты", "Запросы"])
+  private var folderUpdate: Task<Void, Never>?
 
-  init(rows: [InboxConversation], open: @escaping (Int) -> Void, remove: @escaping (Int) -> Void) {
-    self.rows = rows
-    self.open = open
+  init(rows: [InboxConversation], open: @escaping @MainActor @Sendable (Int) -> Void,
+       remove: @escaping (Int) -> Void) {
+    let scene = Scene(viewport: .zero)
+    let model = ChatInboxModel(rows: rows)
+    self.model = model
     self.remove = remove
-    super.init(style: .insetGrouped)
+    super.init(scene: scene)
     title = "Чаты"
+    edgesForExtendedLayout = []
+    let confirm: @MainActor @Sendable (InboxConversation) -> Void = { [weak self] in self?.confirmRemoval($0) }
+    Task { @UIActor in
+      scene.setContent(ChatInboxScreen(model: model, open: open, confirmRemoval: confirm))
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("ChatInboxController requires conversations") }
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    tableView.register(UITableViewCell.self, forCellReuseIdentifier: "chat")
     folders.selectedSegmentIndex = 0
     folders.accessibilityIdentifier = "chat-inbox-folders"
-    folders.addAction(UIAction { [weak self] _ in self?.tableView.reloadData() }, for: .valueChanged)
+    folders.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      let showsRequests = folders.selectedSegmentIndex == 1
+      folderUpdate?.cancel()
+      folderUpdate = Task { @UIActor [model] in
+        guard !Task.isCancelled else { return }
+        model.showsRequests = showsRequests
+      }
+    }, for: .valueChanged)
     navigationItem.titleView = folders
   }
 
-  private var visibleRows: [InboxConversation] {
-    rows.filter { $0.inRequests == (folders.selectedSegmentIndex == 1) }
-      .sorted { ($0.pinned ? 0 : 1, $0.id) < ($1.pinned ? 0 : 1, $1.id) }
-  }
-
-  override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { visibleRows.count }
-
-  override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let row = visibleRows[indexPath.row]
-    let cell = tableView.dequeueReusableCell(withIdentifier: "chat", for: indexPath)
-    var content = cell.defaultContentConfiguration()
-    content.text = row.name
-    content.secondaryText = row.pinned ? "Закреплён" : nil
-    content.image = UIImage(systemName: row.pinned ? "pin.fill" : "bubble.left.fill")
-    cell.contentConfiguration = content
-    cell.accessoryType = .disclosureIndicator
-    cell.accessibilityIdentifier = row.id == 0 ? "chat-conversation" : "chat-conversation-\(row.id)"
-    return cell
-  }
-
-  override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-    tableView.deselectRow(at: indexPath, animated: true)
-    open(visibleRows[indexPath.row].id)
-  }
-
-  override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
-    -> UISwipeActionsConfiguration? {
-    let row = visibleRows[indexPath.row]
-    let id = row.id
-    var actions: [BlinkSwipeAction] = []
-    if !row.inRequests {
-      actions.append(BlinkSwipeAction(row.pinned ? "Открепить" : "Закрепить", systemImage: row.pinned ? "pin.slash" : "pin",
-                                    color: .systemBlue) { [weak self] in self?.update(id) { $0.pinned.toggle() } ?? false })
-    }
-    if row.isDirect {
-      actions.append(BlinkSwipeAction(row.inRequests ? "Вернуть" : "В запросы", systemImage: "tray",
-                                    color: .systemIndigo) { [weak self] in
-        self?.update(id) {
-          $0.inRequests.toggle()
-          $0.pinned = false
-        } ?? false
-      })
-    }
-    actions.append(BlinkSwipeAction("Удалить", systemImage: "trash", style: .destructive) { [weak self] in
-      self?.confirmRemoval(id) ?? false
-    })
-    return BlinkSwipeAction.configuration(actions)
-  }
-
-  private func update(_ id: Int, apply: (inout InboxConversation) -> Void) -> Bool {
-    guard let index = rows.firstIndex(where: { $0.id == id }) else { return false }
-    apply(&rows[index])
-    Task { @MainActor [weak self] in self?.tableView.reloadData() }
-    return true
-  }
-
-  private func confirmRemoval(_ id: Int) -> Bool {
-    guard let row = rows.first(where: { $0.id == id }) else { return false }
-    guard presentedViewController == nil else { return false }
+  private func confirmRemoval(_ row: InboxConversation) {
+    guard presentedViewController == nil, viewIfLoaded?.window != nil else { return }
     let alert = UIAlertController(title: "Удалить чат «\(row.name)»?", message: nil, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
     alert.addAction(UIAlertAction(title: "Удалить", style: .destructive) { [weak self] _ in
       guard let self else { return }
-      rows.removeAll { $0.id == id }
-      remove(id)
-      tableView.reloadData()
+      remove(row.id)
+      Task { @UIActor [model] in model.rows.removeAll { $0.id == row.id } }
     })
     present(alert, animated: true)
-    return true
   }
 }
