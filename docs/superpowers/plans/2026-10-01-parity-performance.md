@@ -347,6 +347,20 @@ Observation принимает параметры области явно, а н
 Прошли 1067 тестов iOS Simulator, 952 теста macOS Release, Release-сборка Demo для iPhone и сборка
 `BlinkBenchmarksDevice` для `iphoneos` с `ENABLE_TESTABILITY=YES`. Этот параметр нужен для `@testable import Blink`.
 
+### Адаптивные цвета
+
+В `0.2.0` публичный `Color` загружает светлый и тёмный варианты из UIKit, AppKit или asset-каталога и
+разрешает их в sRGB. `.foregroundStyle(Color)` передаёт цвет потомкам с учётом их темы. Вложенный
+`.foregroundColor(RGBA)` задаёт фиксированный цвет. `.background(Color)` рисует адаптивную подложку,
+а `.tint(Color)` наследуют Toggle, Slider и ProgressView.
+
+На iPhone Simulator форма сменила фон и текст при переключении системной темы. Включённый Bluetooth
+сохранил состояние. На iOS Simulator прошли 1070 тестов, на macOS Release — 955, включая проверку двух
+вариантов asset-цвета, вложенной темы, фона и tint. Два полных Release-прогона прошли по 45 бенчмарков.
+Chat prepend занял 26,0–29,4 мкс. [Использование Color](../../using-blink.md#apply-adaptive-colors),
+[UIColor.resolvedColor](<https://sosumi.ai/documentation/uikit/uicolor/resolvedcolor(with:)>),
+[NSAppearance.performAsCurrentDrawingAppearance](<https://sosumi.ai/documentation/appkit/nsappearance/performascurrentdrawingappearance(_:)>).
+
 ## Сценарии переноса и физическая приёмка
 
 | Сценарий Stratoapp на `ca6b28093` | Проверено в BlinkDemo | Остаток |
