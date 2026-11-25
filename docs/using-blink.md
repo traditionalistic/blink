@@ -6,19 +6,17 @@ the scene, layout, and Metal rendering APIs.
 
 ## Add the package
 
-In Xcode, add `https://github.com/traditionalistic/blink` using the **Commit** dependency rule. Enter the full
-SHA of the Blink commit you want and add the `Blink` product to the app target. A SwiftPM executable can
-declare the same dependency in its manifest.
+In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.1.0`, and add the
+`Blink` product to the app target. SwiftPM can declare the same dependency in a manifest.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/traditionalistic/blink", revision: "<full-commit-sha>")
+  .package(url: "https://github.com/traditionalistic/blink", exact: "0.1.0")
 ]
 ```
 
-Add `.product(name: "Blink", package: "blink")` to the target's `dependencies`. A local checkout can use
-`.package(path: ...)`. SwiftPM's semver rules currently reject Blink because its Release build uses
-`-cross-module-optimization` to specialize code for views defined in the app.
+Add `.product(name: "Blink", package: "blink")` to the target's `dependencies`. Use `.package(path: ...)`
+for a local checkout or `.package(url: ..., revision: ...)` for a specific commit.
 
 Xcode and Swift Build compile the package's Metal shaders into its resource bundle. The native SwiftPM build
 system bundles the shader source, which Blink compiles when it initializes the Metal context.
