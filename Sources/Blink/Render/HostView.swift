@@ -286,12 +286,15 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     syncKeyboardShortcuts()
   }
 
-  /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop. Ввод прошлой сцены отцепляется:
+  /// Создаёт Renderer и FrameLoop, останавливает прежний цикл и запускает новый. Вызывающий держит FrameLoop.
+  /// Ввод прошлой сцены отцепляется:
   /// её UIScrollView убираются (смещения остаются в ScrollOffsets и вернутся при следующем attach(scene:)).
   public func attach(_ source: FrameSource) throws -> FrameLoop {
     detachScene()
     guard let device = metalLayer.device else { throw MetalError.noDevice }
     let renderer = try Renderer(context: MetalContext(device: device))
+    self.loop?.stop()
+    metalLayer.presentsWithTransaction = false
     let loop = FrameLoop(layer: metalLayer, renderer: renderer, source: source)
     self.loop = loop
     syncLifecycle()
@@ -386,6 +389,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     syncKeyboardShortcuts()
     syncContextMenus(enabled: scene.islands.hasContextMenus)
     let s = scene.source.snapshot
+    if !metalLayer.presentsWithTransaction, s.islands.contains(where: { $0.container >= 0 }) {
+      loop?.synchronizeUIKitPresentation()
+    }
     syncScrollViews(s.scrolls)
     syncIslands(s)
     if revealPending, s.keyboardInset == Float(keyboardOverlap) { revealPending = false; revealFirstResponder() }

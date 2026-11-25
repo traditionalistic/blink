@@ -44,6 +44,10 @@ func makeGalleryController() -> UIViewController {
 Install the controller in your UIKit hierarchy. It updates the viewport as the window lays out and pauses
 rendering when the screen is hidden. Make changes to the scene on `UIActor` and keep UIKit calls on `MainActor`.
 
+When the host encounters a UIKit view inside a Blink scroll container, it presents Metal frames in UIKit’s
+Core Animation transactions on the main thread for the rest of that attachment. This reduces the visible
+lag between native controls and the surrounding Blink content during scrolling.
+
 ## Observe window activity
 
 Read `@Environment(\.scenePhase)` to pause work while the host window is inactive or in the background.

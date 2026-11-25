@@ -55,6 +55,39 @@ private struct Presser: View {
 }
 
 @MainActor
+@Test func scrollingUIKitContentUsesTransactionPresentation() async throws {
+  let (view, scene, loop) = try await host {
+    $0.setContent(VStack {
+      TextField("Fixed", text: .constant(""))
+      Feed(count: 12)
+    })
+  }
+  defer { loop.stop() }
+  #expect(!view.metalLayer.presentsWithTransaction)
+
+  await Task { @UIActor in
+    scene.setContent(ScrollView {
+      Text("Label")
+      TextField("Scrolling", text: .constant(""))
+      Rectangle(fill: .white).frame(height: 300)
+    })
+    scene.commit()
+  }.value
+  #expect(await eventuallyOnMain { view.metalLayer.presentsWithTransaction })
+  let scroll = try #require(view.scrollViews.values.first)
+  let field = try #require(view.islandViews.values.first?.view)
+  #expect(field.superview === scroll)
+  let initialY = field.convert(field.bounds, to: view).minY
+  scroll.contentOffset = CGPoint(x: 0, y: 180)
+  #expect(scene.scrollOffsets.offset(scroll.id)?.y == 180)
+  #expect(field.convert(field.bounds, to: view).minY == initialY - 180)
+
+  let replacement = try view.attach(StaticSource())
+  defer { replacement.stop() }
+  #expect(!view.metalLayer.presentsWithTransaction)
+}
+
+@MainActor
 @Test func vanishedScrollIsRemovedAndReattachRestoresOffset() async throws {
   let (view, scene, loop) = try await host { $0.setContent(Feed(count: 60)) }
   defer { loop.stop() }

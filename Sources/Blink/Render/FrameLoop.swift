@@ -86,7 +86,7 @@ final class LinkNap: Sendable {
 import QuartzCore
 import Metal
 
-/// Владеет render thread. Delegate CAMetalDisplayLink вызывается на этом треде.
+/// Metal-only scenes render on a dedicated thread. Scenes with scrolling UIKit content can present on main.
 public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
   private let layer: CAMetalLayer
   private let renderer: Renderer
@@ -99,8 +99,8 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   /// Несинхронизированное чтение самого свойства могло бы дать промежуточное значение, а любое значение ≠
   /// текущего роняет атлас (сброс, новая эпоха, memset 16 МБ), а не просто портит uniforms одного кадра.
   private let scaleBits: Atomic<UInt32>
-  private var frame = FrameBatches()                  // только render thread
-  /// Время показа прошлого кадра и оценка периода (только render thread): время показа следующего кадра уходит в
+  private var frame = FrameBatches()
+  /// Время показа прошлого кадра и оценка периода: время показа следующего кадра уходит в
   /// FrameContext.nextFrameTime — под него UIActor считает анимации (решение 6 плана 6).
   private var lastPresentation: Double = 0
   /// До первой измеренной разницы — 1/120 с; первая разница ставится как есть (иначе 60 Гц экран первые кадры считался
@@ -109,13 +109,14 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   private var intervalMeasured = false
   private let statsBox: StatsBox
   private var link: CAMetalDisplayLink?
+  private var transactionLink: CADisplayLink?
+  private let usesTransaction = Atomic(false)
   let thread: RenderThread   // internal: тесты проверяют join после stop()
   /// Сон display link'а в покое и в фоне (решение 4 плана 23).
   private let nap = LinkNap()
   /// Link, поставленный на паузу, — для снятия её из блока будильника. Только render thread: `link` пишет main.
   private var pausedLink: CAMetalDisplayLink?
-  /// Кадр собран, но не отдан: фон настал между `nextFrame` и отдачей (барьер `suspend`). На возврате его показывают
-  /// заново из `frame` — источник уже счёл его нарисованным. Только render thread.
+  /// Retry a built frame if submission was deferred after the source started treating it as rendered.
   private var unshown = false
 
   /// Процесс-уникальный счётчик FrameLoop (пункт 1 фикс-волны): не ObjectIdentifier — адрес освобождённого
@@ -169,8 +170,7 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   /// плана 23). Бодрому — два атомика, без аллокаций.
   public func wake() {
     guard nap.wake() else { return }
-    // ponytail: CFRunLoopPerformBlock копирует блок в кучу — аллокация на пробуждение из сна, не на кадр.
-    thread.perform { [weak self] in self?.unpause() }
+    requestUnpause()
   }
 
   /// Фон (`BlinkHostView` на didEnterBackground; attach в фоне): после возврата ни один кадр не уйдёт на GPU — кадр,
@@ -180,27 +180,28 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
 
   /// Возврат из фона: снять паузу — кадр со всем, что опубликовано за фон. Main thread, как start/stop.
   public func resume() {
-    guard link != nil else { return }   // не стартовал или остановлен
+    guard link != nil || transactionLink != nil else { return }
     nap.resume()
-    thread.perform { [weak self] in self?.unpause() }
+    requestUnpause()
   }
 
-  /// Render thread: блок будильника.
-  private func unpause() {
-    if nap.unpause() { pausedLink?.isPaused = false }
-  }
-
-  /// Render thread. Время показа забываем: первая разница после сна (и короткого, < 0.1 с) — не период кадра, и EMA,
-  /// по которой UIActor считает анимации, не должна её брать.
-  private func pause(_ link: CAMetalDisplayLink) {
-    pausedLink = link
-    link.isPaused = true
-    lastPresentation = 0
+  private func requestUnpause() {
+    if usesTransaction.load(ordering: .acquiring) {
+      DispatchQueue.main.async { [weak self] in
+        guard let self, nap.unpause() else { return }
+        transactionLink?.isPaused = false
+      }
+    } else {
+      thread.perform { [weak self] in
+        guard let self, nap.unpause() else { return }
+        pausedLink?.isPaused = false
+      }
+    }
   }
 
   /// FrameLoop одноразовый: после stop() RenderThread не перезапустить, а сон остаётся в фоне (`suspended`).
   public func start() {
-    guard link == nil else { return }   // повторный start() оставил бы висеть второй display link
+    guard link == nil, !thread.isCancelled else { return }
     thread.start()
     let runLoop = thread.waitForRunLoop()
     // Будильник (решение 4 плана 23): источник зовёт его на каждое видимое изменение. Слот один — новый цикл забирает его
@@ -213,6 +214,27 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
     self.link = link
   }
 
+  /// Switch once per attachment so culling an island cannot restart the render loop during a gesture.
+  @MainActor func synchronizeUIKitPresentation() {
+    guard let link else { return }
+    let frameRateRange = link.preferredFrameRateRange
+    // Join before moving the renderer and its frame state to main.
+    thread.cancelAndStop(join: true)
+    link.invalidate()
+    self.link = nil
+    pausedLink = nil
+    lastPresentation = 0
+    unshown = true
+    layer.presentsWithTransaction = true
+    let target = TransactionDisplayTarget(self)
+    let transactionLink = CADisplayLink(target: target, selector: #selector(TransactionDisplayTarget.update(_:)))
+    transactionLink.preferredFrameRateRange = frameRateRange
+    self.transactionLink = transactionLink
+    usesTransaction.store(true, ordering: .releasing)
+    _ = nap.unpause()
+    transactionLink.add(to: .main, forMode: .common)
+  }
+
   public func stop() { teardown(join: true) }
 
   /// deinit может выполняться на render thread (weak delegate → strong temporary на время колбэка или блока будильника):
@@ -221,6 +243,12 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   deinit { teardown(join: false) }
 
   private func teardown(join: Bool) {
+    if let transactionLink {
+      nap.suspend()
+      transactionLink.invalidate()
+      self.transactionLink = nil
+      return
+    }
     guard let link else { return }              // не стартовали или уже остановлены
     nap.suspend()                               // будильники остановленному блоков не ставят, кадры не уходят
     link.remove(from: thread.waitForRunLoop(), forMode: .default)
@@ -230,31 +258,64 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
   }
 
   public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+    if renderFrame(targetTime: update.targetTimestamp, presentation: update.targetPresentationTimestamp,
+                   transactional: false, drawable: { update.drawable }) {
+      pausedLink = link
+      link.isPaused = true
+    }
+  }
+
+  @MainActor fileprivate func renderTransactionFrame(_ link: CADisplayLink) {
+    if renderFrame(targetTime: link.targetTimestamp, presentation: link.targetTimestamp, transactional: true,
+                   drawable: {
+                     let size = layer.drawableSize
+                     guard size.width > 0, size.height > 0 else { return nil }
+                     return layer.nextDrawable()
+                   }) {
+      link.isPaused = true
+    }
+  }
+
+  /// Returns whether to pause the current display link.
+  private func renderFrame(targetTime: Double, presentation: Double, transactional: Bool,
+                           drawable acquireDrawable: () -> CAMetalDrawable?) -> Bool {
     statsBox.lock.withLock { $0.callbackCount += 1 }
-    guard let seen = nap.enter() else { return pause(link) }   // фон
-    let presentation = update.targetPresentationTimestamp
+    guard let seen = nap.enter() else { lastPresentation = 0; return true }
     let d = presentation - lastPresentation
     if lastPresentation > 0, d > 0.002, d < 0.1 {
       frameInterval = intervalMeasured ? frameInterval + (d - frameInterval) * 0.2 : d
       intervalMeasured = true
     }
     lastPresentation = presentation
-    var context = FrameContext(targetTime: update.targetTimestamp, scale: contentsScale, glyphs: renderer.glyphs,
+    var context = FrameContext(targetTime: targetTime, scale: contentsScale, glyphs: renderer.glyphs,
                                images: renderer.images, loop: loopID, nextFrameTime: presentation + frameInterval,
                                presentationTime: presentation)
     context.stats = statsBox
-    // Кадр, не отданный перед фоном (`unshown`), показывается заново: источник его уже счёл нарисованным.
     let built = source.nextFrame(into: &frame, context: context) || unshown
     // Покой (решение 4 плана 23): кадр не строился, источнику кадры не нужны, декодов в полёте нет.
-    if nap.leave(idle: !built && source.isIdle && !renderer.images.isDecoding, seen: seen) { pause(link) }
-    guard built else { return }
-    inflight.wait()   // до барьера фона: suspend() ждёт не дольше записи кадра, GPU main не ждёт
+    if nap.leave(idle: !built && source.isIdle && !renderer.images.isDecoding, seen: seen) {
+      lastPresentation = 0
+      return true
+    }
+    guard built else { return false }
+    if transactional {
+      // Leave the previous frame on screen when the GPU is already busy.
+      guard inflight.wait(timeout: .now()) == .success else { unshown = true; return false }
+    } else {
+      inflight.wait()
+    }
+    guard let drawable = acquireDrawable() else {
+      inflight.signal()
+      unshown = true
+      return false
+    }
+    var committed = false
     let submitted = nap.submit {
       let t0 = CACurrentMediaTime()
-      guard let cb = renderer.context.queue.makeCommandBuffer() else { inflight.signal(); return }
+      guard let cb = renderer.context.queue.makeCommandBuffer() else { return }
       cb.addCompletedHandler(signalInflight)
       let scale = context.scale
-      let tex = update.drawable.texture           // размер берём у drawable: layer.drawableSize пишет main thread
+      let tex = drawable.texture
       let uniforms = Uniforms(viewport: SIMD2(Float(tex.width) / scale, Float(tex.height) / scale), scale: scale)
       Signposts.interval(.encode) {
         renderer.encode(frame, uniforms: uniforms, into: cb, target: tex, clear: source.clearColor)
@@ -262,22 +323,38 @@ public final class FrameLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked S
       #if !targetEnvironment(simulator)
       if measuresPresentation {
         let box = statsBox, interval = frameInterval
-        update.drawable.addPresentedHandler { d in
+        drawable.addPresentedHandler { d in
           box.lock.withLock { $0.framePresented(at: d.presentedTime, target: presentation, interval: interval) }
         }
       }
       #endif
-      cb.present(update.drawable)
-      cb.commit()
+      if transactional {
+        // Present in the current UIKit transaction, after Metal has scheduled the drawable's writes.
+        cb.commit()
+        cb.waitUntilScheduled()
+        drawable.present()
+      } else {
+        cb.present(drawable)
+        cb.commit()
+      }
+      committed = true
       let t1 = CACurrentMediaTime()
       statsBox.lock.withLock { $0.record(.encode, seconds: t1 - t0); $0.frameCompleted(at: t1) }
     }
-    unshown = !submitted
-    if !submitted {   // фон настал после nextFrame: кадр не отдан, покажем на возврате
-      inflight.signal()
-      pause(link)
-    }
+    unshown = !committed
+    if !committed { inflight.signal() }
+    if !submitted { lastPresentation = 0 }
+    return !submitted
   }
+}
+
+@MainActor
+private final class TransactionDisplayTarget: NSObject {
+  private weak var loop: FrameLoop?
+
+  init(_ loop: FrameLoop) { self.loop = loop }
+
+  @objc func update(_ link: CADisplayLink) { loop?.renderTransactionFrame(link) }
 }
 
 /// Тред с runloop для CAMetalDisplayLink. Владеет runLoop/cfLoop: пишет их до ready.signal(),
