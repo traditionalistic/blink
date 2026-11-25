@@ -18,8 +18,16 @@ public final class MetalContext: @unchecked Sendable {
     self.device = device
     guard let queue = device.makeCommandQueue() else { throw MetalError.noDevice }
     self.queue = queue
-    guard let library = try? device.makeDefaultLibrary(bundle: .module) else { throw MetalError.noLibrary }
-    self.library = library
+    if let library = try? device.makeDefaultLibrary(bundle: .module) {
+      self.library = library
+    } else {
+      // SwiftPM's native build system bundles the source instead of a metallib.
+      guard let url = Bundle.module.url(forResource: "Shaders", withExtension: "metal") else {
+        throw MetalError.noLibrary
+      }
+      let source = try String(contentsOf: url, encoding: .utf8)
+      self.library = try device.makeLibrary(source: source, options: nil)
+    }
   }
 
   public static func make() throws -> MetalContext {
