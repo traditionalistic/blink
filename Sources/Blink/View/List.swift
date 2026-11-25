@@ -248,12 +248,12 @@ extension Reconciler {
     var sticky: D.Index? = nil
     var stickyRow = -1, stickyRows = 0..<Int32.max
     if let isHeader = v.isHeader, !rows.isEmpty {
-      let owner = owner
+      let owner = owner, quiet = quiet
       // Чтение строки — своя область с токеном id: вновь прочитанные (набор зависит от прокрутки) и сработавшие
       // строки подписываются, взведённые — нет.
       func header(_ k: D.Index) -> Bool {
-        observe(e, token: box.headers.isEmpty ? nil : box.headers.token(v.data[k][keyPath: v.id]),
-                arm: box.headers.arm(v.data[k][keyPath: v.id], owner, e)) { isHeader(v.data[k]) }
+        Self.observe(e, quiet: quiet, token: box.headers.isEmpty ? nil : box.headers.token(v.data[k][keyPath: v.id]),
+                     arm: box.headers.arm(v.data[k][keyPath: v.id], owner, e)) { isHeader(v.data[k]) }
       }
       let top = min(tree.listTopRow(box.list), rows.upperBound - 1)
       let at = v.data.index(v.data.startIndex, offsetBy: top)

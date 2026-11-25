@@ -14,8 +14,13 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   public var tree = RenderTree()
   public internal(set) var rootElement: Int32 = ElementStore.none
   var rootNode: Int32 = RenderTree.none
+  // Reading an unowned field can copy its enclosing struct. Keep the pass's owner in a small value.
+  private struct OwnerRef {
+    unowned let value: (any Invalidating)?
+  }
+  private let ownerRef: OwnerRef
   /// Кому StateBox шлёт invalidate (Scene). nil в тестах чистой реконсиляции.
-  unowned let owner: (any Invalidating)?
+  var owner: (any Invalidating)? { ownerRef.value }
 
   var parentElement: Int32 = ElementStore.none
   var prevElement: Int32 = ElementStore.none
@@ -53,7 +58,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
 
   public init(owner: (any Invalidating)? = nil) { self.init(owner: owner, store: ElementStore()) }
   /// store — например, `ElementStore(shell:)` под swap (Scene.withReconciler).
-  init(owner: (any Invalidating)?, store: ElementStore) { self.owner = owner; self.store = store }
+  init(owner: (any Invalidating)?, store: ElementStore) { ownerRef = OwnerRef(value: owner); self.store = store }
 
   // MARK: - Вход
 
@@ -359,7 +364,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// (content ForEach), подписываются через `observing`.
   mutating func rebuild<V: View>(_ box: ViewBox<V>, _ e: Int32) {
     bind(box, e)
-    let body = observe(e) { box.view.body }
+    let body = Self.observe(e, quiet: quiet, box: box, owner: owner) { box.view.body }
     let saved = observing
     observing = e
     children(of: e) { r in r.child(body) }
@@ -375,17 +380,14 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
   /// ponytail: первая, поставленная до ленивого создания токена, остаётся до записи модели; живых подписок ≤ 2 на
   /// область. Quiet-повторы сохраняют прежний read set: ветка по времени/прокрутке не подписывает новое свойство,
   /// пока не сработает прежняя подписка или не придут новые входы родителя. Апгрейд — прямой cancel API.
-  func observe<T>(_ e: Int32, _ apply: () -> T) -> T {
-    guard e != ElementStore.none else { return apply() }
-    let box = store.boxes[Int(e)]!
-    let owner = owner
-    return observe(e, token: box.observation, arm: box.onObservableChange(owner, e), apply)
+  static func observe<T>(_ e: Int32, quiet: Int32, box: ElementBox, owner: (any Invalidating)?, _ apply: () -> T) -> T {
+    observe(e, quiet: quiet, token: box.observation, arm: box.onObservableChange(owner, e), apply)
   }
 
   /// Область с токеном строки (RowTokens): arm вычисляется лениво; пустой RowTokens не ищет id.
   /// В arm передавайте локальный owner: захват self.owner копирует весь Reconciler с ARC на каждую строку.
-  func observe<T>(_ e: Int32, token: @autoclosure () -> ObservationToken?, arm: @autoclosure () -> @Sendable () -> Void,
-                  _ apply: () -> T) -> T {
+  static func observe<T>(_ e: Int32, quiet: Int32, token: @autoclosure () -> ObservationToken?,
+                         arm: @autoclosure () -> @Sendable () -> Void, _ apply: () -> T) -> T {
     guard e != ElementStore.none else { return apply() }
     if let token = token() {
       if e == quiet && token.box.armed { return apply() }
@@ -483,11 +485,12 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
         return box.ids[i] == row[keyPath: v.id]
       }
     }
-    let o = observing == ElementStore.none ? e : observing, owner = owner
+    let o = observing == ElementStore.none ? e : observing, owner = owner, quiet = quiet
     if same {
       var i = 0
       _ = v.visit(v.data) { d in
-        child(observe(o, token: box.rows.isEmpty ? nil : box.rows.token(box.ids[i]), arm: box.rows.arm(box.ids[i], owner, o)) {
+        child(Self.observe(o, quiet: quiet, token: box.rows.isEmpty ? nil : box.rows.token(box.ids[i]),
+                           arm: box.rows.arm(box.ids[i], owner, o)) {
           v.content(d)
         })
         i += 1
@@ -516,7 +519,8 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
           cursor = ElementStore.none               // нового id не было: match создаст элемент после prevElement
           wasNew = true
         }
-        child(observe(o, token: box.rows.isEmpty ? nil : box.rows.token(id), arm: box.rows.arm(id, owner, o)) { v.content(d) })
+        child(Self.observe(o, quiet: quiet, token: box.rows.isEmpty ? nil : box.rows.token(id),
+                           arm: box.rows.arm(id, owner, o)) { v.content(d) })
         if wasNew { cursor = store.elements[Int(prevElement)].nextSibling }   // восстановить позиционный курсор после вставки
         return true
       }
