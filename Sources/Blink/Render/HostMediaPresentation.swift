@@ -1,44 +1,7 @@
 #if canImport(UIKit)
-import ImageIO
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
-
-/// An app-owned temporary copy. Keep this value alive while reading or rendering its URL.
-public final class BlinkPickedPhoto: Sendable, Equatable {
-  public let url: URL
-
-  public static func == (lhs: BlinkPickedPhoto, rhs: BlinkPickedPhoto) -> Bool { lhs.url == rhs.url }
-
-  fileprivate init(copying source: URL) throws {
-    let options: [CFString: Any] = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: 2048,
-    ]
-    guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil),
-          let image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options as CFDictionary)
-    else { throw CocoaError(.fileReadCorruptFile) }
-    let format: UTType = switch image.alphaInfo {
-    case .none, .noneSkipFirst, .noneSkipLast: .jpeg
-    default: .png
-    }
-    let destination = FileManager.default.temporaryDirectory
-      .appendingPathComponent("blink-photo-\(UUID().uuidString)")
-      .appendingPathExtension(format == .jpeg ? "jpg" : "png")
-    guard let writer = CGImageDestinationCreateWithURL(destination as CFURL, format.identifier as CFString, 1, nil)
-    else { throw CocoaError(.fileWriteUnknown) }
-    let properties = format == .jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary : nil
-    CGImageDestinationAddImage(writer, image, properties)
-    guard CGImageDestinationFinalize(writer) else {
-      try? FileManager.default.removeItem(at: destination)
-      throw CocoaError(.fileWriteUnknown)
-    }
-    url = destination
-  }
-
-  deinit { try? FileManager.default.removeItem(at: url) }
-}
 
 /// The UIKit system picker needs no permission to read the rest of the photo library.
 /// Keep the picker bridge alive until completion. A nil photo indicates user cancellation.

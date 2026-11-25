@@ -56,7 +56,10 @@ public struct GestureEvent: Equatable, Sendable {
 public struct PinchValue: Equatable, Sendable {
   public var scale: Float
   public var center: SIMD2<Float>
-  public init(scale: Float, center: SIMD2<Float>) { self.scale = scale; self.center = center }
+  public var isCancelled: Bool
+  public init(scale: Float, center: SIMD2<Float>, isCancelled: Bool = false) {
+    self.scale = scale; self.center = center; self.isCancelled = isCancelled
+  }
 }
 
 public struct RotationValue: Equatable, Sendable {
@@ -120,7 +123,7 @@ class GestureBox: ElementBox {
     case .dragChanged: on.dragChanged?(v)
     case .dragEnded: on.dragEnded?(v)
     case .pinchChanged: on.pinchChanged?(PinchValue(scale: e.scale, center: e.location))
-    case .pinchEnded: on.pinchEnded?(PinchValue(scale: e.scale, center: e.location))
+    case .pinchEnded: on.pinchEnded?(PinchValue(scale: e.scale, center: e.location, isCancelled: e.isCancelled))
     case .rotationChanged:
       on.rotationChanged?(RotationValue(angle: .radians(e.rotation), center: e.location, isCancelled: e.isCancelled))
     case .rotationEnded:

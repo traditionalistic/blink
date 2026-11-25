@@ -100,6 +100,7 @@ private enum ChatRoute: Hashable { case conversation(Int), details(Int) }
   private var visibilityTask: Task<Void, Never>?
   private var attachments: BlinkSheetController?
   private let photoPicker = BlinkPhotoPicker()
+  private weak var photoEditor: UINavigationController?
 
   init(id: Int, name: String) {
     self.id = id
@@ -129,6 +130,7 @@ private enum ChatRoute: Hashable { case conversation(Int), details(Int) }
     let root = ChatNavigationDemo.actionScreen("Вложения", [
       ("Выбрать фото", "photo.on.rectangle", "chat-pick-photo", { [weak self] in self?.pickPhoto() }),
       ("Отправить демо-фото", "photo", "chat-attach-demo-photo", { [weak self] in self?.sendDemoPhoto() }),
+      ("Кадрировать демо-фото", "crop", "chat-edit-demo-photo", { [weak self] in self?.editDemoPhoto() }),
     ])
     let sheet = BlinkSheetController(root: root) { [weak self, weak root] in
       guard let root, self?.attachments?.viewControllers.first === root else { return }
@@ -154,16 +156,54 @@ private enum ChatRoute: Hashable { case conversation(Int), details(Int) }
         guard let self, let conversation, navigation?.topViewController === conversation else { return }
         switch result {
         case .success(let photo?):
-          Task { @UIActor [chat] in chat.sendPhoto(photo) }
+          self.edit(photo, in: conversation)
         case .success(nil):
           break
         case .failure:
-          let alert = UIAlertController(title: "Фото не открылось", message: "Выберите другое фото.", preferredStyle: .alert)
-          alert.addAction(UIAlertAction(title: "OK", style: .default))
-          conversation.present(alert, animated: true)
+          showPhotoError(in: conversation)
         }
       }
     }
+  }
+
+  private func editDemoPhoto() {
+    guard let sheet = attachments, !sheet.isBeingDismissed, let conversation = navigation?.topViewController else { return }
+    sheet.dismiss(animated: true) { [weak self, weak conversation] in
+      Task { @MainActor in
+        guard let self, let conversation else { return }
+        do {
+          let photo = try await BlinkPickedPhoto.importing(ChatScreen.photoData[0])
+          self.edit(photo, in: conversation)
+        } catch {
+          if self.navigation?.topViewController === conversation, conversation.presentedViewController == nil {
+            self.showPhotoError(in: conversation)
+          }
+        }
+      }
+    }
+  }
+
+  private func edit(_ photo: BlinkPickedPhoto, in conversation: UIViewController) {
+    guard navigation?.topViewController === conversation, conversation.viewIfLoaded?.window != nil,
+          conversation.presentedViewController == nil else { return }
+    let finish: @MainActor @Sendable (BlinkPickedPhoto?) -> Void = { [weak self, weak conversation] output in
+      guard let self, let editor = photoEditor, let conversation, conversation.presentedViewController === editor,
+            !editor.isBeingDismissed else { return }
+      editor.dismiss(animated: true) { [chat] in
+        if let output { Task { @UIActor in chat.sendPhoto(output) } }
+      }
+    }
+    let screen = ChatNavigationDemo.screen("Обрезка") { ChatPhotoCropScreen(photo: photo, finish: finish) }
+    let editor = UINavigationController(rootViewController: screen)
+    editor.modalPresentationStyle = .fullScreen
+    photoEditor = editor
+    conversation.present(editor, animated: true)
+  }
+
+  private func showPhotoError(in controller: UIViewController) {
+    let alert = UIAlertController(title: "Фото не открылось", message: "Выберите другое фото.", preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    controller.present(alert, animated: true)
   }
 }
 

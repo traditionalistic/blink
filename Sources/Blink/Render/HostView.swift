@@ -1127,7 +1127,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
     let p = g.location(in: self)
     scene.dispatch(GestureEvent(kind: kind, target: pinchTarget, location: SIMD2(Float(p.x), Float(p.y)),
-                                scale: Float(g.scale)))
+                                scale: Float(g.scale), isCancelled: g.state == .cancelled || g.state == .failed))
     if kind == .pinchEnded { pinchTarget = 0 }
   }
 
