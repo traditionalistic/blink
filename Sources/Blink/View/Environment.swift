@@ -8,6 +8,13 @@ public enum ColorScheme: UInt8, Sendable { case light, dark }
 
 public enum ColorSchemeContrast: UInt8, Sendable { case standard, increased }
 
+/// The activity of the window that hosts a Blink scene.
+public enum ScenePhase: UInt8, Sendable {
+  case inactive
+  case active
+  case background
+}
+
 /// Размер текста по настройке системы (Dynamic Type, решение 4 плана 10) — шкала UIContentSizeCategory.
 public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
   case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
@@ -48,6 +55,8 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var verticalSizeClass: UserInterfaceSizeClass?
   /// The display contrast used to resolve adaptive colors and styles.
   public var colorSchemeContrast = ColorSchemeContrast.standard
+  /// A scene without a window host starts inactive.
+  public var scenePhase = ScenePhase.inactive
   /// Свои ключи и объекты окружения — одним неизменяемым боксом: два ContiguousArray в полях сделали бы каждую копию
   /// `EnvironmentValues` (`match`, `Text._reconcile`) двумя retain/release. nil — не используется; каждая запись — новый бокс.
   var extras: EnvironmentExtras?

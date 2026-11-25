@@ -9,14 +9,14 @@ import Synchronization
 /// результат и в Release аллоцирует thunk на каждое чтение.
 private struct MirrorObserver { var call: (@Sendable () -> Void)? }
 
-/// Событие очереди сцены: жест (решение 8 плана 6) или правка поля ввода (план 25) — main ставит их в одну очередь,
-/// и порядок между ними сохраняется: обработчик тапа после правки видит её текст.
+/// UIKit events use one ordered queue so handlers see changes from earlier events.
 enum SceneEvent: Sendable {
   case gesture(GestureEvent)
   case edit(TextEdit)
   case focus(TextFocusEvent)
   case submit(TextSubmission)
   case contextMenu(ContextMenuEvent)
+  case scenePhase(ScenePhase)
 }
 
 private struct SceneInbox {
@@ -719,6 +719,7 @@ private struct SceneInbox {
   nonisolated func dispatch(_ e: TextFocusEvent) { enqueue(.focus(e)) }
   nonisolated func dispatch(_ e: TextSubmission) { enqueue(.submit(e)) }
   nonisolated func dispatch(_ e: ContextMenuEvent) { enqueue(.contextMenu(e)) }
+  nonisolated func dispatch(_ phase: ScenePhase) { enqueue(.scenePhase(phase)) }
 
   private nonisolated func enqueue(_ e: SceneEvent) {
     let spawn = inbox.withLock { s -> Bool in
@@ -750,6 +751,7 @@ private struct SceneInbox {
       case .submit(let s): textFields[s.field]?.submit(s, in: self)
       case .contextMenu(let m):
         if let item = islands.contextMenu(m.target)?.item(m.item), case .handler(let action) = item.action { action() }
+      case .scenePhase(let phase): updateEnvironment { $0.scenePhase = phase }
       }
     }
   }

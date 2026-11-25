@@ -68,6 +68,56 @@ import UIKit
   })
 }
 
+@UIActor private final class PhaseChanges {
+  var values: [ScenePhase] = []
+}
+
+private struct PhaseRecordingView: View {
+  @Environment(\.scenePhase) private var phase
+  let changes: PhaseChanges
+
+  var body: some View {
+    Rectangle(fill: .white).onChange(of: phase) { _, phase in changes.values.append(phase) }
+  }
+}
+
+@MainActor
+@Test func windowPublishesLifecycleChangesInOrder() async throws {
+  let changes = await Task { @UIActor in PhaseChanges() }.value
+  let (view, scene, loop) = try await host { $0.setContent(PhaseRecordingView(changes: changes)) }
+  defer { loop.stop() }
+  #expect(await eventually { scene.environment.scenePhase == .inactive })
+  let window = UIWindow(frame: view.frame)
+  window.addSubview(view)
+  let owner = window.windowScene
+  let object = owner.map { $0 as AnyObject } ?? UIApplication.shared
+  let notifications: (active: Notification.Name, inactive: Notification.Name,
+                      background: Notification.Name, foreground: Notification.Name) = if owner == nil {
+    (UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification,
+     UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification)
+  } else {
+    (UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+     UIScene.didEnterBackgroundNotification, UIScene.willEnterForegroundNotification)
+  }
+
+  let center = NotificationCenter.default
+  center.post(name: notifications.active, object: object)
+  #expect(await eventually { changes.values.last == .active })
+  let count = await Task { @UIActor in changes.values.count }.value
+  if owner != nil {
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: UIApplication.shared)
+    center.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+  }
+  center.post(name: notifications.inactive, object: object)
+  center.post(name: notifications.background, object: object)
+  center.post(name: notifications.foreground, object: object)
+  center.post(name: notifications.active, object: object)
+  #expect(await eventually { Array(changes.values.dropFirst(count)) == [.inactive, .background, .inactive, .active] })
+
+  view.detach()
+  #expect(await eventually { scene.environment.scenePhase == .inactive && changes.values.last == .inactive })
+}
+
 /// Differentiate Without Color (Task 9 плана 21): host переписывает окружение корня системной настройкой.
 @MainActor
 @Test func hostPushesDifferentiateWithoutColorIntoSceneEnvironment() async throws {

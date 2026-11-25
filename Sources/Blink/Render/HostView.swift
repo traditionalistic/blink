@@ -147,9 +147,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextField.textDidBeginEditingNotification, object: nil)
     nc.addObserver(self, selector: #selector(editingDidBegin), name: UITextView.textDidBeginEditingNotification, object: nil)
-    // Фон (решение 4 плана 23): цикл засыпает, GPU не трогаем; на возврате — кадр со свежим состоянием.
-    nc.addObserver(self, selector: #selector(didEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
-    nc.addObserver(self, selector: #selector(willEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
+    for name in Array(Self.windowPhases.keys) + Self.applicationPhases.keys {
+      nc.addObserver(self, selector: #selector(lifecycleChanged(_:)), name: name, object: nil)
+    }
     keyboardTracker.isHidden = true
     keyboardTracker.translatesAutoresizingMaskIntoConstraints = false
     addSubview(keyboardTracker)
@@ -177,6 +177,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   open override func didMoveToWindow() {
     super.didMoveToWindow()
+    syncLifecycle()
     if let screen = window?.screen, !Self.highRateKeyChecked {
       Self.highRateKeyChecked = true
       if Self.lacksHighRateKey(idiom: traitCollection.userInterfaceIdiom, maximumFramesPerSecond: screen.maximumFramesPerSecond,
@@ -200,23 +201,71 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     keyboardGuideDidChange(keyboardTracker.frame)
   }
 
-  /// Цикл, прицепленный этим host'ом, спит до возврата из фона; будильники его не будят (решение 4 плана 23).
-  @objc private func didEnterBackground() { loop?.suspend() }
+  private static let windowPhases: [Notification.Name: ScenePhase] = [
+    UIScene.didActivateNotification: .active,
+    UIScene.willDeactivateNotification: .inactive,
+    UIScene.willEnterForegroundNotification: .inactive,
+    UIScene.didEnterBackgroundNotification: .background,
+    UIScene.didDisconnectNotification: .inactive,
+  ]
+  private static let applicationPhases: [Notification.Name: ScenePhase] = [
+    UIApplication.didBecomeActiveNotification: .active,
+    UIApplication.willResignActiveNotification: .inactive,
+    UIApplication.willEnterForegroundNotification: .inactive,
+    UIApplication.didEnterBackgroundNotification: .background,
+  ]
 
-  @objc private func willEnterForeground() {
-    if screenVisible { loop?.resume() }
+  @objc private func lifecycleChanged(_ notification: Notification) {
+    if let windowScene = window?.windowScene {
+      guard (notification.object as? UIScene) === windowScene, let phase = Self.windowPhases[notification.name] else { return }
+      applyLifecycle(phase, blocksRendering: phase == .background || notification.name == UIScene.didDisconnectNotification)
+    } else if let phase = Self.applicationPhases[notification.name] {
+      applyLifecycle(phase, blocksRendering: phase == .background)
+    }
   }
 
+  private func syncLifecycle() {
+    if let windowScene = window?.windowScene {
+      switch windowScene.activationState {
+      case .foregroundActive: applyLifecycle(.active, blocksRendering: false)
+      case .foregroundInactive: applyLifecycle(.inactive, blocksRendering: false)
+      case .background: applyLifecycle(.background, blocksRendering: true)
+      case .unattached: applyLifecycle(.inactive, blocksRendering: true)
+      @unknown default: applyLifecycle(.inactive, blocksRendering: true)
+      }
+    } else {
+      switch UIApplication.shared.applicationState {
+      case .active: applyLifecycle(.active, blocksRendering: false)
+      case .inactive: applyLifecycle(.inactive, blocksRendering: false)
+      case .background: applyLifecycle(.background, blocksRendering: true)
+      @unknown default: applyLifecycle(.inactive, blocksRendering: true)
+      }
+    }
+  }
+
+  private var hostedPhase = ScenePhase.inactive
+  private var lifecycleBlocksRendering = false
   private var screenVisible = true
+
+  private func applyLifecycle(_ phase: ScenePhase, blocksRendering: Bool) {
+    if lifecycleBlocksRendering != blocksRendering {
+      lifecycleBlocksRendering = blocksRendering
+      syncRenderingVisibility()
+    }
+    let next = window == nil ? .inactive : phase
+    guard next != hostedPhase else { return }
+    hostedPhase = next
+    scene?.dispatch(next)
+  }
+
+  private func syncRenderingVisibility() {
+    if screenVisible && !lifecycleBlocksRendering { loop?.resume() } else { loop?.suspend() }
+  }
 
   func setScreenVisible(_ visible: Bool) {
     guard screenVisible != visible else { return }
     screenVisible = visible
-    if visible {
-      if UIApplication.shared.applicationState != .background { loop?.resume() }
-    } else {
-      loop?.suspend()
-    }
+    syncRenderingVisibility()
   }
 
   /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop. Ввод прошлой сцены отцепляется:
@@ -227,8 +276,8 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let renderer = try Renderer(context: MetalContext(device: device))
     let loop = FrameLoop(layer: metalLayer, renderer: renderer, source: source)
     self.loop = loop
-    // Приложение уже в фоне: didEnterBackground не придёт — цикл спит сразу, до willEnterForeground (M2 ревью Task 4).
-    if !screenVisible || UIApplication.shared.applicationState == .background { loop.suspend() }
+    syncLifecycle()
+    if !screenVisible || lifecycleBlocksRendering { loop.suspend() }
     loop.start()
     return loop
   }
@@ -240,6 +289,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   public func attach(scene: Scene) throws -> FrameLoop {
     let loop = try attach(scene.source)
     self.scene = scene
+    scene.dispatch(hostedPhase)
     let flag = mirrorPending
     // Слабая ссылка берётся здесь, на main: список захвата замыкания, созданного на UIActor, грузил бы self сильно
     // и отпускал там же — последняя ссылка освободила бы UIView и CAMetalLayer не с main.
@@ -271,6 +321,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   private func detachScene() {
     // Вставки клавиатуры и safe area сцене даёт host: отцепленная отдаёт их, иначе вернётся укороченной без них.
     if let old = scene {
+      old.dispatch(ScenePhase.inactive)
       Task { @UIActor in
         old.setKeyboardInset(0, duration: 0)
         old.setSafeArea(.zero)

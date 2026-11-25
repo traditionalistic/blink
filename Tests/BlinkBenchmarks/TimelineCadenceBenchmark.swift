@@ -336,7 +336,9 @@ final class TimelineCadenceBenchmark: XCTestCase {
     // Цикл бодрствует (идёт анимация) — фон обязан остановить и его.
     await Task { @UIActor in withAnimation(.linear(duration: 1)) { switches.on?.wrappedValue = true } }.value
     try await Task.sleep(for: .milliseconds(50))
-    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    let windowScene = window.windowScene
+    NotificationCenter.default.post(name: windowScene == nil ? UIApplication.didEnterBackgroundNotification
+                                    : UIScene.didEnterBackgroundNotification, object: windowScene)
     let p0 = loop.stats.presentedCount   // барьер: счёт кадров окончательный сразу
     try await Task.sleep(for: .milliseconds(50))   // колбэк, заставший флаг, ставит паузу
     let c0 = loop.stats.callbackCount
@@ -344,7 +346,8 @@ final class TimelineCadenceBenchmark: XCTestCase {
     try await Task.sleep(for: .milliseconds(300))
     XCTAssertEqual(loop.stats.callbackCount - c0, 0, "колбэки в фоне")
     XCTAssertEqual(loop.stats.presentedCount - p0, 0, "отдача кадров в фоне")
-    NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    NotificationCenter.default.post(name: windowScene == nil ? UIApplication.willEnterForegroundNotification
+                                    : UIScene.willEnterForegroundNotification, object: windowScene)
     let submitted = await submission(after: p0, loop, limit: 0.2)
     XCTAssertTrue(submitted, "после возврата из фона нет отдачи кадра за 0.2 с")
   }
