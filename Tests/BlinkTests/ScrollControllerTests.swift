@@ -36,6 +36,23 @@ private struct Page: View {
   #expect(s.source.snapshot.scrolls[0].shift == sp.shift && sp.shift.y > 0)
 }
 
+private extension Int {
+  var projectedID: Int { -self }
+}
+
+@Test @UIActor func scrollToIdUsesTheKeyPathWhenArrayElementsAndIDsHaveTheSameType() {
+  let controller = ScrollController()
+  let scene = Scene(viewport: SIMD2(100, 100))
+  scene.setContent(List(Array(0..<500), id: \.projectedID, estimatedRowHeight: 25) { Msg(id: $0) }
+    .scrollController(controller))
+  settle(scene)
+  controller.scrollTo(id: -300)
+  settle(scene)
+  let (scroll, list) = nodes(scene)
+  let layout = scene.tree.list(list)
+  #expect(abs(layout.heights.prefix(300) - (scene.tree.scroll(scroll).offset.y + layout.lead)) < 0.01)
+}
+
 @Test @UIActor func scrollToBottomEdgeOnATopAnchoredList() {
   let c = ScrollController()
   let s = Scene(viewport: SIMD2(100, 100))

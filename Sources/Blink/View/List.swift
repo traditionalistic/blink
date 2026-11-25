@@ -339,9 +339,16 @@ extension Reconciler {
         if j == n { return nil }
       }
     }
-    var ids = ContiguousArray<ID>()
-    ids.reserveCapacity(n)
-    for d in data { ids.append(d[keyPath: key]) }
+    let ids: ContiguousArray<ID>
+    if D.self == [ID].self, key == (\ID.self as AnyKeyPath), let array = data as? [ID] {
+      // Array already contains these IDs in order. Reuse its native storage.
+      ids = ContiguousArray(array)
+    } else {
+      var projected = ContiguousArray<ID>()
+      projected.reserveCapacity(n)
+      for row in data { projected.append(row[keyPath: key]) }
+      ids = projected
+    }
     box.ids = ids
     if let flip, !store.environments[Int(env)].accessibilityReduceMotion {
       tree.recordLayoutAnimation(box.list, animation: flip, time: time)      // origin'ы строк — до смены высот и origin
