@@ -400,6 +400,29 @@ Chat prepend занял 27,2 и 33,4 мкс при пороге 40 мкс. Ти�
 На iPadOS 26.1 и iOS 27 прошли по 1074 теста. Для iOS 27 тест Observation ждёт публикации текста, поскольку
 порядок планирования двух задач не задаёт момент обновления сцены.
 
+### Жизненный цикл окна
+
+`ScenePhase` (`active`, `inactive`, `background`) доступен через `@Environment(\.scenePhase)`. Хост UIKit
+считывает состояние при подключении или смене окна. Дальше он принимает уведомления своей `UIWindowScene`,
+а для окна без сцены использует уведомления приложения. События фазы проходят через существующую очередь
+`Scene`, чтобы наблюдатели могли получить тесно следующие переходы по порядку. Рендер фонового окна
+приостанавливается независимо от других окон. Отсоединённая сцена получает `inactive`.
+
+Два независимых приложения в iOS Simulator записали последовательность `active → inactive → background →
+inactive → active` при переключении в Settings и обратно. Одно использовало `UISceneDelegate`, другое
+создавало окно в `UIApplicationDelegate`. Тест окна проверяет порядок переходов, фильтрацию чужих уведомлений
+и сброс на `inactive` при отсоединении.
+
+На iPhone и iPad Simulator прошли по 1075 тестов, на macOS Release прошли 958. Все шесть проверок cadence
+и простоя прошли в Release-хосте BlinkDemo на iPad Simulator. В покое было 0 пробуждений в секунду.
+При активной анимации Blink отправлял 43 кадра/с при 60 callbacks/с эталонного `CADisplayLink`. Нативное
+подтверждение показа измеряется на физическом устройстве. Два полных Mac Release-прогона прошли по 45
+бенчмарков. Chat prepend занял 26,9 и 39,5 мкс при пороге 40 мкс, тихие коммиты и стабилизация после
+смены safe area прошли без аллокаций.
+[Использование](../../using-blink.md#observe-window-activity),
+[SwiftUI scenePhase](https://sosumi.ai/documentation/swiftui/environmentvalues/scenephase),
+[UIKit activationState](https://sosumi.ai/documentation/uikit/uiscene/activationstate-swift.property).
+
 ## Сценарии переноса и физическая приёмка
 
 | Сценарий Stratoapp на `ca6b28093` | Проверено в BlinkDemo | Остаток |

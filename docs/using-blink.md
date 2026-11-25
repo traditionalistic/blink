@@ -6,12 +6,12 @@ the scene, layout, and Metal rendering APIs.
 
 ## Add the package
 
-In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.4.0`, and add the
+In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.5.0`, and add the
 `Blink` product to the app target. SwiftPM can declare the same dependency in a manifest.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/traditionalistic/blink", exact: "0.4.0")
+  .package(url: "https://github.com/traditionalistic/blink", exact: "0.5.0")
 ]
 ```
 
@@ -43,6 +43,26 @@ func makeGalleryController() -> UIViewController {
 
 Install the controller in your UIKit hierarchy. It updates the viewport as the window lays out and pauses
 rendering when the screen is hidden. Make changes to the scene on `UIActor` and keep UIKit calls on `MainActor`.
+
+## Observe window activity
+
+Read `@Environment(\.scenePhase)` to pause work while the host window is inactive or in the background.
+
+```swift
+struct RefreshStatus: Blink.View {
+  @Blink.Environment(\.scenePhase) private var phase
+  let setRefreshing: @Blink.UIActor (Bool) -> Void
+
+  var body: some Blink.View {
+    Blink.Text(phase == .active ? "Refresh enabled" : "Refresh paused")
+      .onChange(of: phase, initial: true) { _, phase in setRefreshing(phase == .active) }
+  }
+}
+```
+
+`BlinkHostView` follows the window's `UIWindowScene` and pauses rendering when that scene enters the background.
+Windows without a `UIWindowScene` follow the UIKit application lifecycle. A scene starts inactive before its host
+joins a window. A custom host, including a macOS host, can supply the phase using `Scene.updateEnvironment`.
 
 ## Apply adaptive colors
 
