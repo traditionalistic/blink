@@ -55,6 +55,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   private var rotationTarget: UInt32 = 0
   private var gesturesInstalled = false
   private var contextMenus: BlinkContextMenus?
+  var nativeKeyboardShortcuts: [NativeKeyboardShortcut] = []
+  var keyboardShortcutVersion: UInt64?
+  weak var keyboardShortcutController: BlinkScreenController?
+  var acceptsKeyboardShortcuts: Bool { window != nil && screenVisible && hostedPhase == .active && !isHidden }
+
+  open override var keyCommands: [UIKeyCommand]? {
+    guard acceptsKeyboardShortcuts, keyboardShortcutController == nil, !nativeKeyboardShortcuts.isEmpty else {
+      return super.keyCommands
+    }
+    return (super.keyCommands ?? []) + nativeKeyboardShortcuts.map(\.command)
+  }
+
+  open override var canBecomeFirstResponder: Bool {
+    super.canBecomeFirstResponder || (acceptsKeyboardShortcuts && !nativeKeyboardShortcuts.isEmpty)
+  }
   /// Распознаватели host'а; private(set): тесты зовут delegate-методы напрямую с ними (реальные касания в XCTest не
   /// синтезируются).
   private(set) lazy var tap: UITapGestureRecognizer = {
@@ -178,6 +193,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   open override func didMoveToWindow() {
     super.didMoveToWindow()
     syncLifecycle()
+    syncKeyboardShortcuts()
     if let screen = window?.screen, !Self.highRateKeyChecked {
       Self.highRateKeyChecked = true
       if Self.lacksHighRateKey(idiom: traitCollection.userInterfaceIdiom, maximumFramesPerSecond: screen.maximumFramesPerSecond,
@@ -256,6 +272,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     guard next != hostedPhase else { return }
     hostedPhase = next
     scene?.dispatch(next)
+    syncKeyboardShortcuts()
   }
 
   private func syncRenderingVisibility() {
@@ -266,6 +283,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     guard screenVisible != visible else { return }
     screenVisible = visible
     syncRenderingVisibility()
+    syncKeyboardShortcuts()
   }
 
   /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop. Ввод прошлой сцены отцепляется:
@@ -329,6 +347,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
     scene?.observeMirror(nil)
     scene = nil
+    syncKeyboardShortcuts()
     syncContextMenus(enabled: false)
     revealPending = false
     dragTarget = 0
@@ -364,6 +383,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// индексы скроллов в записях accessibility и островов — из него же. internal: тесты зовут напрямую.
   func syncMirror() {
     guard let scene else { return }
+    syncKeyboardShortcuts()
     syncContextMenus(enabled: scene.islands.hasContextMenus)
     let s = scene.source.snapshot
     syncScrollViews(s.scrolls)

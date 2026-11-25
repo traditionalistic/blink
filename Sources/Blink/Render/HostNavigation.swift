@@ -49,6 +49,10 @@ open class BlinkScreenController: UIViewController {
     hostView.setScreenVisible(false)
   }
 
+  @objc func handleKeyboardShortcut(_ command: UIKeyCommand) {
+    hostView.handleKeyboardShortcut(command)
+  }
+
   open override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     let size = SIMD2(Float(hostView.bounds.width), Float(hostView.bounds.height))

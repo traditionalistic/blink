@@ -1,3 +1,4 @@
+import Foundation
 import Synchronization
 
 /// Остров (спек §11, решение 7 плана 7) — аналог UIViewRepresentable без UIKit в ядре: значение, которое UIActor отдаёт
@@ -33,6 +34,7 @@ public final class IslandRegistry: Sendable {
     var entries: [UInt32: Entry] = [:]
     var submitActivations: [UInt32: SubmitActivation] = [:]
     var menus: [UInt32: ContextMenuContent] = [:]
+    var keyboardShortcuts: [RegisteredKeyboardShortcut] = []
     var nextID: UInt32 = 0
     var version: UInt64 = 0
   }
@@ -40,6 +42,7 @@ public final class IslandRegistry: Sendable {
   private let state = Mutex(State())
   private let hasSubmitActivations = Atomic(false)
   private let hasMenus = Atomic(false)
+  private let shortcutsVersion = Atomic<UInt64>(0)
 
   public init() {}
 
@@ -62,6 +65,34 @@ public final class IslandRegistry: Sendable {
   }
 
   func contextMenu(_ gesture: UInt32) -> ContextMenuContent? { state.withLock { $0.menus[gesture] } }
+
+  var keyboardShortcutVersion: UInt64 { shortcutsVersion.load(ordering: .acquiring) }
+
+  var keyboardShortcutRegistrations: [KeyboardShortcutRegistration] {
+    state.withLock { $0.keyboardShortcuts.map(\.registration) }
+  }
+
+  func keyboardShortcut(_ registration: KeyboardShortcutRegistration) -> RegisteredKeyboardShortcut? {
+    state.withLock { $0.keyboardShortcuts.first { $0.registration == registration } }
+  }
+
+  func setKeyboardShortcut(_ shortcut: RegisteredKeyboardShortcut?, for id: UUID) {
+    let replaced = state.withLock { s -> RegisteredKeyboardShortcut? in
+      var old: RegisteredKeyboardShortcut?
+      if let index = s.keyboardShortcuts.firstIndex(where: { $0.registration.id == id }) {
+        old = s.keyboardShortcuts[index]
+        if let shortcut { s.keyboardShortcuts[index] = shortcut } else { s.keyboardShortcuts.remove(at: index) }
+      } else if let shortcut {
+        s.keyboardShortcuts.append(shortcut)
+      }
+      if old?.registration != shortcut?.registration {
+        s.version &+= 1
+        shortcutsVersion.wrappingAdd(1, ordering: .releasing)
+      }
+      return old
+    }
+    withExtendedLifetime(replaced) {}
+  }
 
   func setSubmitActivation(_ activation: SubmitActivation?, for gesture: UInt32) {
     state.withLock { s in

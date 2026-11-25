@@ -17,6 +17,7 @@ enum SceneEvent: Sendable {
   case submit(TextSubmission)
   case contextMenu(ContextMenuEvent)
   case scenePhase(ScenePhase)
+  case keyboardShortcut(KeyboardShortcutRegistration)
 }
 
 private struct SceneInbox {
@@ -720,6 +721,7 @@ private struct SceneInbox {
   nonisolated func dispatch(_ e: TextSubmission) { enqueue(.submit(e)) }
   nonisolated func dispatch(_ e: ContextMenuEvent) { enqueue(.contextMenu(e)) }
   nonisolated func dispatch(_ phase: ScenePhase) { enqueue(.scenePhase(phase)) }
+  nonisolated func dispatch(_ shortcut: KeyboardShortcutRegistration) { enqueue(.keyboardShortcut(shortcut)) }
 
   private nonisolated func enqueue(_ e: SceneEvent) {
     let spawn = inbox.withLock { s -> Bool in
@@ -752,6 +754,8 @@ private struct SceneInbox {
       case .contextMenu(let m):
         if let item = islands.contextMenu(m.target)?.item(m.item), case .handler(let action) = item.action { action() }
       case .scenePhase(let phase): updateEnvironment { $0.scenePhase = phase }
+      case .keyboardShortcut(let registration):
+        if environment.scenePhase == .active { islands.keyboardShortcut(registration)?.action() }
       }
     }
   }
