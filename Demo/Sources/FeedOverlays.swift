@@ -141,11 +141,14 @@ struct FeedViewer: View, Equatable {
   /// Рамка медиа, координаты корня; ширина корня — доля коммита.
   let rect: Rect
   let width: Float
+  let active: Bool
   let library: FeedMedia.Library?
   let player: AVPlayer?
   let palette: FeedPalette
   /// Просмотр опубликован (hero можно снять — он уже закрыт просмотром на той же странице).
   let onShown: @UIActor () -> Void
+  let onPage: @UIActor (Int) -> Void
+  let onVideo: @UIActor (Bool) -> Void
   /// Закрыть: поза медиа на отпускании (для полёта обратно) и текущая страница.
   let onClose: @UIActor (_ pose: FeedPose, _ page: Int) -> Void
   @State private var dx: Float = 0
@@ -157,8 +160,8 @@ struct FeedViewer: View, Equatable {
   static let commitVelocity: Float = 800
 
   nonisolated static func == (a: FeedViewer, b: FeedViewer) -> Bool {
-    a.post == b.post && a.startPage == b.startPage && a.rect == b.rect && a.width == b.width && a.library == b.library
-      && a.player === b.player && a.palette == b.palette
+    a.post == b.post && a.startPage == b.startPage && a.rect == b.rect && a.width == b.width && a.active == b.active
+      && a.library == b.library && a.player === b.player && a.palette == b.palette
   }
 
   private var progress: Float { min(1, dx / max(width, 1)) }
@@ -178,15 +181,20 @@ struct FeedViewer: View, Equatable {
     }
     .onDrag(axis: .horizontal, changed: { v in dx = max(0, v.translation.x) * FeedViewer.resistance },
             ended: { ended($0) })
-    .accessibilityAddTraits(.isModal)
+    .accessibilityHidden(!active)
     .accessibilityAction(.escape) { close() }
-    .onAppear { appear() }
+    .onScrollVisibilityChange(threshold: 0.98) { if $0 && active { onShown() } }
+    .onChange(of: active && post.media[page] == .video, initial: true) { _, playing in onVideo(playing) }
   }
 
   @ViewBuilder private var media: some View {
     if post.media.count > 1 {
       PagedScrollView(ids: Array(post.media.indices), pageSize: rect.size,
-                      selection: Binding(get: { page }, set: { selectedPage = $0 }),
+                      selection: Binding(get: { page }, set: { value in
+                        guard let value else { return }
+                        selectedPage = value
+                        onPage(value)
+                      }),
                       edgeHandoff: .leading) { mediaPage($0) }
       .accessibilityIdentifier("feed.viewer.carousel")
     } else {
@@ -227,16 +235,11 @@ struct FeedViewer: View, Equatable {
       }
       Spacer()
       FeedPost.caption(post, accent: palette.accent).lineLimit(3)
-        .accessibilityIdentifier("feed.viewer.caption")
+        .accessibilityIdentifier("feed.viewer.caption.\(post.id)")
     }
     .padding(Insets(top: 8, leading: 16, bottom: 16, trailing: 16))
     .foregroundColor(.white)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-  }
-
-  /// Контроллер пейджинга получает начальную страницу из строки ленты.
-  private func appear() {
-    onShown()
   }
 
   private func ended(_ v: DragValue) {

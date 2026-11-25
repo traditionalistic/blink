@@ -403,6 +403,7 @@ struct PostRow: View, Equatable {
     .overlay(alignment: .topTrailing) { if post.showsCounter { counter } }
     .overlay(alignment: .bottomTrailing) { if post.hasVideo { muteButton } }
     .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.mediaFrames[id] = $0 }
+    .onDisappear { book.mediaFrames.removeValue(forKey: id) }
   }
 
   /// Страница медиа: тап — просмотр (одиночный ждёт провала двойного), двойной тап — лайк и сердце, щипок — зум;

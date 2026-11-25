@@ -1,0 +1,53 @@
+appId: dev.blink.BlinkDemo
+---
+# Launch BlinkDemo with -BlinkScene feed.
+- extendedWaitUntil:
+    visible:
+      id: "feed.post.0.media"
+    timeout: 15000
+- tapOn:
+    id: "feed.post.0.media"
+- assertVisible:
+    id: "feed.viewer.caption.0"
+- assertNotVisible:
+    id: "feed.post.0.like"
+- swipe:
+    start: 48%,76%
+    end: 48%,23%
+    duration: 500
+- assertVisible:
+    id: "feed.viewer.caption.1"
+- assertNotVisible:
+    id: "feed.viewer.caption.0"
+- swipe:
+    start: 87%,50%
+    end: 13%,50%
+    duration: 500
+- assertVisible:
+    id: "feed.viewer.counter"
+    text: "2 / 4"
+- swipe:
+    start: 48%,76%
+    end: 48%,23%
+    duration: 500
+- assertVisible:
+    id: "feed.viewer.caption.2"
+- swipe:
+    start: 48%,23%
+    end: 48%,76%
+    duration: 500
+- assertVisible:
+    id: "feed.viewer.counter"
+    text: "2 / 4"
+- swipe:
+    start: 48%,76%
+    end: 48%,23%
+    duration: 500
+- assertVisible:
+    id: "feed.viewer.caption.2"
+- tapOn:
+    id: "feed.viewer.close"
+- assertNotVisible:
+    id: "feed.viewer.close"
+- assertVisible:
+    id: "feed.post.2.media"

@@ -196,6 +196,7 @@ struct FeedPost: Identifiable, Equatable, Sendable {
   /// Страница карусели по посту: строка List, ушедшая из окна, теряет свой скролл, — `.onAppear` возвращает страницу
   /// `scrollTo(x:)` (`.scrollPosition` отложен планом, так же делает Stratoapp).
   var pages: [Int: Int] = [:]
+  var viewerPages: [Int: Int] = [:]
   /// Рамка медиа поста в координатах сцены: откуда зум и hero поднимают страницу и куда hero возвращает её.
   var mediaFrames: [Int: Rect] = [:]
   /// Рамка ⋯ поста в координатах сцены — якорь меню.
@@ -230,6 +231,8 @@ struct FeedPost: Identifiable, Equatable, Sendable {
   private var rows: Set<Int> = []
   /// Пост, открытый в оверлее.
   private var held: Int?
+  private var viewerActive = false
+  private var viewerVideo: Int?
   private var muted = true
   nonisolated init() {}
 
@@ -273,19 +276,34 @@ struct FeedPost: Identifiable, Equatable, Sendable {
 
   /// Автоплей: видно больше половины — играет, иначе пауза.
   func setVisible(_ post: Int, _ v: Bool) {
-    if v {
-      visible.insert(post)
-      entries[post]?.player.play()
-    } else {
-      visible.remove(post)
-      entries[post]?.player.pause()
-    }
+    if v { visible.insert(post) }
+    else { visible.remove(post) }
+    updatePlayback(post)
+  }
+
+  func setViewerActive(_ active: Bool) {
+    viewerActive = active
+    if !active { viewerVideo = nil }
+    resume()
+  }
+
+  func setViewerVideo(_ post: Int, playing: Bool) {
+    let previous = viewerVideo
+    if playing { viewerVideo = post }
+    else if viewerVideo == post { viewerVideo = nil }
+    if let previous, previous != post { updatePlayback(previous) }
+    updatePlayback(post)
+  }
+
+  private func updatePlayback(_ post: Int) {
+    if viewerActive ? viewerVideo == post : visible.contains(post) { entries[post]?.player.play() }
+    else { entries[post]?.player.pause() }
   }
 
   func pauseAll() { for e in entries.values { e.player.pause() } }
 
   /// Возврат на сцену: видимые снова играют (их видимость за время паузы не менялась — нового вызова не будет).
-  func resume() { for p in visible { entries[p]?.player.play() } }
+  func resume() { for p in entries.keys { updatePlayback(p) } }
 }
 
 /// Крючки сцены для `FeedDemo.start()`/`stop()`: `.onAppear`/`.onDisappear` при смене сцены демо не приходят (как
@@ -342,7 +360,7 @@ struct FeedScreen: View {
 
   private enum Row { case skeleton(stories: Bool), stories, post(FeedPost), footer }
   private struct Item { let id: Int; let row: Row }
-  /// Открытый просмотр: пост и страница, с которой открыт (она прозрачна в строке, пока просмотр открыт).
+  /// Текущий пост и страница, скрытая в соответствующей строке ленты.
   private struct Viewing: Equatable { let post: Int; let page: Int }
 
   /// Строки List: до загрузки — скелетон, потом сторис, посты и футер. Id футера — от числа постов (сентинел).
@@ -529,11 +547,7 @@ struct FeedScreen: View {
   private var overlays: some View {
     ZStack(alignment: .topLeading) {
       if let zoom { FeedZoomOverlay(zoom: zoom, media: overlayMedia(zoom.post, zoom.kind), driver: book.zoom) }
-      if let viewing, let p = post(viewing.post) {
-        FeedViewer(post: p, startPage: viewing.page, rect: viewerRect(p), width: root.width, library: library,
-                   player: p.hasVideo ? player(p.id) : nil, palette: palette,
-                   onShown: { if hero?.opening == true { hero = nil } }, onClose: { closeViewer($0, $1) })
-      }
+      if let viewing { viewer(viewing) }
       if let hero {
         FeedHeroOverlay(hero: hero, media: overlayMedia(hero.post, hero.kind)) { flyHero() }
       }
@@ -554,6 +568,37 @@ struct FeedScreen: View {
       if let menu { menuCard(menu) }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  }
+
+  private func viewer(_ viewing: Viewing) -> some View {
+    let selection = Binding<Int?>(get: { self.viewing?.post }, set: { id in
+      if let id { selectViewerPost(id) }
+    })
+    return PagedScrollView(.vertical, ids: posts.map(\.id), pageSize: root.size, selection: selection) { id in
+      if let post = post(id) {
+        let active = id == viewing.post
+        FeedViewer(post: post, startPage: book.viewerPages[id] ?? book.pages[id] ?? 0,
+                   rect: viewerRect(post), width: root.width, active: active, library: library,
+                   player: active && post.hasVideo ? player(id) : nil, palette: palette,
+                   onShown: { if hero?.opening == true && hero?.post == id { hero = nil } },
+                   onPage: { book.viewerPages[id] = $0 },
+                   onVideo: { playing in
+                     if !playing || self.viewing?.post == id { players.setViewerVideo(id, playing: playing) }
+                   },
+                   onClose: { pose, page in
+                     if self.viewing?.post == id { closeViewer(pose, page) }
+                   })
+      }
+    }
+    .accessibilityIdentifier("feed.viewer.posts")
+    .accessibilityAddTraits(.isModal)
+  }
+
+  private func selectViewerPost(_ id: Int) {
+    guard viewing != nil, viewing?.post != id else { return }
+    viewing = Viewing(post: id, page: book.pages[id] ?? 0)
+    players.hold(id)
+    if posts.suffix(3).contains(where: { $0.id == id }) { loadMore() }
   }
 
   private var actions: FeedPostActions {
@@ -659,6 +704,8 @@ struct FeedScreen: View {
     } completion: {
       guard let h = hero, h.session == session else { return }
       if h.opening {
+        book.viewerPages[h.post] = h.page
+        players.setViewerActive(true)
         viewing = Viewing(post: h.post, page: h.page)
       } else {
         hero = nil
@@ -670,18 +717,21 @@ struct FeedScreen: View {
   /// Закрыть просмотр (жест, кнопка, escape): строка ленты листается на страницу просмотра, копия летит из позы
   /// отпускания в рамку медиа строки. Строки нет (рамки нет) — просмотр просто закрывается.
   private func closeViewer(_ from: FeedPose, _ page: Int) {
-    guard let v = viewing, let p = post(v.post), let f = book.mediaFrames[p.id], !f.isEmpty else {
-      viewing = nil
+    guard let v = viewing, let p = post(v.post) else { return }
+    viewing = nil
+    book.viewerPages.removeAll(keepingCapacity: true)
+    players.setViewerActive(false)
+    if let f = book.mediaFrames[p.id], page != book.pages[p.id] ?? 0 {
+      book.carousels[p.id]?.scrollTo(x: Double(Float(page) * f.width))
+    }
+    book.pages[p.id] = page
+    guard let f = book.mediaFrames[p.id], f.intersects(root) else {
+      scroller.scrollTo(id: p.id, anchor: .center)
       players.hold(nil)
       return
     }
-    if page != book.pages[p.id] ?? 0 {
-      book.pages[p.id] = page
-      book.carousels[p.id]?.scrollTo(x: Double(Float(page) * f.width))
-    }
     let rect = viewerRect(p)
     book.sessions += 1
-    viewing = nil
     hero = FeedHero(session: book.sessions, post: p.id, page: page, kind: p.media[page], rect: rect, from: from,
                     to: pose(of: local(f), in: rect), opening: false)
   }

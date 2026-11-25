@@ -38,3 +38,43 @@ import Testing
   try #require(await offsetIs(300))
   #expect(selected == 10)
 }
+
+@UIActor @Test func verticalPagerVirtualizesAndPreservesSelectionOnResize() async throws {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  var selected: Int? = 20
+  var appeared = Set<Int>()
+  let binding = Binding(get: { selected }, set: { selected = $0 })
+  func install(height: Float) {
+    scene.viewport = SIMD2(100, height)
+    scene.setContent(PagedScrollView(.vertical, ids: Array(0..<100), pageSize: SIMD2(100, height),
+                                     selection: binding) { id in
+      Rectangle(fill: .white).onAppear { appeared.insert(id) }
+    })
+    scene.commit()
+  }
+  func offsetIs(_ expected: Double) async -> Bool {
+    for _ in 0..<20 {
+      scene.commit()
+      if let scroll = scene.source.snapshot.scrolls.first,
+         let node = scene.tree.scrollNode(id: scroll.id),
+         scene.tree.scrollGeometry(node).contentOffset.y == expected { return true }
+      await Task.yield()
+    }
+    return false
+  }
+
+  install(height: 100)
+  try #require(await offsetIs(2_000))
+  #expect(appeared.contains(20))
+  #expect(appeared.count < 20)
+
+  let scroll = try #require(scene.source.snapshot.scrolls.first)
+  let node = try #require(scene.tree.scrollNode(id: scroll.id))
+  scene.scrollOffset(node, to: 2_100, animated: false)
+  scene.commit()
+  #expect(selected == 21)
+
+  install(height: 140)
+  try #require(await offsetIs(2_940))
+  #expect(selected == 21)
+}

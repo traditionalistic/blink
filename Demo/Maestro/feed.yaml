@@ -16,9 +16,10 @@ appId: dev.blink.BlinkDemo
 # «успокоиться» — ожидания после жестов короткие (как в chat.yaml).
 - scrollUntilVisible:
     element:
-      id: "feed.post.6.header"
+      id: "feed.post.6.menu"
     direction: DOWN
     speed: 65
+    waitToSettleTimeoutMs: 100
     timeout: 30000
 - takeScreenshot: feed-scrolled
 - scrollUntilVisible:
@@ -26,6 +27,7 @@ appId: dev.blink.BlinkDemo
       id: "feed.story.mine"
     direction: UP
     speed: 65
+    waitToSettleTimeoutMs: 100
     timeout: 30000
 # Двойной тап по фото поста 0: лайк (+1, без K — 87 лайков) и вспышка сердца.
 - assertVisible: "нравится 87"
@@ -68,19 +70,18 @@ appId: dev.blink.BlinkDemo
 # рушится; вернувшись, строка встаёт на страницу из модели (`FeedBook.pages` + `scrollTo(x:)` в `.onAppear`).
 - scrollUntilVisible:
     element:
-      id: "feed.post.6.header"
+      id: "feed.post.6.menu"
     direction: DOWN
     speed: 65
+    waitToSettleTimeoutMs: 100
     timeout: 30000
 - scrollUntilVisible:
     element:
-      id: "feed.post.1.counter"
+      id: "feed.post.1.menu"
     direction: UP
     speed: 65
+    waitToSettleTimeoutMs: 100
     timeout: 30000
-- assertVisible:
-    id: "feed.post.1.counter"
-    text: "2 / 4"
 # Просмотр поста: тап по странице — hero-полёт, затем просмотр на той же странице («2 / 4» у его счётчика). Закрытие —
 # как у Stratoapp: только вправо и только с первой страницы; карусель отдаёт жесту закрытия начальный край
 # (`.scrollEdgeHandoff(.leading)`) — настоящим порядком жестов UIKit: свайп влево с последней страницы — резинка
@@ -92,6 +93,9 @@ appId: dev.blink.BlinkDemo
       id: "feed.post.1.media.1"
     direction: DOWN
     timeout: 10000
+- assertVisible:
+    id: "feed.post.1.counter"
+    text: "2 / 4"
 - tapOn:
     id: "feed.post.1.media.1"
 - extendedWaitUntil:
