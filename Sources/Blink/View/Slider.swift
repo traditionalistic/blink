@@ -9,6 +9,7 @@ public struct Slider: View {
   @State private var trackGeometry = SIMD2<Float>.zero
   @Environment(\.layoutDirection) private var direction
   @Environment(\.isEnabled) private var isEnabled
+  @Environment(\.resolvedTintColor) private var inheritedTint
 
   private static let thumbRadius: Float = 12
   private static let tint = RGBA(r: 0.18, g: 0.50, b: 0.95)
@@ -36,7 +37,7 @@ public struct Slider: View {
     ZStack {
       ZStack {
         Capsule().fill(RGBA(r: 0.46, g: 0.46, b: 0.48))
-        Rectangle(fill: Self.tint)
+        Rectangle(fill: inheritedTint ?? Self.tint)
           .scaleEffect(x: fraction, anchor: rtl ? .trailing : .leading)
       }
       .frame(height: 4)

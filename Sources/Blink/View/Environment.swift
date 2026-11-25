@@ -19,7 +19,7 @@ public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
 /// (Scene.updateEnvironment, решение 1 плана 10, решение I1 финальной волны плана 12, решение 6 плана 14, Task 9 плана 21).
 public struct EnvironmentValues: Equatable, Sendable {
   public var font = Font.body
-  public var foregroundColor = RGBA.white
+  private var fixedForegroundColor = RGBA.white
   /// Направление раскладки (решение 2 плана 10): в .rightToLeft стеки, выравнивания и отступы зеркальны, текст — справа.
   public var layoutDirection = LayoutDirection.leftToRight
   /// Dynamic Type (решение 4 плана 10): шрифты с текстовым стилем масштабируются по нему.
@@ -48,6 +48,26 @@ public struct EnvironmentValues: Equatable, Sendable {
   /// `EnvironmentValues` (`match`, `Text._reconcile`) двумя retain/release. nil — не используется; каждая запись — новый бокс.
   var extras: EnvironmentExtras?
   public nonisolated init() {}
+
+  public var foregroundColor: RGBA {
+    get { adaptiveForegroundColor?.resolve(in: colorScheme) ?? fixedForegroundColor }
+    set {
+      fixedForegroundColor = newValue
+      if adaptiveForegroundColor != nil { adaptiveForegroundColor = nil }
+    }
+  }
+
+  var adaptiveForegroundColor: Color? {
+    get { self[AdaptiveForegroundKey.self] }
+    set { self[AdaptiveForegroundKey.self] = newValue }
+  }
+
+  public var tintColor: Color? {
+    get { self[TintColorKey.self] }
+    set { self[TintColorKey.self] = newValue }
+  }
+
+  var resolvedTintColor: RGBA? { tintColor?.resolve(in: colorScheme) }
 
   public subscript<K: EnvironmentKey>(_ key: K.Type) -> K.Value {
     get {
@@ -79,6 +99,9 @@ public struct EnvironmentValues: Equatable, Sendable {
     extras?.objects.first { $0.key == id }?.object
   }
 }
+
+private enum AdaptiveForegroundKey: EnvironmentKey { static let defaultValue: Color? = nil }
+private enum TintColorKey: EnvironmentKey { static let defaultValue: Color? = nil }
 
 /// Неизменяемое хранилище своих ключей и объектов (`let` — `Sendable` без `@unchecked`). Равенство: тот же бокс — сразу
 /// равны; иначе по содержимому (свои ключи — через `CustomEntry`, объекты — по типу и `===`).

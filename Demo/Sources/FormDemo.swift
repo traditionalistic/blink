@@ -41,7 +41,6 @@ struct FormScreen: View {
   static let titles = ["Уведомления", "Звук", "Тёмная тема", "Геолокация", "Автообновление", "Сотовые данные",
                        "Bluetooth", "Синхронизация", "Резервная копия", "Аналитика", "Подсказки", "Жесты"]
   static let fieldInsets = Insets(top: 12, leading: 12, bottom: 12, trailing: 12)
-  static let fieldFill = RGBA(r: 0.17, g: 0.17, b: 0.21)
   @State private var enabled: Set<Int> = [0]
   @State private var name = ""
   @State private var comment = ""
@@ -52,7 +51,7 @@ struct FormScreen: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Rectangle(fill: RGBA(r: 0.12, g: 0.12, b: 0.16)).frame(height: 170)
+      Blink.Color.systemBackground.frame(height: 170)
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           Text("Настройки").font(.system(.title, weight: 700)).accessibilityAddTraits(.header)
@@ -62,16 +61,16 @@ struct FormScreen: View {
             .focused($focus, equals: .name)
             .onSubmit { focus = .password }
             .padding(FormScreen.fieldInsets)
-            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .background(Blink.Color.secondarySystemBackground, cornerRadius: 10)
             .accessibilityIdentifier("name-field")
-          Text(name.isEmpty ? "Имя не задано" : "Привет, \(name)!")
+          Text(name.isEmpty ? "Имя не задано" : "Привет, \(name)!").foregroundStyle(.secondary)
           SecureField("Пароль", text: $password)
             .textContentType(.password)
             .submitLabel(.done)
             .focused($focus, equals: .password)
             .onSubmit { focus = nil }
             .padding(FormScreen.fieldInsets)
-            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .background(Blink.Color.secondarySystemBackground, cornerRadius: 10)
             .accessibilityIdentifier("password-field")
           ForEach(0..<FormScreen.titles.count) { i in
             if i == 6 {
@@ -98,21 +97,23 @@ struct FormScreen: View {
           TextEditor(text: $notes)
             .font(.system(size: Float(noteFontSize)))
             .frame(height: 100)
-            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .background(Blink.Color.secondarySystemBackground, cornerRadius: 10)
             .accessibilityLabel("Заметки")
             .accessibilityIdentifier("notes-editor")
           // Поле в самом низу формы (решение 6 плана 10): клавиатура его не закрывает — скролл выезжает, корень укорачивается.
           TextField("Комментарий", text: $comment, axis: .vertical)
             .lineLimit(1...13)
             .padding(FormScreen.fieldInsets)
-            .background(FormScreen.fieldFill, cornerRadius: 10)
+            .background(Blink.Color.secondarySystemBackground, cornerRadius: 10)
             .accessibilityIdentifier("comment-field")
         }
         .padding(16)
         .autocorrectionDisabled()
       }
     }
-    .foregroundColor(RGBA(r: 0.92, g: 0.92, b: 0.95))
+    .foregroundStyle(.primary)
+    .tint(.systemBlue)
+    .background(Blink.Color.systemBackground)
   }
 
   private func setEnabled(_ index: Int, _ on: Bool) {

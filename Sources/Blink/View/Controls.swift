@@ -78,7 +78,8 @@ extension Label where Title == Text, Icon == Image {
 public struct Toggle<Label: View>: View {
   let isOn: Binding<Bool>
   let label: Label
-  private var tint = RGBA(r: 0.19, g: 0.60, b: 0.29)
+  private var tint: RGBA?
+  @Environment(\.resolvedTintColor) private var inheritedTint
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.layoutDirection) private var direction
 
@@ -103,7 +104,7 @@ public struct Toggle<Label: View>: View {
         label
         Spacer()
         ZStack {
-          Capsule().fill(on ? tint : RGBA(r: 0.45, g: 0.45, b: 0.48))
+          Capsule().fill(on ? tint ?? inheritedTint ?? RGBA(r: 0.19, g: 0.60, b: 0.29) : RGBA(r: 0.45, g: 0.45, b: 0.48))
           Circle().fill(.white).frame(width: 27, height: 27).offset(x: offset)
         }
         .frame(width: 51, height: 31)
@@ -129,6 +130,7 @@ public struct ProgressView: View {
   private var style = ProgressViewStyle.automatic
   private var fill: RGBA?
   private var track: RGBA?
+  @Environment(\.resolvedTintColor) private var inheritedTint
   @Environment(\.foregroundColor) private var foregroundColor
   @Environment(\.layoutDirection) private var direction
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -160,7 +162,7 @@ public struct ProgressView: View {
   }
 
   private var circular: Bool { style == .circular || (style == .automatic && fraction == nil) }
-  private var color: RGBA { fill ?? foregroundColor }
+  private var color: RGBA { fill ?? inheritedTint ?? foregroundColor }
   private var trackColor: RGBA {
     track ?? RGBA(r: color.r, g: color.g, b: color.b, a: color.a * 0.24)
   }

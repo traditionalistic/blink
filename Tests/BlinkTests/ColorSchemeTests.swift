@@ -26,3 +26,50 @@ import Testing
   let m = Material(radius: 10, tint: RGBA(r: 0.2, g: 0.2, b: 0.2, a: 0.5))
   #expect(m.tint(for: .dark) == m.tint)
 }
+
+@Test func namedColorsLoadBothAppearances() throws {
+  let color = try #require(Color(named: "TestAppearanceColor", bundle: .module))
+  #expect(color.resolve(in: .light).r > 0.99)
+  #expect(color.resolve(in: .light).b < 0.01)
+  #expect(color.resolve(in: .dark).r < 0.01)
+  #expect(color.resolve(in: .dark).b > 0.99)
+  #expect(Color(named: "MissingAppearanceColor", bundle: .module) == nil)
+  #expect(Color.primary.resolve(in: .light).r < Color.primary.resolve(in: .dark).r)
+}
+
+@Test @UIActor func adaptiveForegroundUsesTheDescendantsSchemeAndRespectsFixedOverrides() {
+  let scene = Scene(viewport: SIMD2(200, 200))
+  let light = RGBA(r: 0.8, g: 0.1, b: 0.2)
+  let dark = RGBA(r: 0.1, g: 0.2, b: 0.8)
+  scene.setContent(VStack {
+    Text("Inherited appearance")
+    Text("Local appearance").environment(\.colorScheme, .light)
+    HStack { Text("Fixed color") }.foregroundColor(.white)
+  }.foregroundStyle(Color(light: light, dark: dark)))
+  scene.commit()
+
+  func textColors() -> [RGBA] {
+    scene.tree.nodes.indices.filter { scene.tree.nodes[$0].kind == .text }.map { scene.tree.paint[$0].fill }
+  }
+  #expect(textColors() == [light, light, .white])
+  scene.updateEnvironment { $0.colorScheme = .dark }
+  scene.commit()
+  #expect(textColors() == [dark, light, .white])
+}
+
+@Test @UIActor func adaptiveBackgroundAndSliderTintUpdateOnSchemeChange() {
+  let scene = Scene(viewport: SIMD2(200, 200))
+  let light = RGBA(r: 0.8, g: 0.1, b: 0.2)
+  let dark = RGBA(r: 0.1, g: 0.2, b: 0.8)
+  let background = Color(light: .white, dark: .black)
+  scene.setContent(Slider(value: .constant(0.5))
+    .tint(Color(light: light, dark: dark))
+    .background(background, cornerRadius: 10))
+  scene.commit()
+  #expect(scene.source.snapshot.paint.contains { $0.fill == light })
+  #expect(scene.source.snapshot.paint.contains { $0.fill == .white && $0.radii == SIMD4(repeating: 10) })
+  scene.updateEnvironment { $0.colorScheme = .dark }
+  scene.commit()
+  #expect(scene.source.snapshot.paint.contains { $0.fill == dark })
+  #expect(scene.source.snapshot.paint.contains { $0.fill == .black && $0.radii == SIMD4(repeating: 10) })
+}
