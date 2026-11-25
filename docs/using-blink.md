@@ -6,12 +6,12 @@ the scene, layout, and Metal rendering APIs.
 
 ## Add the package
 
-In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.3.0`, and add the
+In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.4.0`, and add the
 `Blink` product to the app target. SwiftPM can declare the same dependency in a manifest.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/traditionalistic/blink", exact: "0.3.0")
+  .package(url: "https://github.com/traditionalistic/blink", exact: "0.4.0")
 ]
 ```
 
@@ -46,9 +46,10 @@ rendering when the screen is hidden. Make changes to the scene on `UIActor` and 
 
 ## Apply adaptive colors
 
-`Color` holds the light and dark sRGB values for a solid color. Use system roles like `.primary` and
-`.systemBackground`, provide custom values with `Color(light:dark:)`, or load a bundle asset with
-`Color(named:bundle:)`. Name lookup returns `nil` for a missing asset.
+`Color` resolves a solid sRGB color for the current appearance and contrast. Use system roles like `.primary`
+and `.systemBackground`, provide a pair with `Color(light:dark:)`, or load a bundle asset with
+`Color(named:bundle:)`. A custom palette can supply increased-contrast values with
+`Color(light:dark:highContrastLight:highContrastDark:)`. Name lookup returns `nil` for a missing asset.
 
 ```swift
 VStack {
@@ -60,9 +61,14 @@ VStack {
 .background(.systemBackground)
 ```
 
-Foreground color resolves in each descendant's `colorScheme`. A fixed `.foregroundColor` still overrides it
-in a nested scope. Blink toggles, sliders, and progress indicators use inherited `.tint`. Qualify `Blink.Color`
-in a file that also imports SwiftUI.
+Foreground color resolves in each descendant's `colorScheme` and `colorSchemeContrast`. A fixed `.foregroundColor`
+overrides it in a nested scope. Blink toggles, sliders, and progress indicators use inherited `.tint`.
+`BlinkHostView` updates contrast when UIKit reports a change. A macOS host can set `colorSchemeContrast` through
+`Scene.updateEnvironment` using `NSWorkspace.accessibilityDisplayShouldIncreaseContrast`. Views can read the value
+with `@Environment(\.colorSchemeContrast)`. Qualify `Blink.Color` in a file that also imports SwiftUI.
+
+UIKit loads standard and increased-contrast variants for system and asset colors. On macOS, these colors capture
+the AppKit contrast active at construction. An explicit four-color palette adapts on either platform.
 
 ## Resolve a custom shape style
 

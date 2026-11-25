@@ -375,8 +375,26 @@ Chat prepend занял 26,0–29,4 мкс. [Использование Color](.
 Если обе краски фигуры используют градиенты, рендерер применяет градиент обводки и первый цвет заливки.
 На iOS Simulator прошли 1073 теста, на macOS Release прошли 958. Два полных Release-прогона прошли по
 45 бенчмарков. Chat prepend занял 29,5 и 39,6 мкс при пороге 40 мкс. На iPhone 17 Pro Simulator форма
-отрисовала обновлённый заголовок в тёмной теме. [Пример стиля](../../using-blink.md#resolve-a-custom-shape-style),
+отрисовала обновлённый заголовок в тёмной теме. Отдельный SwiftPM-пакет подключил опубликованный `0.3.0`,
+инициализировал Metal и проверил пользовательскую заливку, обводку и фон. [Пример стиля](../../using-blink.md#resolve-a-custom-shape-style),
 [SwiftUI ShapeStyle](https://sosumi.ai/documentation/swiftui/shapestyle).
+
+### Повышенная контрастность
+
+`ColorSchemeContrast` доступен через `EnvironmentValues`. UIKit-хост обновляет существующую сцену при изменении
+контраста. Системные и asset-цвета iOS выбирают вариант из четырёх комбинаций темы и контраста. На macOS
+системные и asset-цвета захватывают текущую настройку AppKit при создании. Явная палитра из четырёх значений
+адаптируется на обеих платформах.
+
+На iOS Simulator прошли 1074 теста, на macOS Release прошли 958. При включении системного контраста в
+BlinkDemo изменились цвета отрисованной формы, а переключатель Bluetooth сохранил состояние. Повторно прошли
+Maestro `chat-navigation` и `feed-post-paging`. В двух полных Release-прогонах прошли по 45 бенчмарков.
+Chat prepend занял 27,2 и 33,4 мкс при пороге 40 мкс. Тихие коммиты и стабилизация после смены safe area
+прошли без аллокаций. Для физической проверки собран Release-бандл `BlinkBenchmarksDevice` под iOS arm64.
+[Использование](../../using-blink.md#apply-adaptive-colors),
+[SwiftUI ColorSchemeContrast](https://sosumi.ai/documentation/swiftui/colorschemecontrast),
+[UIKit accessibilityContrast](https://sosumi.ai/documentation/uikit/uitraitcollection/accessibilitycontrast),
+[AppKit Increase Contrast](https://sosumi.ai/documentation/appkit/nsworkspace/accessibilitydisplayshouldincreasecontrast).
 
 ## Сценарии переноса и физическая приёмка
 
