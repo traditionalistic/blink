@@ -30,6 +30,47 @@ rich text в полях и нативный интерфейс macOS. Даты �
 липкими строками. Для списка разговоров Stratoapp по-прежнему нужен переиспользуемый API свайпов.
 [Сверка и приёмка подпроекта 26](../plans/2026-10-01-parity-performance.md#системные-взаимодействия-подпроект-26).
 
+### Повторная сверка после подпроекта 26
+
+Срез Blink `ed76ce5`, Stratoapp `ca6b28093`. Для Stratoapp проверен коммит `HEAD` в модулях чата, ленты,
+просмотра постов и историй. Номера групп относятся к исходной таблице ниже. Матрица описывает код и публичные
+контракты. Поведение на устройствах проверяется отдельно.
+
+| Группа | Что уже покрывает Blink | Подтверждённый пробел и сценарий Stratoapp |
+|---|---|---|
+| 4. Навигация и презентации | `BlinkHostView` можно встроить в UIKit. `HostContextMenu` открывает системный лист выделения. Профиль, фото и комментарии в Demo открываются собственными оверлеями. | У Blink нет публичного стека маршрутов, `sheet`, полноэкранной презентации, диалогов и моста для произвольного UIKit-контроллера. `ChatContainerView` привязывает `NavigationStack` к маршрутам, открывает birthday picker с детентами и полноэкранные браузер и shared content. `FeedContainerView` полноэкранно открывает просмотр поста. |
+| 5. Системные взаимодействия | Нативное меню сообщения, копирование, окно выделения и хаптика. Липкие строки покрывают даты. Горизонтальный drag покрывает жест ответа. | Нужны общие действия строки списка разговоров. `ChatListSwipeActionsController` раскрывает кнопки закрепления, переноса в запросы и удаления. Это отдельное поведение с конкуренцией за горизонтальный жест. |
+| 6. Цвет | `RGBA`, наследуемый foreground, `colorScheme` из UIKit, палитры Demo, светлые и тёмные материалы, градиенты и template SF Symbols. | Семантический и asset-цвет, разрешаемый по окружению, общий `ShapeStyle` и tint для контролов. В Stratoapp тема задаёт accent для `ChatConversationSearchBar`, а просмотровщик применяет tint и к системным элементам. Поддержка широкой гаммы относится к группе 13. |
+| 7. Жесты | Тап, двойной тап, long press, drag по оси, long press → drag, pinch и частные правила совместимости с UIScrollView. Свайп ответа в Demo работает. | Публичная композиция и приоритет жестов, состояние на время жеста, поворот и точка обычного тапа. Редактор фото `ChatPhotoEditorCanvas` совмещает magnify, rotate и drag. Это конкретный сценарий сложнее свайпа ответа. |
+| 8. Layout | Стеки, padding, ограниченная и гибкая рамки, включая `maxWidth: .infinity`, safe area, трансформы и наблюдение геометрии. | `onGeometryChange` сообщает результат измерения. `GeometryReader` участвует в построении контента по доступной области. `ChatMediaViewer` и `ChatPhotoEditorCanvas` используют эту область в компоновке. Общие `Layout`, `ViewThatFits`, `fixedSize`, alignment guides, `position` и `zIndex` отсутствуют. |
+| 9. Анимации | Пружины, транзакции и completion, переходы, FLIP для перестановок, keyframes и `TimelineView(.animation)`. | Синхронизация геометрии двух представлений по namespace, числовые переходы, пользовательский `Animatable`, фазовые и периодические расписания. `ChatConversationInputPanel` применяет matched geometry при записи, `ChatUnreadBadge` анимирует изменение счётчика. |
+| 10. Скролл и контейнеры | Виртуализированный вертикальный `List`, скролл к его строке по ID, прокрутка к краям и смещениям, липкие даты, пейджинг и наблюдение прокрутки. | Общая привязка позиции к ID и виртуализация горизонтальных рядов и сеток. В `ChatMediaViewer` используется `LazyHStack` с `ScrollPosition`, в `PostViewerView` позиция синхронизируется с текущим постом в обе стороны, в `ChatAttachSheet` есть сетка. `ScrollController.scrollTo(id:)` адресует строки `List`. У обычного `ScrollView` доступны смещения и края. |
+| 11. Фигуры и композиция | Встроенные SDF-фигуры, trim круга, градиенты, скруглённый clip, слои Metal, тени, blur и стекло. | Произвольные `Path` и маски, общий Canvas, режимы смешивания и цветовые фильтры. `ChatPhotoEditState+Shape` строит пути редактора, `ChatConversationChromeViews` использует градиентную маску UIKit. |
+| 12. Контролы | Нативные текстовые поля, построенные вручную кнопки и индикаторы Demo, `UIViewRepresentable` для системных контролов. | Публичные `Button`, `ProgressView`, `Toggle`/slider с состоянием и семантикой, составные label/group и системный share. `ChatConversationInputPanel` и `FeedPublishTasksRow` показывают прогресс. `ChatDetailsQRSheet` использует `ShareLink`, просмотр медиа — `UIActivityViewController`. |
+| 13. Медиа и дисплей | Локальные и asset-изображения, GIF, видео из `AVPlayer` в текстуру, управление видимостью в Demo и ограничение резидентных текстур. | Нет публичных фаз удалённой загрузки, явного тракта Display P3 и системной интеграции PiP/AirPlay/Now Playing. Для текущего переноса подтверждена необходимость удалённой загрузки и lifecycle медиа: `ChatMediaViewer` разрешает локальные и сетевые URL и управляет `AVPlayerLayer`, а видеокружок имеет плавающий player внутри приложения. Системный PiP — отдельная возможность Apple. |
+| 14. Доступность | Accessibility-дерево UIKit, Dynamic Type, modal scope, labels, custom actions, reduce motion, reduce transparency и differentiate without color. | Альтернативные команды Voice Control, регулируемые действия, Smart Invert, Bold Text, Increase Contrast и роторы требуют API или платформенных проверок. В Stratoapp регулируемые действия есть на crop/adjustment и в `PostViewerClipProgressDriver`. |
+| 15. iPad и клавиатура | Safe area, отслеживание экранной и плавающей клавиатуры через `UIKeyboardLayoutGuide`, раскрытие активного поля, UIKit traits для ввода и пауза рендера в фоне. | Нет общих app shortcuts, pointer/hover, size classes и публичного `scenePhase`. Проверка аппаратной клавиатуры, изменения размера окна и iPad-презентаций остаётся в ручной матрице. В `ChatMediaViewer` зависимость от размера окна видна в `containerRelativeFrame`. Документация UIKit отдельно определяет якорь iPad для share. |
+
+Сверку можно повторить по следующим файлам Blink. [Хост UIKit](../../../Sources/Blink/Render/HostView.swift),
+[геометрия](../../../Sources/Blink/View/Geometry.swift), [скролл](../../../Sources/Blink/View/ScrollController.swift),
+[контролы и медиа](../../../Sources/Blink/View/Primitives.swift), [жесты](../../../Sources/Blink/View/Gestures.swift),
+[презентация выделения](../../../Sources/Blink/Render/HostContextMenu.swift).
+
+Контракты Apple проверены через Sosumi.
+
+- `NavigationStack` синхронизирует маршруты с push/pop. `sheet` управляется binding, UIKit даёт детенты, а системный share на iPad требует popover с якорем. [NavigationStack](https://sosumi.ai/documentation/swiftui/navigationstack), [sheet](<https://sosumi.ai/documentation/swiftui/view/sheet(ispresented:ondismiss:content:)>), [UISheetPresentationController](https://sosumi.ai/documentation/uikit/uisheetpresentationcontroller), [UIActivityViewController](https://sosumi.ai/documentation/uikit/uiactivityviewcontroller)
+- `swipeActions` относится к строке списка, а `simultaneousGesture` определяет совместную обработку жестов. [swipeActions](<https://sosumi.ai/documentation/swiftui/view/swipeactions(edge:allowsfullswipe:content:)>), [simultaneousGesture](<https://sosumi.ai/documentation/swiftui/view/simultaneousgesture(_:including:)>)
+- `GeometryReader` строит контент от собственного размера, `ViewThatFits` выбирает первую помещающуюся ветку, `ScrollPosition` связывает позицию, а lazy grid создаёт элементы по мере необходимости. [GeometryReader](https://sosumi.ai/documentation/swiftui/geometryreader), [ViewThatFits](https://sosumi.ai/documentation/swiftui/viewthatfits), [ScrollPosition](<https://sosumi.ai/documentation/swiftui/view/scrollposition(_:anchor:)>), [LazyVGrid](https://sosumi.ai/documentation/swiftui/lazyvgrid)
+- Matched geometry связывает представления по ID и namespace, а Canvas поддерживает непосредственное рисование. [matchedGeometryEffect](<https://sosumi.ai/documentation/swiftui/view/matchedgeometryeffect(id:in:properties:anchor:issource:)>), [Canvas](https://sosumi.ai/documentation/swiftui/canvas)
+- `Color` разрешается в контексте, цветовое пространство слоя задаётся отдельно, а PiP обслуживает контроллер AVKit. [Color](https://sosumi.ai/documentation/swiftui/color), [CAMetalLayer.colorspace](https://sosumi.ai/documentation/quartzcore/cametallayer/colorspace), [AVPictureInPictureController](https://sosumi.ai/documentation/avkit/avpictureinpicturecontroller)
+- Альтернативные команды, изменяемые значения и аппаратные клавиши имеют отдельные контракты. [Accessibility input labels](<https://sosumi.ai/documentation/swiftui/view/accessibilityinputlabels(_:)>), [Accessibility adjustable action](<https://sosumi.ai/documentation/swiftui/view/accessibilityadjustableaction(_:)>), [UIKeyCommand](https://sosumi.ai/documentation/uikit/uikeycommand)
+
+Для переноса чата первый сквозной сценарий — список разговоров → переписка → детали → назад, затем лист вложений
+или системный share с возвратом в ту же переписку. Эти переходы используют один маршрут и проверяют восстановление
+состояния композера и списка. Следующий независимый сценарий — свайпы в списке разговоров. Для ленты основной пробел
+после презентаций — пейджинг с двусторонним ID в просмотровщике постов и медиа. Переходы записи, редактор фото,
+расширенная доступность и цвет дисплея имеют собственные сценарии проверки.
+
 ## Общая картина
 
 Blink сегодня — движок чата и ленты, а не общий SwiftUI. Есть: `Text` (rich, Markdown, ссылки), `Image`

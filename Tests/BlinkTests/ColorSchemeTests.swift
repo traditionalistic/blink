@@ -6,7 +6,9 @@ import Testing
   s.updateEnvironment { $0.colorScheme = .dark }
   s.setContent(Rectangle(fill: .clear).background(.bar))
   s.commit()
-  let dark = try #require(Material.bar.darkTint)
+  // Xcode 27 Mac Release loses the RGBA payload in #require's optional property-access check.
+  let tint = Material.bar.darkTint
+  let dark = try #require(tint)
   #expect(s.source.snapshot.paint.first?.fill == dark)
 }
 
@@ -15,7 +17,8 @@ import Testing
   s.updateEnvironment { $0.colorScheme = .dark; $0.accessibilityReduceTransparency = true }
   s.setContent(Rectangle(fill: .clear).background(.regular))
   s.commit()
-  let t = try #require(Material.regular.darkTint)
+  let tint = Material.regular.darkTint
+  let t = try #require(tint)
   #expect(s.source.snapshot.paint.first?.fill == RGBA(r: t.r, g: t.g, b: t.b, a: 1))
 }
 
