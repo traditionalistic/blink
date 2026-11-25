@@ -449,6 +449,27 @@ responder chain у отдельно встроенного хоста. UIKit с�
 [UIKit UIKeyCommand](https://sosumi.ai/documentation/uikit/uikeycommand),
 [Приоритет системы](https://sosumi.ai/documentation/uikit/uikeycommand/wantspriorityoversystembehavior).
 
+### Открытие ссылок
+
+`Link` публикует роль ссылки и соблюдает `.disabled`. Его `OpenURLAction` позволяет обработать или отклонить
+URL, передать его системе или заменить адрес. Тот же обработчик доступен из `@Environment(\.openURL)`.
+Системное открытие выполняется на main через UIKit или AppKit. Completion возвращается на `UIActor`.
+
+URL-маршрут для ссылок внутри `Text` задаётся явно. Ближайший обработчик получает ссылку, а `.onLinkTap`
+сохраняет необработанную строку. Без заданного маршрута касание по встроенной ссылке достаётся окружающему
+представлению. Старый формат обработчиков чата и ленты продолжает работать через прежний компактный адрес бокса.
+
+На iPhone и iPad Simulator прошли по 1079 тестов, на macOS Release прошёл 961. На iPad Simulator
+независимый XCUITest проверил доступную роль `Link`, отключённое состояние, обработку `Link` и `Text`,
+системное открытие другого приложения, замену URL и успешный completion после возврата. Повторное открытие
+проверено в том же процессе после подтверждения активного окна. Два полных
+Release-прогона прошли по 45 бенчмарков. Прогретый layout и snapshot 2000 строк со ссылками занял
+75–78 мкс при нуле аллокаций. Chat prepend занял 25,2–25,6 мкс при пороге 40 мкс.
+[Руководство SDK](../../using-blink.md#open-a-url),
+[SwiftUI OpenURLAction](https://sosumi.ai/documentation/swiftui/openurlaction),
+[UIKit UIApplication.open](<https://sosumi.ai/documentation/uikit/uiapplication/open(_:options:completionhandler:)>),
+[AppKit NSWorkspace.open](<https://sosumi.ai/documentation/appkit/nsworkspace/open(_:)>).
+
 ## Сценарии переноса и физическая приёмка
 
 | Сценарий Stratoapp на `ca6b28093` | Проверено в BlinkDemo | Остаток |

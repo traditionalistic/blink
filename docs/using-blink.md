@@ -6,12 +6,12 @@ the scene, layout, and Metal rendering APIs.
 
 ## Add the package
 
-In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.6.0`, and add the
+In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.7.0`, and add the
 `Blink` product to the app target. SwiftPM can declare the same dependency in a manifest.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/traditionalistic/blink", exact: "0.6.0")
+  .package(url: "https://github.com/traditionalistic/blink", exact: "0.7.0")
 ]
 ```
 
@@ -82,6 +82,27 @@ editing and focus their normal priority.
 
 `BlinkScreenController` installs commands automatically. A standalone `BlinkHostView` participates in the
 responder chain when it or a UIKit descendant is first responder.
+
+## Open a URL
+
+`Link` opens its destination with the system URL handler by default. Override `openURL` to route links within
+a view hierarchy. Return `.handled` after handling the URL, `.discarded` to decline it, `.systemAction` to let
+the system open it, or `.systemAction(replacement)` to send a different URL to the system.
+
+```swift
+Blink.Link("Help", destination: helpURL)
+  .environment(\.openURL, Blink.OpenURLAction { url in
+    if showHelpInApp(url) { return .handled }
+    return .systemAction
+  })
+```
+
+Read `@Blink.Environment(\.openURL)` to open a URL from an action. The optional completion runs on `UIActor`
+and reports whether the app handled the URL or whether the platform accepted the open request.
+
+Set `\.openURL` on a subtree to activate its inline `Text` links. Use `Blink.OpenURLAction()` for the default
+system handler. `.onLinkTap` still routes inline links as strings. Within `Text`, the closest explicit route
+takes precedence. `Link` and programmatic calls use the typed `openURL` action.
 
 ## Apply adaptive colors
 
