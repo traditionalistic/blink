@@ -256,12 +256,13 @@ extension Text {
 /// по умолчанию шаблон: растр белый, цвет — `foregroundColor` окружения. Картинка каталога и файл — оригинал;
 /// `.renderingMode(_:)` меняет режим.
 /// `.fadeIn(duration:)` (решение 4 плана 21): не готовая к первому показу проявляется после декода за `duration`.
-public struct Image: PrimitiveView, Equatable {
+public struct Image: PrimitiveView, Equatable, Sendable {
   /// Режим цвета (как у SwiftUI): `.template` — только альфа картинки, цвет — `foregroundColor` окружения;
   /// `.original` — свои цвета.
   public enum TemplateRenderingMode: Hashable, Sendable { case template, original }
 
   public var source: ImageSource
+  private var file: AsyncImageFile?
   public var fit = false
   public var fill = false
   /// nil — по источнику: у символа `.template`, у остальных `.original`.
@@ -269,6 +270,7 @@ public struct Image: PrimitiveView, Equatable {
   /// Длительность проявления после декода, с; 0 — без затухания. Ставит только `fadeIn` — он чистит негодные значения.
   public internal(set) var fadeDuration: Double = 0
   public nonisolated init(url: URL) { source = .file(url) }
+  nonisolated init(file: AsyncImageFile) { source = .file(file.url); self.file = file }
   public nonisolated init(data: Data) { source = .data(data) }
   /// SF Symbol. Размер и вес — шрифта окружения при реконсиляции (здесь нули); нет такого символа — пустая картинка
   /// нулевого размера и одно сообщение в лог.
