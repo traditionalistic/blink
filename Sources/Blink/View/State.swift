@@ -74,6 +74,13 @@ public protocol _DynamicProperty {
     var box: StateBox?
     let initial: Value
     init(_ v: Value) { initial = v }
+    var value: Value {
+      get {
+        if let box { return box.value as! Value }
+        return initial
+      }
+      set { box?.set(newValue) }
+    }
     override func bind(_ b: inout PropertyBinder) { box = b.box { initial } }
   }
   let ref: Ref
@@ -81,30 +88,44 @@ public protocol _DynamicProperty {
   @UIActor public init(wrappedValue: Value) { ref = Ref(wrappedValue) }
 
   @UIActor public var wrappedValue: Value {
-    get {
-      if let b = ref.box { return b.value as! Value }
-      return ref.initial
-    }
-    nonmutating set {
-      if let b = ref.box { b.set(newValue) }
-    }
+    get { ref.value }
+    nonmutating set { ref.value = newValue }
   }
 
-  @UIActor public var projectedValue: Binding<Value> {
-    Binding(get: { self.wrappedValue }, set: { self.wrappedValue = $0 })
-  }
+  @UIActor public var projectedValue: Binding<Value> { Binding(state: ref) }
 
   @UIActor public var _ref: DynamicRef { ref }
 }
 
-/// Ссылка на чужое состояние ($state). Замыкания — не горячий путь.
+/// Ссылка на чужое состояние ($state).
 @propertyWrapper @dynamicMemberLookup public struct Binding<Value> {
-  let getter: @UIActor () -> Value
-  let setter: @UIActor (Value) -> Void
-  public init(get: @escaping @UIActor () -> Value, set: @escaping @UIActor (Value) -> Void) { getter = get; setter = set }
+  private enum Storage {
+    // State already owns the reference needed for both reads and writes.
+    case state(State<Value>.Ref)
+    case closures(get: @UIActor () -> Value, set: @UIActor (Value) -> Void)
+  }
+
+  private let storage: Storage
+
+  fileprivate init(state: State<Value>.Ref) { storage = .state(state) }
+
+  public init(get: @escaping @UIActor () -> Value, set: @escaping @UIActor (Value) -> Void) {
+    storage = .closures(get: get, set: set)
+  }
+
   @UIActor public var wrappedValue: Value {
-    get { getter() }
-    nonmutating set { setter(newValue) }
+    get {
+      switch storage {
+      case .state(let ref): return ref.value
+      case .closures(let get, _): return get()
+      }
+    }
+    nonmutating set {
+      switch storage {
+      case .state(let ref): ref.value = newValue
+      case .closures(_, let set): set(newValue)
+      }
+    }
   }
   public var projectedValue: Binding<Value> { self }
   /// Значение, запись в которое игнорируется. Не `@UIActor`, как в SwiftUI; `sending` — замыкания живут на UIActor.

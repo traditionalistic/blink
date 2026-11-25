@@ -478,16 +478,20 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
     var same = box.ids.count == v.data.count
     if same {
       var i = 0
-      for d in v.data { if box.ids[i] != d[keyPath: v.id] { same = false; break }; i += 1 }
+      same = v.visit(v.data) { row in
+        defer { i += 1 }
+        return box.ids[i] == row[keyPath: v.id]
+      }
     }
     let o = observing == ElementStore.none ? e : observing, owner = owner
     if same {
       var i = 0
-      for d in v.data {
+      _ = v.visit(v.data) { d in
         child(observe(o, token: box.rows.isEmpty ? nil : box.rows.token(box.ids[i]), arm: box.rows.arm(box.ids[i], owner, o)) {
           v.content(d)
         })
         i += 1
+        return true
       }
     } else {
       box.index.removeAll(keepingCapacity: true)
@@ -498,7 +502,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
         i += 1; c = next
       }
       box.ids.removeAll(keepingCapacity: true)
-      for d in v.data {
+      _ = v.visit(v.data) { d in
         let id = d[keyPath: v.id]
         box.ids.append(id)
         var wasNew = false
@@ -514,6 +518,7 @@ private func _childOffset(_ type: Any.Type, index: Int) -> Int
         }
         child(observe(o, token: box.rows.isEmpty ? nil : box.rows.token(id), arm: box.rows.arm(id, owner, o)) { v.content(d) })
         if wasNew { cursor = store.elements[Int(prevElement)].nextSibling }   // восстановить позиционный курсор после вставки
+        return true
       }
       // Сортировка перед удалением, а не `for (_, old) in box.index`: порядок обхода Dictionary зависит от
       // раскладки по бакетам, а она — не только от набора ключей, но и от истории capacity конкретного

@@ -2,16 +2,20 @@
 /// id должны быть уникальны в коллекции: одинаковые id не имеют независимой идентичности, состояния и подписок.
 public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>: PrimitiveView {
   public let data: Data
-  let id: KeyPath<Data.Element, ID>
-  let content: (Data.Element) -> Content
+  @usableFromInline let id: KeyPath<Data.Element, ID>
+  @usableFromInline let content: (Data.Element) -> Content
 
-  public init(_ data: Data, id: KeyPath<Data.Element, ID>, @ViewBuilder content: @escaping (Data.Element) -> Content) {
+  // Specialize the traversal where the caller knows Data. Swift can allocate on each generic subscript read.
+  @usableFromInline let visit: (Data, (Data.Element) -> Bool) -> Bool
+
+  @inlinable public init(_ data: Data, id: KeyPath<Data.Element, ID>, @ViewBuilder content: @escaping (Data.Element) -> Content) {
     self.data = data; self.id = id; self.content = content
+    visit = { data, next in data.allSatisfy(next) }
   }
-  public init(_ data: Data, @ViewBuilder content: @escaping (Data.Element) -> Content) where Data.Element: Identifiable, ID == Data.Element.ID {
+  @inlinable public init(_ data: Data, @ViewBuilder content: @escaping (Data.Element) -> Content) where Data.Element: Identifiable, ID == Data.Element.ID {
     self.init(data, id: \.id, content: content)
   }
-  public init(_ range: Range<Int>, @ViewBuilder content: @escaping (Int) -> Content) where Data == Range<Int>, ID == Int {
+  @inlinable public init(_ range: Range<Int>, @ViewBuilder content: @escaping (Int) -> Content) where Data == Range<Int>, ID == Int {
     self.init(range, id: \.self, content: content)
   }
 

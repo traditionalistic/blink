@@ -133,7 +133,7 @@ final class DeclarativeBenchmark: XCTestCase {
       let s = scene.stats
       print("declarative 2k: setContent+commit \(total * 1000) ms, build (setContent) \(build * 1000) ms, build avg \(s.average(.build) * 1000) ms, layout avg \(s.average(.layout) * 1000) ms, snapshot avg \(s.average(.snapshot) * 1000) ms, allocs \(allocs) per rebuild")
       #if !DEBUG
-      XCTAssertLessThan(allocs, 500, "потерян -cross-module-optimization? без него ~4163")
+      XCTAssertLessThan(allocs, 500, "обход примитивных строк аллоцирует на каждый элемент")
       #endif
       #if os(iOS) && !targetEnvironment(simulator)
       XCTAssertLessThan(build, 0.002, "build 2k > 2 ms")
@@ -214,7 +214,7 @@ final class DeclarativeBenchmark: XCTestCase {
   }
 
   /// Решение 7 плана 24: body и content ForEach под withObservationTracking без чтений — ни одной аллокации. Реконсилятор
-  /// без Scene: специализированный путь setRoot, без замыкания reroot у Scene.setContent.
+  /// без Scene: setRoot исключает замыкание reroot у Scene.setContent.
   func testObservableBodyNoReads() {
     let sem = DispatchSemaphore(value: 0)
     Task { @UIActor in
