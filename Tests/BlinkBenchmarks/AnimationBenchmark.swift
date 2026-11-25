@@ -249,7 +249,10 @@ final class AnimationBenchmark: XCTestCase {
     print("timeline frame: chat 60 rows + ring, commit mean \(mean * 1000) ms, allocs \(allocs) per frame")
     XCTAssertEqual(builds, 240, "содержимое TimelineView собиралось не на каждом измеренном кадре")
   }
+}
 
+/// Run the sleep and wake workload after the wall-clock benchmarks to keep their warm-up independent.
+final class VsyncHopBenchmark: XCTestCase {
   /// План 23, решение 3: путь vsync → commit анимированной сцены без хоста. Этот тред — как render thread: `vsync(t)`,
   /// затем ждёт отметки commit'а под t и новой парковки потребителя; между кадрами 3 мс покоя — каждый кадр будит
   /// спящего, как на 60–120 Гц. Хоп идёт через два треда (этот и UIActor), поэтому аллокации — по всем тредам процесса,
@@ -259,13 +262,13 @@ final class AnimationBenchmark: XCTestCase {
   /// не зависание.
   func testVsyncHop() async {
     let scene = await Task { @UIActor () -> Scene in
-      let scene = Scene(viewport: Self.viewport, root: .vstack)
+      let scene = Scene(viewport: AnimationBenchmark.viewport, root: .vstack)
       scene.clock = { 0 }
       let rows = GridScene.build(into: &scene.tree, root: scene.root, rows: 4, cols: 5)
       scene.commit()
       for h in rows {
         for cell in scene.tree.children(of: h) {
-          scene.tree.setPaint(cell, PaintProps(fill: .white, opacity: 0.4), animation: Self.spring, time: 0)
+          scene.tree.setPaint(cell, PaintProps(fill: .white, opacity: 0.4), animation: AnimationBenchmark.spring, time: 0)
         }
       }
       scene.commit()
