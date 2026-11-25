@@ -52,8 +52,9 @@ rendering when the screen is hidden. Make changes to the scene on `UIActor` and 
 `zoom`, `angle`, and `translation` to set the framing. `PhotoCropCanvas` binds the framing to any Blink image
 view that fills its assigned rectangle at the original aspect ratio. It supports pan, pinch, and rotation.
 
-`BlinkPickedPhoto.importing(_:)` normalizes encoded image data and owns the resulting temporary file.
-`photo.cropped(crop)` makes a separate photo. Keep the returned value alive while using its URL, or copy the
-file to storage owned by your app. On iOS, `BlinkPhotoPicker` supplies the same type from the system picker.
+`BlinkPickedPhoto.importing(_:)` normalizes the image orientation and limits the longest edge to 2048 pixels.
+It owns the resulting temporary file. `photo.cropped(crop)` makes a separate photo. Keep the returned value
+alive while using its URL, or copy the file to storage owned by your app. On iOS, `BlinkPhotoPicker` supplies
+the same type from the system picker.
 
 See [PhotoCrop](../Sources/Blink/View/PhotoCrop.swift) and [BlinkPickedPhoto](../Sources/Blink/View/PickedPhoto.swift).
