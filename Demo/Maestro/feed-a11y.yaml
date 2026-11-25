@@ -71,10 +71,9 @@ appId: dev.blink.BlinkDemo
 - tapOn:
     id: "feed.post.0.share"
 - extendedWaitUntil:
-    visible:
-      id: "feed.toast"
-      text: "Ссылка скопирована"
-    timeout: 3000
+    visible: "Copy"
+    timeout: 5000
+- tapOn: "Copy"
 # Меню ⋯ по id: три пункта, «Скачать» — тост.
 - tapOn:
     id: "feed.post.0.menu"

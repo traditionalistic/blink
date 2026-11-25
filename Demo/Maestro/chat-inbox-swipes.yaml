@@ -1,0 +1,49 @@
+# Запуск BlinkDemo с аргументами -BlinkScene inbox.
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible:
+      id: "chat-conversation"
+    timeout: 10000
+- swipe:
+    start: 87%,20%
+    end: 26%,20%
+    duration: 300
+- tapOn: "Закрепить"
+- assertVisible: "Закреплён"
+- swipe:
+    start: 87%,20%
+    end: 26%,20%
+    duration: 300
+- tapOn: "В запросы"
+- assertNotVisible:
+    id: "chat-conversation"
+- tapOn: "Запросы"
+- assertVisible:
+    id: "chat-conversation"
+- swipe:
+    start: 87%,20%
+    end: 26%,20%
+    duration: 300
+- tapOn: "Вернуть"
+- assertNotVisible:
+    id: "chat-conversation"
+- tapOn: "Чаты"
+- swipe:
+    start: 87%,20%
+    end: 26%,20%
+    duration: 300
+- tapOn: "Удалить"
+- assertVisible: 'Удалить чат «Blink»\?'
+- tapOn: "Отмена"
+- assertVisible:
+    id: "chat-conversation"
+- swipe:
+    start: 87%,20%
+    end: 26%,20%
+    duration: 300
+- tapOn: "Удалить"
+- tapOn: "Удалить"
+- assertNotVisible:
+    id: "chat-conversation"
+- assertVisible: "Команда"

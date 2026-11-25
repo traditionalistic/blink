@@ -7,13 +7,6 @@ private func rect(_ x: Float, _ y: Float, _ w: Float, _ h: Float, _ c: SIMD4<Flo
 }
 private let red = SIMD4<Float>(1, 0, 0, 1), blue = SIMD4<Float>(0, 0, 1, 1), white = SIMD4<Float>(1, 1, 1, 1)
 
-// В симуляторе нет Metal 3 (см. ClipShapePixelTests.swift) — bindless-таблица текстур там не работает.
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 @Test func groupOpacityDoesNotShowTheOverlap() throws {
   let honest = try PixelHarness.render(size: (40, 20)) { list in
     list.pushGroup(opacity: 0.5, blur: 0)
@@ -89,7 +82,7 @@ private let onSimulator = false
 
 /// Пин на bindTextures в оффскрин-проходах (доп. тест обзора финальной волны плана 12): квад с bindless-текстурой
 /// внутри группы должен видеть таблицу текстур в своём собственном render pass'е, не только в проходе кадра.
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func groupCompositesATexturedQuad() throws {
   let ctx = try MetalContext.make()
   let renderer = try Renderer(context: ctx)

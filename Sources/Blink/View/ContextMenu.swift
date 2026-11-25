@@ -11,6 +11,9 @@ public struct ContextMenuItem: Sendable {
     case handler(@UIActor () -> Void)
     case copy(String)
     case select(String)
+    #if canImport(UIKit)
+    case share(BlinkShareItem)
+    #endif
   }
 
   public init(_ title: String, id: String? = nil, systemImage: String? = nil, destructive: Bool = false,
@@ -37,6 +40,12 @@ public struct ContextMenuItem: Sendable {
   public static func selectText(_ text: String, title: String, id: String? = nil) -> Self {
     Self(title, id: id, systemImage: "text.cursor", action: .select(text))
   }
+
+  #if canImport(UIKit)
+  public static func share(_ item: BlinkShareItem, title: String, id: String? = nil) -> Self {
+    Self(title, id: id, systemImage: "square.and.arrow.up", action: .share(item))
+  }
+  #endif
 }
 
 struct ContextMenuContent: Sendable {

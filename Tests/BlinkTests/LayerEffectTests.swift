@@ -22,13 +22,6 @@ private func worstDifference(_ a: Pixels, _ b: Pixels) -> Int {
 
 @UIActor private final class Clock { var now = 0.0 }
 
-// Пиксели — только на Mac (Global Constraints плана 20).
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 private struct Dissolving: View {
   var progress: Float
   var body: some View { Rectangle(fill: .white).frame(width: 20, height: 20).layerEffect(.dissolve(progress: progress)) }
@@ -156,7 +149,7 @@ private let invert = LayerEffect(function: "blink_test_invert", parameters: SIMD
   #expect(away.layers[1].rect.isEmpty)    // дальше запаса от clip'а — тоже: содержимое срезано раздутым clip'ом
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func dissolveAtZeroMatchesNoEffect() throws {
   let plain = try pixels(Card(effect: nil), size: (120, 100))
   // Своя LayerEffect, а не `.dissolve(progress: 0)`: встроенное при 0 слоя не заводит, здесь шейдер идёт по слою.
@@ -165,7 +158,7 @@ func dissolveAtZeroMatchesNoEffect() throws {
   #expect(near(fx[50, 50], 255, 0, 0) && near(fx[70, 50], 0, 0, 255))
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func dissolveAtOneIsFullyTransparent() throws {
   let p = try pixels(Card(effect: .dissolve(progress: 1)), size: (120, 100))
   var lit = 0
@@ -178,7 +171,7 @@ func dissolveAtOneIsFullyTransparent() throws {
   #expect(lit == 0)
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func dissolveHalfwayScattersParticlesUpAndRight() throws {
   let p = try pixels(Card(effect: .dissolve(progress: 0.5)), size: (120, 100))
   var outside = 0, emptyInside = 0, behind = 0
@@ -198,7 +191,7 @@ func dissolveHalfwayScattersParticlesUpAndRight() throws {
   #expect(behind == 0)                              // летят вверх-вправо: слева и снизу от рамки пусто
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func appFunctionRunsOnTheLayerComposite() throws {
   // scale 2: текстура слоя эффекта — ровно рамка (uv [0, 1] — по ней), иначе картинка съехала бы.
   let p = try pixels(Card(effect: LayerEffect(function: "blink_test_invert")), size: (240, 200), scale: 2)
@@ -207,13 +200,13 @@ func appFunctionRunsOnTheLayerComposite() throws {
   #expect(near(p[79, 80], 0, 0, 0) && near(p[160, 119], 0, 0, 0) && near(p[120, 121], 0, 0, 0))   // прозрачное — прозрачно
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func effectCompositeCarriesTheOuterOpacity() throws {
   let p = try pixels(Card(effect: LayerEffect(function: "blink_test_invert")).opacity(0.5), size: (120, 100))
   #expect(near(p[50, 50], 0, 128, 128, tol: 3) && near(p[70, 50], 128, 128, 0, tol: 3))
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func unknownFunctionFallsBackToThePlainComposite() throws {
   let plain = try pixels(Card(effect: nil), size: (120, 100))
   let fx = try pixels(Card(effect: LayerEffect(function: "blink_no_such_function", maxSampleOffset: SIMD2(8, 8))),
@@ -232,7 +225,7 @@ func unknownFunctionFallsBackToThePlainComposite() throws {
                                    EffectFunction(name: "test_bundle_green", bundle: .module)])
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func functionFromABundleRunsAndIsNotFoundWithoutIt() throws {
   let plain = try pixels(Card(effect: nil), size: (120, 100))
   let fx = try pixels(Card(effect: LayerEffect(function: "test_bundle_green", bundle: .module)), size: (120, 100))
@@ -260,7 +253,7 @@ private struct Beads: View {
   }
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func alphaThresholdOfBlurredCirclesMergesCloseOnesWithSharpEdges() throws {
   // Зазор 6: центры (44, 50) и (78, 50), середина (61, 50) — размытые хвосты в сумме выше порога: капли слились.
   let close = try pixels(Beads(gap: 6), size: (160, 100))

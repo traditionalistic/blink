@@ -1,6 +1,6 @@
 import Metal
 
-/// Argument buffer с массивом текстур (Metal 3, `MTLResourceID`). Только render thread.
+/// Слоты текстур render thread. Устройства Metal 3 читают их через argument buffer.
 public final class TextureTable: @unchecked Sendable {
   // ponytail: 256 слотов; поднять или сделать страницы, когда упрёмся. Обязан совпадать с MSL
   // `kTextureSlots` в Shaders.metal (используется и в размере array<texture2d<float>, kTextureSlots>, и в
@@ -13,7 +13,8 @@ public final class TextureTable: @unchecked Sendable {
   private var free: [UInt32] = (0..<UInt32(TextureTable.capacity)).reversed()
   /// Один shared буфер без версий: запись в слот на лету безопасна, потому что слот либо новый, либо отставлен
   /// на reuseDelay кадров (`retire`), и кадры в полёте его не читают.
-  let buffer: MTLBuffer
+  private let buffer: MTLBuffer?
+  var isBindless: Bool { buffer != nil }
 
   /// Кадров в полёте ≤ 3, и FrameLoop строит кадр до ожидания семафора: слот, отставленный при сборке кадра N,
   /// снова свободен при сборке кадра N + reuseDelay — кадры, которые могли его читать, к этому времени завершены.
@@ -22,8 +23,12 @@ public final class TextureTable: @unchecked Sendable {
   private var retired: ContiguousArray<(slot: UInt32, frame: UInt64, texture: MTLTexture)> = []
 
   init(device: MTLDevice) {
-    buffer = device.makeBuffer(length: TextureTable.capacity * MemoryLayout<MTLResourceID>.stride, options: .storageModeShared)!
-    buffer.label = "textureTable"
+    if device.supportsFamily(.metal3), device.argumentBuffersSupport == .tier2 {
+      buffer = device.makeBuffer(length: TextureTable.capacity * MemoryLayout<MTLResourceID>.stride, options: .storageModeShared)
+      buffer?.label = "textureTable"
+    } else {
+      buffer = nil
+    }
   }
 
   public func register(_ texture: MTLTexture) -> UInt32 {
@@ -36,7 +41,9 @@ public final class TextureTable: @unchecked Sendable {
   public func tryRegister(_ texture: MTLTexture) -> UInt32? {
     guard let slot = free.popLast() else { return nil }
     textures[Int(slot)] = texture
-    buffer.contents().assumingMemoryBound(to: MTLResourceID.self)[Int(slot)] = texture.gpuResourceID
+    if let buffer {
+      buffer.contents().assumingMemoryBound(to: MTLResourceID.self)[Int(slot)] = texture.gpuResourceID
+    }
     return slot
   }
 
@@ -65,7 +72,13 @@ public final class TextureTable: @unchecked Sendable {
   /// Свободные и возвращающиеся: столько слотов будет через reuseDelay кадров, если ничего не регистрировать.
   public var availableSlots: Int { free.count + retired.count }
 
+  func texture(at slot: UInt32) -> MTLTexture? {
+    guard slot < UInt32(Self.capacity) else { return nil }
+    return textures[Int(slot)]
+  }
+
   func bind(_ enc: MTLRenderCommandEncoder) {
+    guard let buffer else { return }
     enc.setFragmentBuffer(buffer, offset: 0, index: 2)
     for case let t? in textures { enc.useResource(t, usage: .read, stages: .fragment) }
   }

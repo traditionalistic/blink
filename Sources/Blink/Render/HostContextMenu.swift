@@ -98,14 +98,17 @@ extension BlinkHostView {
     case .copy(let text):
       UIPasteboard.general.string = text
     case .select(let text):
-      guard let presenter = selectionPresenter(), presenter.presentedViewController == nil else { return false }
+      guard let presenter = hostingController(), presenter.presentedViewController == nil else { return false }
       let reader = SelectableMessageController(text: text, title: item.title)
       presenter.present(UINavigationController(rootViewController: reader), animated: true)
+    case .share(let item):
+      guard let presenter = hostingController() else { return false }
+      return BlinkShareSheet.present([item], from: presenter, sourceView: self)
     }
     return true
   }
 
-  private func selectionPresenter() -> UIViewController? {
+  private func hostingController() -> UIViewController? {
     guard let window else { return nil }
     var responder: UIResponder? = self
     while let current = responder {

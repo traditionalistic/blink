@@ -3,7 +3,6 @@
 # «2 / 4», страница карусели переживает уход строки из окна List, просмотр поста открывается тапом и закрывается свайпом
 # вправо с первой страницы карусели (отдача края; влево с последней — не закрывает), шторка комментариев отдаёт жест у
 # верха списка, меню ⋯, pull-to-refresh кладёт свежий пост сверху. Зум щипком Maestro не проверить (нет мультитача).
-# Симулятор не рисует текст и картинки (нет bindless) — всё по дереву доступности.
 # Запуск: MAESTRO feed feed.yaml
 appId: dev.blink.BlinkDemo
 ---
@@ -19,12 +18,14 @@ appId: dev.blink.BlinkDemo
     element:
       id: "feed.post.6.header"
     direction: DOWN
+    speed: 65
     timeout: 30000
 - takeScreenshot: feed-scrolled
 - scrollUntilVisible:
     element:
       id: "feed.story.mine"
     direction: UP
+    speed: 65
     timeout: 30000
 # Двойной тап по фото поста 0: лайк (+1, без K — 87 лайков) и вспышка сердца.
 - assertVisible: "нравится 87"
@@ -69,11 +70,13 @@ appId: dev.blink.BlinkDemo
     element:
       id: "feed.post.6.header"
     direction: DOWN
+    speed: 65
     timeout: 30000
 - scrollUntilVisible:
     element:
       id: "feed.post.1.counter"
     direction: UP
+    speed: 65
     timeout: 30000
 - assertVisible:
     id: "feed.post.1.counter"

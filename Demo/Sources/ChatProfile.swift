@@ -21,12 +21,13 @@ struct HeroSnap: ScrollTargetBehavior, Equatable {
 /// (решение 5, 7 плана 18): `.isModal` и escape закрывает; id `profile` — у элементов оверлея без своего id.
 struct ChatProfile: View, Equatable {
   let palette: ChatPalette
+  var name = "Blink"
   var showsOwnBar = true
   let onClose: @UIActor () -> Void
   @State private var tab = 0
 
   nonisolated static func == (a: ChatProfile, b: ChatProfile) -> Bool {
-    a.palette == b.palette && a.showsOwnBar == b.showsOwnBar
+    a.palette == b.palette && a.name == b.name && a.showsOwnBar == b.showsOwnBar
   }
 
   private static let heroHeight: Float = 240
@@ -95,7 +96,7 @@ struct ChatProfile: View, Equatable {
       }
       .frame(width: 112, height: 112)
       .accessibilityHidden(true)
-      Text("Blink").font(.title2)
+      Text(name).font(.title2)
       Text("в сети").foregroundColor(palette.secondaryText)
     }
     .frame(maxWidth: .infinity)

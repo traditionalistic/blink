@@ -10,12 +10,6 @@ import Testing
   return s.source.snapshot
 }
 
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 /// Белый фон 120×120, красный круг 40 pt в (40, 40) с тенью по альфе: чёрная 0.8, σ 2, сдвиг (12, 12).
 private struct Shadowed: View {
   var body: some View {
@@ -45,7 +39,7 @@ private struct Shadowed: View {
   #expect(frame.steps.last == .init(kind: .draw, index: 0) && frame.steps.contains(.init(kind: .blur, index: 1)))
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func contentShadowFollowsTheCircleNotItsFrame() throws {
   let snap = snapshot(Shadowed(), viewport: SIMD2(120, 120))
   let p = try PixelHarness.render(size: (240, 240), scale: 2) { DisplayListBuilder.build(snap, scale: 2, into: &$0) }

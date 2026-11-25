@@ -2,12 +2,6 @@ import Testing
 import Metal
 @testable import Blink
 
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 private func renderText(_ shaped: ShapedText, color: RGBA, opacity: Float, at origin: SIMD2<Float>, scale: Float,
                         size: (Int, Int), renderer: Renderer) throws -> Pixels {
   var snap = FrameSnapshot()
@@ -21,7 +15,7 @@ private func renderText(_ shaped: ShapedText, color: RGBA, opacity: Float, at or
 
 /// Точка стоит у baseline: чернила — в нижней половине строки, ниже низа строки их нет. Проверяет ориентацию
 /// битмапа (верх атласа = верх глифа) и вертикальное размещение.
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func periodInkSitsAtTheBottomOfItsLine() throws {
   let renderer = try Renderer(context: MetalContext.make())
   let shaped = TextShaper.shape(TextProps(".", font: Font(size: 40)), maxWidth: .infinity)
@@ -32,7 +26,7 @@ func periodInkSitsAtTheBottomOfItsLine() throws {
   #expect(!rows.isEmpty && rows.min()! > top + height / 2 && rows.max()! <= top + height)
 }
 
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func textColorAndOpacityTintGlyphs() throws {
   let renderer = try Renderer(context: MetalContext.make())
   let shaped = TextShaper.shape(TextProps("I", font: Font(size: 48, weight: 900)), maxWidth: .infinity)
@@ -42,7 +36,7 @@ func textColorAndOpacityTintGlyphs() throws {
   #expect(maxR >= 110 && maxR <= 140 && maxG <= 4)   // красный на половине opacity, зелёного нет
 }
 
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func emojiKeepsItsOwnColors() throws {
   let renderer = try Renderer(context: MetalContext.make())
   let shaped = TextShaper.shape(TextProps("🟥", font: Font(size: 40)), maxWidth: .infinity)   // красный квадрат
@@ -57,7 +51,7 @@ private let red = RGBA(r: 1, g: 0, b: 0, a: 1)
 
 /// Палитра глифов (решение 4 плана 15): «IIII», средние «II» — спан красного цвета. Крайние глифы вне спана
 /// остаются цветом окружения (белый, run.color), спан не красит их.
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func spanColorTintsOnlyItsOwnGlyphs() throws {
   let renderer = try Renderer(context: MetalContext.make())
   let shaped = TextShaper.shape(TextProps("IIII", font: heavy,
@@ -83,7 +77,7 @@ func spanColorTintsOnlyItsOwnGlyphs() throws {
 
 /// Фон спана (решение 4 плана 15) — заливка позади глифов: под descent'ом «II» (без чернил глифа) видна заливка,
 /// её цвет не смешан с белым тестом глифа.
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func spanBackgroundPaintsBehindTheGlyphs() throws {
   let renderer = try Renderer(context: MetalContext.make())
   let shaped = TextShaper.shape(TextProps("II", font: heavy,
@@ -100,7 +94,7 @@ func spanBackgroundPaintsBehindTheGlyphs() throws {
 }
 
 /// Подчёркивание (решение 4 плана 15) — полоса ПОД baseline, за пределами чернил «I» (нет descender'а).
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func underlineDrawsAStripeBelowBaseline() throws {
   let renderer = try Renderer(context: MetalContext.make())
   let shaped = TextShaper.shape(TextProps("II", font: heavy,

@@ -304,6 +304,7 @@ struct FeedPost: Identifiable, Equatable, Sendable {
 /// просмотр поста, шторка комментариев, меню ⋯; их рамки — в координатах корня (`root`).
 struct FeedScreen: View {
   let hooks: FeedHooks
+  let share: @MainActor @Sendable (String) -> Void
   @State private var posts = (0..<60).map(FeedPost.make)
   @State private var next = 60
   @State private var freshCount = 0
@@ -556,7 +557,11 @@ struct FeedScreen: View {
   }
 
   private var actions: FeedPostActions {
-    FeedPostActions(like: { like($0, $1) }, save: { save($0) }, share: { showToast("Ссылка скопирована") },
+    FeedPostActions(like: { like($0, $1) }, save: { save($0) }, share: { id in
+      guard let post = post(id) else { return }
+      let caption = post.caption
+      Task { @MainActor in share(caption) }
+    },
                     toggleMute: { toggleMute() }, open: { openPost($0, $1) }, zoom: { zoomChanged($0, $1, $2) },
                     zoomEnded: { zoomEnded($0) }, comments: { openComments($0) }, menu: { openMenu($0) })
   }
@@ -769,18 +774,20 @@ struct FeedScreen: View {
 /// Сцена статична: commit'ы — от прокрутки, касаний, загрузок и таймеров экрана.
 @UIActor final class FeedDemo {
   nonisolated let scene: Scene
+  private let share: @MainActor @Sendable (String) -> Void
   private let hooks = FeedHooks()
   private var started = false
 
-  nonisolated init(viewport: SIMD2<Float>) {
+  nonisolated init(viewport: SIMD2<Float>, share: @escaping @MainActor @Sendable (String) -> Void) {
     scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.06, g: 0.06, b: 0.07))
+    self.share = share
   }
 
   /// Первый вызов ставит экран; следующие (возврат на сцену) возобновляют видимые видео.
   func start() {
     guard !started else { hooks.start?(); return }
     started = true
-    scene.setContent(FeedScreen(hooks: hooks))
+    scene.setContent(FeedScreen(hooks: hooks, share: share))
   }
 
   /// Видео не играют за чужой сценой.

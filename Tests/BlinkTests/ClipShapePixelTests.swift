@@ -2,14 +2,6 @@ import Testing
 import Metal
 @testable import Blink
 
-// В симуляторе нет Metal 3 (supportsFamily(.metal3) == false, argumentBuffersSupport == tier1),
-// поэтому bindless-таблица текстур TextureTable там не работает: quad рисуется чёрным (см. QuadPixelTests.swift).
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 /// Белый квадрат 40×40 под формой рамки 40×40 со скруглением r (экран — тождество).
 private func clippedSquare(radius r: Float, screen: Affine2D = .identity, shapeFrame: Rect = Rect(x: 0, y: 0, width: 40, height: 40))
   throws -> Pixels {
@@ -69,7 +61,7 @@ private func clippedSquare(radius r: Float, screen: Affine2D = .identity, shapeF
   #expect(p[30, 20].r > 245 && p[38, 38].r < 10)   // правая половина внутри круга; угол — вне внешней формы
 }
 
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func quadIsClippedToo() throws {
   let ctx = try MetalContext.make()
   let renderer = try Renderer(context: ctx)

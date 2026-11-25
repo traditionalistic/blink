@@ -5,12 +5,6 @@ import OSLog
 
 // Иконки (Task 3 плана 21): SF Symbols, asset catalog, шаблонный тон.
 
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 private let red = RGBA(r: 1, g: 0, b: 0)
 
 @UIActor private func scene(_ v: some View, _ size: SIMD2<Float> = SIMD2(100, 100)) -> Scene {
@@ -94,7 +88,7 @@ private func logCount(_ text: String, since: Date) throws -> Int {
 }
 
 /// Пиксели (Mac): красное сердце на белом — красное; других цветов, кроме красного и белого с краёв, нет.
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers")) @UIActor
+@Test @UIActor
 func redHeartOnWhiteIsRed() async throws {
   let renderer = try Renderer(context: MetalContext.make())
   let s = scene(Image(systemName: "heart.fill").font(.system(size: 40)).foregroundColor(red), SIMD2(64, 64))

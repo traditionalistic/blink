@@ -261,15 +261,28 @@ vertex QuadVarying quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 
 constexpr sampler quad_sampler(filter::linear, address::clamp_to_edge);
 
+static inline float4 shade_quad(float4 t, QuadInstance q, QuadVarying in,
+                                constant Uniforms& u, constant ShapeClip* shapes) {
+  float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale + u.origin, u.scale) : 1.0;
+  return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
+}
+
 fragment float4 quad_fragment(QuadVarying in [[stage_in]],
                               constant QuadInstance* quads [[buffer(0)]],
                               constant Uniforms& u [[buffer(1)]],
                               constant TextureTable& table [[buffer(2)]],
                               constant ShapeClip* shapes [[buffer(4)]]) {
   QuadInstance q = quads[in.iid];
-  float4 t = table.tex[min(q.slot & 0x7FFFFFFFu, kTextureSlots - 1u)].sample(quad_sampler, in.uv);   // premultiplied
-  float cov = q.shape != 0u ? clip_coverage(shapes, q.shape, in.position.xy / u.scale + u.origin, u.scale) : 1.0;
-  return float4(t.rgb * q.tint.rgb * q.tint.a, t.a * q.tint.a) * cov;
+  float4 t = table.tex[min(q.slot & 0x7FFFFFFFu, kTextureSlots - 1u)].sample(quad_sampler, in.uv);
+  return shade_quad(t, q, in, u, shapes);
+}
+
+fragment float4 quad_bound_fragment(QuadVarying in [[stage_in]],
+                                    constant QuadInstance* quads [[buffer(0)]],
+                                    constant Uniforms& u [[buffer(1)]],
+                                    constant ShapeClip* shapes [[buffer(4)]],
+                                    texture2d<float> tex [[texture(0)]]) {
+  return shade_quad(tex.sample(quad_sampler, in.uv), quads[in.iid], in, u, shapes);
 }
 
 // Как читать текстуру слоя или источник размытия (решение 4 плана 12): uv = origin + uv·size, зажатый в [lo, hi] —

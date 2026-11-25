@@ -1,0 +1,28 @@
+# Запуск BlinkDemo с аргументами -BlinkScene chat -BlinkChatStatic YES.
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible: "Фото 1057"
+    timeout: 10000
+- tapOn: "Фото 1057"
+- assertVisible:
+    id: "chat-photo-viewer"
+    text: "Фото 1057"
+- swipe:
+    start: 24%,55%
+    end: 81%,55%
+    duration: 360
+- assertVisible:
+    id: "chat-photo-viewer"
+    text: "Фото 1050"
+- swipe:
+    start: 81%,55%
+    end: 24%,55%
+    duration: 360
+- assertVisible:
+    id: "chat-photo-viewer"
+    text: "Фото 1057"
+- tapOn:
+    id: "chat-photo-viewer"
+- assertNotVisible:
+    id: "chat-photo-viewer"

@@ -230,15 +230,9 @@ private final class Harness {
   #expect(on.quads.count == 1 && near(on.nextImageFrame, 0.1))
 }
 
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 /// Кадр по времени на экране: GIF 8×8 растянут в 32×32 (×4) — у края ячейки билинейная выборка не берёт соседний кадр
 /// атласа (рамка — копия края).
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func animatedFramePixelsComeFromItsCellOnly() async throws {
   let renderer = try Renderer(context: MetalContext.make())
   let id = ImageRegistry.shared.id(for: .data(makeGIF(rgb, delays: [0.1, 0.2, 0.3])))
@@ -261,7 +255,7 @@ func animatedFramePixelsComeFromItsCellOnly() async throws {
 
 /// F7.5 финального ревью: GIF внутри группы-слоя (`compositingGroup()` при opacity < 1 — свой офскрин). На границе
 /// кадра GIF кадр перестраивается без UIActor, и слой рисуется заново с новым кадром атласа: пиксели слоя меняют цвет.
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func animatedImageInsideAGroupLayerTicks() async throws {
   let renderer = try Renderer(context: MetalContext.make())
   let gif = ImageSource.data(makeGIF(rgb, delays: [0.1, 0.2, 0.3]))

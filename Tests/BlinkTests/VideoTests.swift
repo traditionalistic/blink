@@ -105,12 +105,6 @@ private func rotatedVideo(_ degrees: Double) async throws -> URL {
   }
 }
 
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 private func looks(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8), _ c: [UInt8]) -> Bool {
   func on(_ v: UInt8, _ want: UInt8) -> Bool { want == 255 ? v > 150 : v < 60 }
   return on(p.b, c[0]) && on(p.g, c[1]) && on(p.r, c[2])
@@ -260,7 +254,7 @@ private struct MediaRow: View, Equatable {
 
   /// Пиксели кадра на Mac: seek на 0.1 с — центр красный, на 0.4 с — синий. Seek, а не ожидание по часам игры: красного
   /// 0.27 с, и под нагрузкой параллельных тестов кадр мог бы проскочить.
-  @Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+  @Test
   func videoPixelsFollowPlayerTime() async throws {
     let renderer = try Renderer(context: MetalContext.make())
     let h = try await VideoHarness(store: renderer.images)
@@ -285,7 +279,7 @@ private struct MediaRow: View, Equatable {
   /// Пиксели повёрнутой дорожки на Mac (решение I2 ревью Task 4). 90° по часовой: сверху красный, снизу слева зелёный,
   /// справа синий; 270°: сверху слева синий, справа зелёный, снизу красный. `.fit` 32×64 — весь портрет; `.fill` 32×32 —
   /// его средняя половина по высоте (обрезка — по повёрнутому размеру).
-  @Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"), arguments: [90.0, 270.0])
+  @Test(arguments: [90.0, 270.0])
   func rotatedTrackPixels(_ degrees: Double) async throws {
     let renderer = try Renderer(context: MetalContext.make())
     let h = try await VideoHarness(url: try await rotatedVideo(degrees), size: SIMD2(32, 64), gravity: .fit, store: renderer.images)

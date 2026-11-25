@@ -13,11 +13,18 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
   let text: String
   let outgoing: Bool
   let media: MediaKind
+  let pickedPhoto: BlinkPickedPhoto?
   /// Строка-дата ленты (решение 5 плана 19): не сообщение, а липкий заголовок дня (`stickyHeaders(where:)`); text —
   /// подпись.
   let isDate: Bool
-  init(id: Int, text: String, outgoing: Bool, media: MediaKind = .none, isDate: Bool = false) {
+  init(id: Int, text: String, outgoing: Bool, media: MediaKind = .none, isDate: Bool = false, pickedPhoto: BlinkPickedPhoto? = nil) {
     self.id = id; self.text = text; self.outgoing = outgoing; self.media = media; self.isDate = isDate
+    self.pickedPhoto = pickedPhoto
+  }
+
+  var photoImage: Image {
+    if let pickedPhoto { return Image(url: pickedPhoto.url) }
+    return Image(data: ChatScreen.photoData[id % ChatScreen.photoData.count])
   }
 }
 
@@ -95,7 +102,7 @@ private struct PhotoThumb: View, Equatable {
 
   var body: some View {
     ZStack {
-      Image(data: ChatScreen.photoData[message.id % ChatScreen.photoData.count])
+      message.photoImage
         .frame(width: 200, height: 140)
         .cornerRadius(14)
         .border(RGBA(r: 1, g: 1, b: 1, a: 0.18), width: 1, cornerRadius: 14)
@@ -299,6 +306,7 @@ struct Bubble: View, Equatable {
       ContextMenuItem("Ответить", systemImage: "arrowshape.turn.up.left") { onReply(message) },
       .copyText(text, title: "Копировать"),
       .selectText(text, title: "Выделить текст"),
+      .share(message.pickedPhoto.map { .photo($0) } ?? .text(text), title: "Поделиться"),
       ContextMenuItem("Удалить", systemImage: "trash", destructive: true) { onDelete(message.id) },
     ]
   }
@@ -355,7 +363,7 @@ struct TypingDots: View {
   /// не приходит при смене сцены демо (тот же корень, что у записи голоса, решение 6fe49ba), а плеер без этого
   /// крючка продолжал бы играть после переключения; `playing = false` останавливает и `TimelineView` кольца.
   var stopVideo: (@UIActor () -> Void)?
-  var sendDemoPhoto: (@UIActor () -> Void)?
+  var sendPhoto: (@UIActor (BlinkPickedPhoto?) -> Void)?
   nonisolated init() {}
 }
 
@@ -372,7 +380,7 @@ private struct PhotoPage: View, Equatable {
   nonisolated static func == (a: PhotoPage, b: PhotoPage) -> Bool { a.message == b.message && a.size == b.size }
 
   var body: some View {
-    Image(data: ChatScreen.photoData[message.id % ChatScreen.photoData.count])
+    message.photoImage
       .scaledToFit()
       .frame(width: size.x, height: size.y)
       .scaleEffect(scale)
@@ -391,8 +399,10 @@ private struct PhotoPage: View, Equatable {
   /// Прежняя пружина вставки/удаления: строки окна едут FLIP'ом без заметного перелёта.
   private static let feedAnimation = Animation.spring(response: 0.35, dampingFraction: 0.85)
 
-  func append(_ text: String, outgoing: Bool = true, media: MediaKind = .none) {
-    withAnimation(Self.feedAnimation) { messages.append(ChatMessage(id: next, text: text, outgoing: outgoing, media: media)) }
+  func append(_ text: String, outgoing: Bool = true, media: MediaKind = .none, pickedPhoto: BlinkPickedPhoto? = nil) {
+    withAnimation(Self.feedAnimation) {
+      messages.append(ChatMessage(id: next, text: text, outgoing: outgoing, media: media, pickedPhoto: pickedPhoto))
+    }
     next += 1
   }
 
@@ -449,7 +459,7 @@ struct ChatScreen: View {
   /// Растворяемые «Удалить» (решение 5 плана 20): id → прогресс 1 у `.layerEffect(.dissolve)` строки. Снаружи строки,
   /// как `liked`: призрак удалённой строки остаётся той же нодой с прогрессом 1 — назад не проявляется.
   @State private var dissolving: Set<Int> = []
-  @State private var viewingPhoto: ChatMessage?
+  @State private var viewingPhoto: Int?
   /// Профиль по тапу на заголовок шапки (решение 5 плана 19): оверлей `ChatProfile` во весь экран.
   @State private var profileOpen = false
   /// Палец держит ленту (`.onScrollPhaseChange`, решение 5 плана 19): «Вниз» прячется, пока пользователь сам листает.
@@ -529,7 +539,7 @@ struct ChatScreen: View {
           .accessibilityIdentifier("chat-down")   // решение 7 плана 18
           .padding(Insets(bottom: composerHeight + 12, trailing: 16))
       }
-      if let viewingPhoto { photoViewer(from: viewingPhoto) }
+      if viewingPhoto != nil { photoViewer() }
       if profileOpen {
         ChatProfile(palette: palette) { closeProfile() }
           .transition(.opacity)   // внешний модификатор вставляемой view: переход срабатывает (правило плана 9)
@@ -545,7 +555,7 @@ struct ChatScreen: View {
       feed.typing = { typing = $0 }
       feed.stopOpened = { openedTask?.cancel(); opened = nil; if recording { stopRecording() } }   // и запись: onDisappear при смене сцены не приходит
       feed.stopVideo = { stopVideo() }   // видео — тоже со сценой (ревью Task 5 плана 17, C1)
-      if navigation.usesSystemNavigation { feed.sendDemoPhoto = { sendDemoPhoto() } }
+      if navigation.usesSystemNavigation { feed.sendPhoto = { sendPhoto($0) } }
       loadDemoMedia()
     }
     .onDisappear { stopRecording() }   // Task таймера записи сам с экраном не уходит (минор ревью задачи 5)
@@ -733,12 +743,10 @@ struct ChatScreen: View {
     }
   }
 
-  /// Просмотр фото (решение 6 плана 16): чёрный фон на весь экран, а страницы — фото начиная с тронутого и дальше по
-  /// времени. ponytail: только вперёд — `ScrollController` прыгает по строкам List, а не по произвольному смещению
-  /// ScrollView, так что открыть ровно на тронутой странице проще, отфильтровав более ранние, чем прыгать в середину
-  /// готовой ленты. Апгрейд — произвольный прыжок, когда понадобится прокрутка и назад.
-  private func photoViewer(from tapped: ChatMessage) -> some View {
-    let pages = model.messages.filter { $0.media == .photo && $0.id >= tapped.id }
+  /// Фотографии доступной истории по обе стороны от открытого сообщения.
+  private func photoViewer() -> some View {
+    let pages = model.messages.filter { $0.media == .photo }
+    let photos = Dictionary(uniqueKeysWithValues: pages.map { ($0.id, $0) })
     return ZStack {
       // Подложка — не элемент VoiceOver (F1 финального ревью): иначе безымянная «кнопка» во весь экран получала бы фокус
       // первой и закрывала просмотр двойным тапом; закрыть — escape оверлея.
@@ -746,15 +754,12 @@ struct ChatScreen: View {
         .ignoresSafeArea()
         .onTapGesture { viewingPhoto = nil }
         .accessibilityHidden(true)
-      ScrollView(.horizontal) {
-        HStack(spacing: 0) {
-          ForEach(pages, id: \.id) { m in
-            PhotoPage(message: m, size: viewport) { viewingPhoto = nil }
-          }
+      PagedScrollView(ids: pages.map(\.id), pageSize: viewport, selection: $viewingPhoto) { id in
+        if let message = photos[id] {
+          PhotoPage(message: message, size: viewport) { viewingPhoto = nil }
+            .accessibilityValue("Фото \(id)")
         }
       }
-      .scrollTargetBehavior(.paging)
-      .scrollIndicators(.hidden)
     }
     .transition(.opacity)
     // Модальность (решение 5, 7 плана 18): как у меню — escape закрывает просмотр, как тап по фото/фону.
@@ -764,7 +769,7 @@ struct ChatScreen: View {
 
   /// Просмотр фото (M2 финальной волны плана 16): композер отдаёт фокус при открытии просмотра.
   private func openPhoto(_ m: ChatMessage) {
-    viewingPhoto = m
+    viewingPhoto = m.id
     composing = false
   }
 
@@ -800,8 +805,8 @@ struct ChatScreen: View {
     scroller.scrollTo(edge: .bottom, animated: false)   // сразу к низу и прижатие: новое сообщение встанет внизу
   }
 
-  private func sendDemoPhoto() {
-    model.append("Демо-фото", media: .photo)
+  private func sendPhoto(_ photo: BlinkPickedPhoto?) {
+    model.append(photo == nil ? "Демо-фото" : "Фото", media: .photo, pickedPhoto: photo)
     replyTo = nil
     scroller.scrollTo(edge: .bottom, animated: false)
   }
@@ -978,7 +983,7 @@ struct ChatScreen: View {
     }
   }
 
-  func sendDemoPhoto() { feed.sendDemoPhoto?() }
+  func sendPhoto(_ photo: BlinkPickedPhoto?) { feed.sendPhoto?(photo) }
 
   /// «Печатает…» и «открыто: …» гасятся вместе с лентой: иначе остановка посреди их окна оставила бы висеть до
   /// следующего цикла/тапа.

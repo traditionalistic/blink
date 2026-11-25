@@ -44,7 +44,10 @@ final class DemoViewController: UIViewController {
   private lazy var chat = ChatDemo(viewport: SIMD2(393, 852), navigation: .init(openInbox: { [weak self] in
     self?.showChatInbox()
   }))
-  private let feed = FeedDemo(viewport: SIMD2(393, 852))
+  private lazy var feed = FeedDemo(viewport: SIMD2(393, 852)) { [weak self] caption in
+    guard let self, mode == .feed, let source = viewIfLoaded else { return }
+    BlinkShareSheet.present([.text(caption)], from: self, sourceView: source)
+  }
   /// Стартовая сцена — аргумент запуска `-BlinkScene list` (UserDefaults читает его сам): профилирование и
   /// UI-автоматизация (Maestro не умеет тап двумя пальцами). Без аргумента — tree.
   private var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "BlinkScene") ?? "") ?? .tree

@@ -303,7 +303,7 @@ struct PageDots: View, Equatable {
 struct FeedPostActions {
   let like: @UIActor (_ id: Int, _ doubleTap: Bool) -> Void
   let save: @UIActor (Int) -> Void
-  let share: @UIActor () -> Void
+  let share: @UIActor (Int) -> Void
   let toggleMute: @UIActor () -> Void
   /// Тап по странице k медиа — hero-полёт в просмотр (задача 12).
   let open: @UIActor (_ id: Int, _ page: Int) -> Void
@@ -530,7 +530,7 @@ struct PostRow: View, Equatable {
           .accessibilityLabel("Комментарии")
           .accessibilityIdentifier("feed.post.\(id).comments")
         icon("paperplane", tint: palette.text)
-          .onTapGesture { on.share() }
+          .onTapGesture { on.share(id) }
           .accessibilityLabel("Поделиться")
           .accessibilityIdentifier("feed.post.\(id).share")
         Spacer()

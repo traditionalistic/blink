@@ -4,12 +4,6 @@ import ImageIO
 import CoreGraphics
 @testable import Blink
 
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 /// 4×4 PNG: левая половина красная, правая синяя, непрозрачный.
 /// Заливка через CGColor(colorSpace:components:) в цветовом пространстве контекста, а не
 /// CGColor(red:green:blue:alpha:) (deviation: последний по умолчанию берёт "Generic RGB Profile", отличный
@@ -60,7 +54,7 @@ private func makePNG() -> Data {
   #expect(t.paintGeneration == gen + 1 && !t.isDirty(n))   // картинка без intrinsic size: layout не трогаем
 }
 
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func imageQuadAppearsAfterDecodeAndFits() async throws {
   let renderer = try Renderer(context: MetalContext.make())
   let id = ImageRegistry.shared.id(for: .data(makePNG()))
@@ -92,7 +86,7 @@ func imageQuadAppearsAfterDecodeAndFits() async throws {
 /// Идёт через SnapshotSource.nextFrame (не DisplayListBuilder.build напрямую), как production render loop:
 /// первый true — от смены generation, квада ещё нет; второй true — от `ImageStore.drain()`, без publish
 /// между вызовами и без мутации дерева.
-@Test(.disabled(if: onSimulator, "simulator Metal has no Metal 3 bindless argument buffers"))
+@Test
 func decodedImageReachesScreenWithoutNewGeneration() async throws {
   let renderer = try Renderer(context: MetalContext.make())
   let source = SnapshotSource(clearColor: .black)

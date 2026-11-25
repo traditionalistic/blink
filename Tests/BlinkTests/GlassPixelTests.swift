@@ -16,13 +16,6 @@ import Testing
   return try PixelHarness.render(size: size, scale: scale) { DisplayListBuilder.build(snap, scale: scale, into: &$0) }
 }
 
-// Пиксели — только на Mac (Global Constraints плана 20).
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 private let white12 = RGBA(r: 1, g: 1, b: 1, a: 0.12)
 private let halfRed = RGBA(r: 1, g: 0, b: 0, a: 0.5)
 @UIActor private var pane: some View { Rectangle(fill: .clear).frame(width: 80, height: 40) }
@@ -110,7 +103,7 @@ private struct Lens: View {
   #expect(plain.layers.contains { $0.backdrop } && plain.layers.allSatisfy { $0.parameters == .zero })
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func refractionShiftsTheBackdropInwardAtTheEdgeNotAtTheCentre() throws {
   // scale 2: сдвиг — в points. Градиент растёт вправо: выборка левее края сдвинута внутрь (вправо) — светлее материала,
   // у правого края — темнее; в центре — как у материала. Кромка (|d| < 1.5 pt) дальше от проверяемых точек.
@@ -124,7 +117,7 @@ func refractionShiftsTheBackdropInwardAtTheEdgeNotAtTheCentre() throws {
   #expect(shift(85) >= shift(88) && shift(88) > shift(100) + 3)   // к краю — сильнее (линза): d −2.75 / −4.25 / −10.25 pt
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func rimIsLighterThanTheCentreAndBrighterAtTheTop() throws {
   let p = try pixels(Lens(glass: .regular, ramp: false), size: (160, 60))
   let centre = Int(p[80, 30].r), top = Int(p[80, 10].r), bottom = Int(p[80, 49].r)
@@ -134,14 +127,14 @@ func rimIsLighterThanTheCentreAndBrighterAtTheTop() throws {
   #expect(near(p[80, 5], 128, 128, 128))           // снаружи — фон
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func tintReddensTheGlass() throws {
   let plain = try pixels(Lens(glass: .regular, ramp: false), size: (160, 60))
   let red = try pixels(Lens(glass: .regular.tint(halfRed), ramp: false), size: (160, 60))
   #expect(Int(red[80, 30].r) > Int(plain[80, 30].r) + 30 && Int(red[80, 30].g) < Int(plain[80, 30].g) - 30)
 }
 
-@Test(.disabled(if: onSimulator, "pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func reduceTransparencyDrawsTheGlassAsASolidTint() throws {
   let p = try pixels(Lens(glass: .regular.tint(halfRed)), size: (160, 60)) { $0.accessibilityReduceTransparency = true }
   // Красный 0.5 поверх белого 0.12, непрозрачный: (1, 0.107, 0.107) — поверх градиента одинаково слева и справа.

@@ -149,8 +149,7 @@ struct FeedViewer: View, Equatable {
   /// Закрыть: поза медиа на отпускании (для полёта обратно) и текущая страница.
   let onClose: @UIActor (_ pose: FeedPose, _ page: Int) -> Void
   @State private var dx: Float = 0
-  @State private var page = 0
-  @State private var pager = ScrollController()
+  @State private var selectedPage: Int?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   static let resistance: Float = 0.55
@@ -165,6 +164,7 @@ struct FeedViewer: View, Equatable {
   private var progress: Float { min(1, dx / max(width, 1)) }
   private var scale: Float { 1 - 0.1 * min(1, dx / 420) }
   private var dim: Float { 1 - progress * 0.7 }
+  private var page: Int { selectedPage ?? startPage }
 
   var body: some View {
     ZStack(alignment: .topLeading) {
@@ -185,19 +185,9 @@ struct FeedViewer: View, Equatable {
 
   @ViewBuilder private var media: some View {
     if post.media.count > 1 {
-      ScrollView(.horizontal) {
-        HStack(spacing: 0) {
-          ForEach(0..<post.media.count) { k in mediaPage(k).frame(width: rect.width, height: rect.height) }
-        }
-      }
-      .scrollTargetBehavior(.paging)
-      .scrollIndicators(.hidden)
-      .scrollBounceBehavior(.basedOnSize)
-      .scrollEdgeHandoff(.leading)
-      .scrollController(pager)
-      .onScrollGeometryChange(for: Int.self, of: { g in
-        g.containerSize.x > 0 ? Int((g.contentOffset.x / g.containerSize.x).rounded()) : 0
-      }) { _, p in page = min(max(p, 0), post.media.count - 1) }
+      PagedScrollView(ids: Array(post.media.indices), pageSize: rect.size,
+                      selection: Binding(get: { page }, set: { selectedPage = $0 }),
+                      edgeHandoff: .leading) { mediaPage($0) }
       .accessibilityIdentifier("feed.viewer.carousel")
     } else {
       mediaPage(0)
@@ -244,11 +234,8 @@ struct FeedViewer: View, Equatable {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
-  /// Открыт на странице ленты: карусель встаёт на неё до следующего кадра (прыжок без анимации), hero снимается тем же
-  /// commit'ом — страница 0 под копией не мелькает.
+  /// Контроллер пейджинга получает начальную страницу из строки ленты.
   private func appear() {
-    page = startPage
-    if startPage > 0 { pager.scrollTo(x: Double(Float(startPage) * rect.width)) }
     onShown()
   }
 

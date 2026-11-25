@@ -186,17 +186,11 @@ private struct Arc: View {
   #expect(p.trimFrom == 0.1 && p.isCircle && abs(p.trimTo - 0.5) < 1e-4)
 }
 
-#if targetEnvironment(simulator)
-private let onSimulator = true
-#else
-private let onSimulator = false
-#endif
-
 /// F7.7 финального ревью: дуга обводки под скруглённым clip'ом (SDF формы в прозрачном проходе) и внутри группы-слоя
 /// (`compositingGroup()` при opacity < 1 — офскрин) — те же пиксели, что у корня. Круг 40 с отступом 10: центр
 /// (30, 30), линия ρ ∈ [17, 23]; clip 60×60 с радиусом 8 дугу не режет. Opacity 0.5 у всех трёх — у корня она
 /// поэлементная, у группы — к слою: для одной фигуры без перекрытий одно и то же.
-@Test(.disabled(if: onSimulator, "group layers and pixels are checked on Mac")) @UIActor
+@Test @UIActor
 func arcUnderRoundedClipAndInsideGroupLayerMatchesTheRoot() throws {
   let arc = Circle().trim(from: 0, to: 0.5).stroke(white, lineWidth: 6).frame(width: 40, height: 40).padding(10)
   func pixels(_ v: some View) throws -> Pixels {

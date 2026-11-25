@@ -110,6 +110,7 @@ public final class Renderer: @unchecked Sendable {
   public init(context: MetalContext) throws {
     self.context = context
     let d = context.device, lib = context.library
+    textures = TextureTable(device: d)
 
     func pipeline(_ label: String, vertex: String, fragment: String, opaque: Bool) throws -> MTLRenderPipelineState {
       let consts = MTLFunctionConstantValues()
@@ -123,7 +124,8 @@ public final class Renderer: @unchecked Sendable {
     // Края непиксельных rect жёсткие. AA для opaque вернём, если это станет заметно.
     rectOpaque = try pipeline("rect.opaque", vertex: "rect_vertex", fragment: "rect_fragment", opaque: true)
     rectBlend = try pipeline("rect.blend", vertex: "rect_vertex", fragment: "rect_fragment", opaque: false)
-    quadBlend = try pipeline("quad.blend", vertex: "quad_vertex", fragment: "quad_fragment", opaque: false)
+    let quadFragment = textures.isBindless ? "quad_fragment" : "quad_bound_fragment"
+    quadBlend = try pipeline("quad.blend", vertex: "quad_vertex", fragment: quadFragment, opaque: false)
     layerBlend = try pipeline("layer.blend", vertex: "quad_vertex", fragment: "layer_fragment", opaque: false)
     glassBlend = try pipeline("glass.blend", vertex: "quad_vertex", fragment: "glass_fragment", opaque: false)
 
@@ -150,7 +152,6 @@ public final class Renderer: @unchecked Sendable {
     affines = RingBuffer(device: d, label: "transforms", initialLength: 256 * MemoryLayout<Affine2D>.stride)
     shapes = RingBuffer(device: d, label: "shapes", initialLength: 64 * MemoryLayout<ShapeClip>.stride)
     stops = d.makeBuffer(length: MemoryLayout<GradientStop>.stride, options: .storageModeShared)!   // пустая таблица
-    textures = TextureTable(device: d)
     glyphs = GlyphAtlas(device: d, textures: textures)
     images = ImageStore(device: d, textures: textures)
     pool = TexturePool(device: d)
@@ -315,8 +316,9 @@ public final class Renderer: @unchecked Sendable {
     enc.setVertexBuffer(b.transforms, offset: 0, index: 3)
     enc.setFragmentBuffer(b.shapes, offset: 0, index: 4)
     enc.setFragmentBuffer(b.stops, offset: 0, index: 5)   // стопы rect'ам; композит слоя кладёт сюда Sampling (.rect)
+    let bindless = textures.isBindless
     var k = Int(seg.transparentStart)
-    while k < Int(seg.transparentEnd) {   // таблица текстур — только проходам с квадами
+    while bindless && k < Int(seg.transparentEnd) {   // таблица текстур — только проходам с квадами
       if frame.transparent[k].kind == .quad { bindTextures(enc); break }
       k += 1
     }
@@ -405,10 +407,33 @@ public final class Renderer: @unchecked Sendable {
         }
       }
       setClip(batch.clip)
-      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: Int(batch.count),
-                         baseInstance: Int(batch.start))
+      if !bindless && batch.kind == .quad {
+        drawBoundQuads(batch, frame.quads, into: enc)
+      } else {
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: Int(batch.count),
+                           baseInstance: Int(batch.start))
+      }
     }
     enc.endEncoding()
+  }
+
+  /// Tier 1 binds one texture per draw. Combine only adjacent quads so alpha blending
+  /// keeps the same painter's order as the bindless path.
+  private func drawBoundQuads(_ batch: Batch, _ instances: ContiguousArray<QuadInstance>,
+                             into encoder: MTLRenderCommandEncoder) {
+    let end = Int(batch.start + batch.count)
+    var start = Int(batch.start)
+    while start < end {
+      let slot = instances[start].slot & 0x7fff_ffff
+      var next = start + 1
+      while next < end, instances[next].slot & 0x7fff_ffff == slot { next += 1 }
+      if let texture = textures.texture(at: slot) {
+        encoder.setFragmentTexture(texture, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
+                               instanceCount: next - start, baseInstance: start)
+      }
+      start = next
+    }
   }
 
   /// Захват подложки (решение 3 плана 12): рамка слоя-подложки из текущей цели родителя (кадр или текстура слоя) —
