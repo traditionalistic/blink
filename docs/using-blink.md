@@ -6,12 +6,12 @@ the scene, layout, and Metal rendering APIs.
 
 ## Add the package
 
-In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.1.0`, and add the
+In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.1.1`, and add the
 `Blink` product to the app target. SwiftPM can declare the same dependency in a manifest.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/traditionalistic/blink", exact: "0.1.0")
+  .package(url: "https://github.com/traditionalistic/blink", exact: "0.1.1")
 ]
 ```
 
