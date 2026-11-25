@@ -6,58 +6,78 @@ import UIKit
 import AppKit
 #endif
 
-/// An sRGB color with a value for each appearance. A color can also fill a view's proposed area.
+/// An sRGB color that can adapt to light, dark, and increased-contrast appearances.
 public struct Color: PrimitiveView, Hashable, Sendable {
   private let light: RGBA
   private let dark: RGBA
+  private let highContrastLight: RGBA
+  private let highContrastDark: RGBA
 
   public nonisolated init(_ value: RGBA) { self.init(light: value, dark: value) }
 
   public nonisolated init(light: RGBA, dark: RGBA) {
-    self.light = light
-    self.dark = dark
+    self.init(light: light, dark: dark, highContrastLight: light, highContrastDark: dark)
   }
 
-  /// Loads both appearances of a named color resource. Returns nil if the resource cannot be loaded as sRGB.
+  public nonisolated init(light: RGBA, dark: RGBA, highContrastLight: RGBA, highContrastDark: RGBA) {
+    self.light = light
+    self.dark = dark
+    self.highContrastLight = highContrastLight
+    self.highContrastDark = highContrastDark
+  }
+
+  /// Loads a named color resource as sRGB. UIKit loads both contrast variants.
+  /// AppKit resolves colors using the system contrast at initialization.
   public nonisolated init?(named name: String, bundle: Bundle? = nil) {
     #if canImport(UIKit)
-    self.init(variants: { scheme in
-      let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+    self.init(variants: { scheme, contrast in
+      let traits = Self.traits(for: scheme, contrast: contrast)
       return UIColor(named: name, in: bundle, compatibleWith: traits)?.resolvedColor(with: traits).cgColor
     })
     #else
     guard let color = NSColor(named: name, bundle: bundle) else { return nil }
-    self.init(variants: { Self.components(of: color, in: $0) })
+    self.init(appKitColor: color)
     #endif
   }
 
+  /// Resolves the standard-contrast value for the given appearance.
   public nonisolated func resolve(in scheme: ColorScheme) -> RGBA { scheme == .dark ? dark : light }
 
+  public nonisolated func resolve(in scheme: ColorScheme, contrast: ColorSchemeContrast) -> RGBA {
+    guard contrast == .increased else { return resolve(in: scheme) }
+    return scheme == .dark ? highContrastDark : highContrastLight
+  }
+
   public static func _reconcile(_ view: Self, _ reconciler: inout Reconciler) {
-    let scheme = reconciler.store.environments[Int(reconciler.env)].colorScheme
-    reconciler.leaf(Self.self, kind: .rect, paint: PaintProps(fill: view.resolve(in: scheme)))
+    let environment = reconciler.store.environments[Int(reconciler.env)]
+    reconciler.leaf(Self.self, kind: .rect, paint: PaintProps(fill: view.resolve(in: environment)))
   }
 
   private nonisolated static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)
 
-  private nonisolated init?(variants: (ColorScheme) -> CGColor?) {
-    func resolve(_ scheme: ColorScheme) -> RGBA? {
+  private nonisolated init?(variants: (ColorScheme, ColorSchemeContrast) -> CGColor?) {
+    func resolve(_ scheme: ColorScheme, _ contrast: ColorSchemeContrast) -> RGBA? {
       guard let space = Self.sRGB,
-            let components = variants(scheme)?.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+            let components = variants(scheme, contrast)?.converted(to: space, intent: .defaultIntent, options: nil)?.components,
             components.count == 4 else { return nil }
       return RGBA(r: Float(components[0]), g: Float(components[1]), b: Float(components[2]), a: Float(components[3]))
     }
-    guard let light = resolve(.light), let dark = resolve(.dark) else { return nil }
-    self.init(light: light, dark: dark)
+    guard let light = resolve(.light, .standard), let dark = resolve(.dark, .standard) else { return nil }
+    self.init(light: light, dark: dark, highContrastLight: resolve(.light, .increased) ?? light,
+              highContrastDark: resolve(.dark, .increased) ?? dark)
   }
 }
 
 extension Color {
   #if canImport(UIKit)
+  private nonisolated static func traits(for scheme: ColorScheme, contrast: ColorSchemeContrast) -> UITraitCollection {
+    UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+      .replacing(UITraitAccessibilityContrast.self, value: contrast == .increased ? .high : .normal)
+  }
+
   private nonisolated init(system color: UIColor, fallback: Color) {
-    self = Color(variants: { scheme in
-      let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
-      return color.resolvedColor(with: traits).cgColor
+    self = Color(variants: { scheme, contrast in
+      color.resolvedColor(with: Self.traits(for: scheme, contrast: contrast)).cgColor
     }) ?? fallback
   }
 
@@ -67,15 +87,19 @@ extension Color {
   public nonisolated static let secondarySystemBackground = Color(system: .secondarySystemBackground, fallback: .surfaceFallback)
   public nonisolated static let systemBlue = Color(system: .systemBlue, fallback: .blueFallback)
   #else
-  private nonisolated static func components(of color: NSColor, in scheme: ColorScheme) -> CGColor? {
-    let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-    var value: CGColor?
-    appearance?.performAsCurrentDrawingAppearance { value = color.usingColorSpace(.sRGB)?.cgColor }
-    return value
+  private nonisolated init?(appKitColor color: NSColor) {
+    self.init(variants: { scheme, contrast in
+      // AppKit selects contrast using the user's system preference.
+      guard contrast == .standard else { return nil }
+      let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+      var value: CGColor?
+      appearance?.performAsCurrentDrawingAppearance { value = color.usingColorSpace(.sRGB)?.cgColor }
+      return value
+    })
   }
 
   private nonisolated init(system color: NSColor, fallback: Color) {
-    self = Color(variants: { Self.components(of: color, in: $0) }) ?? fallback
+    self = Color(appKitColor: color) ?? fallback
   }
 
   public nonisolated static let primary = Color(system: .labelColor, fallback: .labelFallback)

@@ -128,12 +128,12 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     metalLayer.framebufferOnly = false
     metalLayer.maximumDrawableCount = 3
     metalLayer.presentsWithTransaction = false
-    // Окружение корня (решение 1 плана 10): направление, Dynamic Type и тема (решение 6 плана 14) — traits,
+    // Окружение корня: направление, Dynamic Type, тема, контраст и size classes — traits.
     // Reduce Motion — уведомление. Reduce Transparency (решение I1 финальной волны плана 12) и Differentiate Without
     // Color (Task 9 плана 21) — так же, отдельными уведомлениями.
     _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self,
                                  UITraitUserInterfaceStyle.self, UITraitHorizontalSizeClass.self,
-                                 UITraitVerticalSizeClass.self],
+                                 UITraitVerticalSizeClass.self, UITraitAccessibilityContrast.self],
                                 action: #selector(environmentChanged))
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
                                            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
@@ -362,7 +362,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
 
   @objc private func environmentChanged() { syncEnvironment() }
 
-  /// Main: направление, Dynamic Type, тема, Reduce Motion, Reduce Transparency и Differentiate Without Color из UIKit →
+  /// Main: traits и настройки доступности UIKit →
   /// окружение корня сцены
   /// (прыжком на UIActor; не изменилось — сцена ничего не делает). internal: тесты зовут напрямую.
   func syncEnvironment() {
@@ -370,6 +370,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let direction: LayoutDirection = traitCollection.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
     let size = DynamicTypeSize(traitCollection.preferredContentSizeCategory)
     let scheme: ColorScheme = traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    let contrast: ColorSchemeContrast = traitCollection.accessibilityContrast == .high ? .increased : .standard
     let horizontal = UserInterfaceSizeClass(traitCollection.horizontalSizeClass)
     let vertical = UserInterfaceSizeClass(traitCollection.verticalSizeClass)
     let reduceMotion = UIAccessibility.isReduceMotionEnabled
@@ -382,6 +383,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
         e.verticalSizeClass = vertical
         e.dynamicTypeSize = size
         e.colorScheme = scheme
+        e.colorSchemeContrast = contrast
         e.accessibilityReduceMotion = reduceMotion
         e.accessibilityReduceTransparency = reduceTransparency
         e.accessibilityDifferentiateWithoutColor = withoutColor

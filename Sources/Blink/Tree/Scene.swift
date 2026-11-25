@@ -209,13 +209,10 @@ private struct SceneInbox {
     return elements.environments[0]
   }
 
-  /// Меняет окружение корня (host: направление, Dynamic Type, Reduce Motion, Reduce Transparency, Differentiate Without
-  /// Color, тема). Изменилось — дерево пересобирается целиком без Equatable-пропусков (@Environment перепривязываются,
+  /// Меняет окружение корня. Изменилось — дерево пересобирается целиком без Equatable-пропусков (@Environment перепривязываются,
   /// листья переставляются с новыми props) и планируется commit; не изменилось — ничего. До setContent — просто
-  /// запоминается: первая сборка возьмёт его. layoutDirection, dynamicTypeSize, accessibilityReduceMotion,
-  /// accessibilityReduceTransparency, accessibilityDifferentiateWithoutColor и colorScheme корня принадлежат host'у:
-  /// BlinkHostView.syncEnvironment переписывает все шесть при любой смене traits или любой из трёх настроек
-  /// доступности. Приложение переопределяет их `.environment(…)` на корневой view, а не здесь.
+  /// запоминается: первая сборка возьмёт его. BlinkHostView синхронизирует traits и настройки доступности UIKit.
+  /// Локальные значения для поддерева задаёт `.environment(…)`.
   public func updateEnvironment(_ body: (inout EnvironmentValues) -> Void) {
     precondition(!committing, "окружение меняют во время реконсиляции: store выменян в Reconciler")
     var e = elements.environments[0]

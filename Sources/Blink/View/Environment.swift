@@ -6,6 +6,8 @@ public enum UserInterfaceSizeClass: UInt8, Sendable { case compact, regular }
 /// Тема (решение 6 плана 14): host пишет из `userInterfaceStyle`; материалы берут тонировку по ней.
 public enum ColorScheme: UInt8, Sendable { case light, dark }
 
+public enum ColorSchemeContrast: UInt8, Sendable { case standard, increased }
+
 /// Размер текста по настройке системы (Dynamic Type, решение 4 плана 10) — шкала UIContentSizeCategory.
 public enum DynamicTypeSize: UInt8, CaseIterable, Comparable, Sendable {
   case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
@@ -41,16 +43,18 @@ public struct EnvironmentValues: Equatable, Sendable {
   /// целью ссылки. По умолчанию обработчика нет — ссылка для касаний обычный текст (тап уходит предку). Внутреннее:
   /// снаружи — только `.onLinkTap`; публичное `openURL(x)` (с `callAsFunction`) — когда понадобится вызов из кода.
   var openURL = OpenURLAction()
-  // Use the padding before extras so size classes preserve the existing field layout.
+  // Use the padding before extras to preserve the existing field layout.
   public var horizontalSizeClass: UserInterfaceSizeClass?
   public var verticalSizeClass: UserInterfaceSizeClass?
+  /// The display contrast used to resolve adaptive colors and styles.
+  public var colorSchemeContrast = ColorSchemeContrast.standard
   /// Свои ключи и объекты окружения — одним неизменяемым боксом: два ContiguousArray в полях сделали бы каждую копию
   /// `EnvironmentValues` (`match`, `Text._reconcile`) двумя retain/release. nil — не используется; каждая запись — новый бокс.
   var extras: EnvironmentExtras?
   public nonisolated init() {}
 
   public var foregroundColor: RGBA {
-    get { adaptiveForegroundColor?.resolve(in: colorScheme) ?? fixedForegroundColor }
+    get { adaptiveForegroundColor?.resolve(in: self) ?? fixedForegroundColor }
     set {
       fixedForegroundColor = newValue
       if adaptiveForegroundColor != nil { adaptiveForegroundColor = nil }
@@ -67,7 +71,7 @@ public struct EnvironmentValues: Equatable, Sendable {
     set { self[TintColorKey.self] = newValue }
   }
 
-  var resolvedTintColor: RGBA? { tintColor?.resolve(in: colorScheme) }
+  var resolvedTintColor: RGBA? { tintColor?.resolve(in: self) }
 
   public subscript<K: EnvironmentKey>(_ key: K.Type) -> K.Value {
     get {

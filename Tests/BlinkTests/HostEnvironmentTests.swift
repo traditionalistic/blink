@@ -34,6 +34,23 @@ import UIKit
 }
 
 @MainActor
+@Test func hostRestylesAnExistingSceneWhenContrastChanges() async throws {
+  let color = Color(light: .white, dark: .white, highContrastLight: .black, highContrastDark: .black)
+  let (view, scene, loop) = try await host { $0.setContent(Circle().fill(color)) }
+  defer { loop.stop() }
+  view.traitOverrides.accessibilityContrast = .high
+  view.updateTraitsIfNeeded()
+  #expect(await eventually {
+    scene.environment.colorSchemeContrast == .increased && scene.source.snapshot.paint.contains { $0.fill == .black }
+  })
+  view.traitOverrides.accessibilityContrast = .normal
+  view.updateTraitsIfNeeded()
+  #expect(await eventually {
+    scene.environment.colorSchemeContrast == .standard && scene.source.snapshot.paint.contains { $0.fill == .white }
+  })
+}
+
+@MainActor
 @Test func hostUpdatesSizeClassesWhenTraitsChange() async throws {
   let (view, scene, loop) = try await host { $0.setContent(Rectangle(fill: .white)) }
   defer { loop.stop() }

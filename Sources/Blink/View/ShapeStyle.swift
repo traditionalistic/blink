@@ -29,7 +29,9 @@ extension ShapeStyle where Self == RGBA {
 }
 
 extension Color: ShapeStyle {
-  public nonisolated func resolve(in environment: EnvironmentValues) -> RGBA { resolve(in: environment.colorScheme) }
+  public nonisolated func resolve(in environment: EnvironmentValues) -> RGBA {
+    resolve(in: environment.colorScheme, contrast: environment.colorSchemeContrast)
+  }
 }
 
 extension LinearGradient: ShapeStyle, ShapeFill, ShapeStroke {
