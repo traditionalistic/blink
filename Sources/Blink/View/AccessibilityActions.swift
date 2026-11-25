@@ -4,7 +4,11 @@ public enum AccessibilityActionKind: Hashable, Sendable {
   case named(String)
   case escape
   case magicTap
+  case increment
+  case decrement
 }
+
+public enum AccessibilityAdjustmentDirection: Sendable { case increment, decrement }
 
 /// Действие в `AccessibilityProps` / записи кадра: вид и id цели в реестре жестов `ElementStore` (0 — ещё не выдан:
 /// id ставит reconcile). Host шлёт по id `GestureEvent(.accessibilityAction)`, ссылкам текста — `.tap`.

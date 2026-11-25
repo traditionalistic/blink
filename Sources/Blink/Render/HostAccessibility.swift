@@ -85,6 +85,15 @@ final class BlinkAccessibilityElement: UIAccessibilityElement {
     return send(.accessibilityAction, to: a.id, live: false)
   }
 
+  override func accessibilityIncrement() { adjust(.increment) }
+  override func accessibilityDecrement() { adjust(.decrement) }
+
+  private func adjust(_ kind: AccessibilityActionKind) {
+    guard accessibilityTraits.contains(.adjustable), !accessibilityTraits.contains(.notEnabled),
+          let action = actions.first(where: { $0.kind == kind }) else { return }
+    _ = send(.accessibilityAction, to: action.id, live: false)
+  }
+
   override func accessibilityActivate() -> Bool {
     guard !accessibilityTraits.contains(.notEnabled) else { return false }
     if target != 0, send(.tap, to: target, live: true) { return true }
@@ -112,6 +121,8 @@ extension AccessibilityTraits {
     if contains(.staticText) { t.insert(.staticText) }
     if contains(.link) { t.insert(.link) }
     if contains(.notEnabled) { t.insert(.notEnabled) }
+    if contains(.adjustable) { t.insert(.adjustable) }
+    if contains(.toggleButton) { t.insert(.toggleButton) }
     return t
   }
 }

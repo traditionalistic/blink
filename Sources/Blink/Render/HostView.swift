@@ -125,7 +125,9 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     // Окружение корня (решение 1 плана 10): направление, Dynamic Type и тема (решение 6 плана 14) — traits,
     // Reduce Motion — уведомление. Reduce Transparency (решение I1 финальной волны плана 12) и Differentiate Without
     // Color (Task 9 плана 21) — так же, отдельными уведомлениями.
-    _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self],
+    _ = registerForTraitChanges([UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self,
+                                 UITraitUserInterfaceStyle.self, UITraitHorizontalSizeClass.self,
+                                 UITraitVerticalSizeClass.self],
                                 action: #selector(environmentChanged))
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged),
                                            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
@@ -361,12 +363,16 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let direction: LayoutDirection = traitCollection.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
     let size = DynamicTypeSize(traitCollection.preferredContentSizeCategory)
     let scheme: ColorScheme = traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    let horizontal = UserInterfaceSizeClass(traitCollection.horizontalSizeClass)
+    let vertical = UserInterfaceSizeClass(traitCollection.verticalSizeClass)
     let reduceMotion = UIAccessibility.isReduceMotionEnabled
     let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
     let withoutColor = UIAccessibility.shouldDifferentiateWithoutColor
     Task { @UIActor in
       scene.updateEnvironment { e in
         e.layoutDirection = direction
+        e.horizontalSizeClass = horizontal
+        e.verticalSizeClass = vertical
         e.dynamicTypeSize = size
         e.colorScheme = scheme
         e.accessibilityReduceMotion = reduceMotion
@@ -1201,6 +1207,16 @@ final class BlinkPanGestureRecognizer: UIPanGestureRecognizer {
 /// как у `Scene.vsync`.
 private final class MirrorFlag: Sendable {
   let pending = Atomic<Bool>(false)
+}
+
+private extension UserInterfaceSizeClass {
+  init?(_ value: UIUserInterfaceSizeClass) {
+    switch value {
+    case .compact: self = .compact
+    case .regular: self = .regular
+    default: return nil
+    }
+  }
 }
 
 extension DynamicTypeSize {

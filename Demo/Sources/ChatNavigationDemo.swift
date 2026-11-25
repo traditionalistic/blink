@@ -226,6 +226,7 @@ private struct ChatInboxScreen: View {
   let confirmRemoval: @MainActor @Sendable (InboxConversation) -> Void
   @State private var openRow: Int?
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.horizontalSizeClass) private var sizeClass
 
   var body: some View {
     let palette = ChatPalette.of(colorScheme)
@@ -254,6 +255,8 @@ private struct ChatInboxScreen: View {
       .accessibilityValue(row.pinned ? "Закреплён" : "")
       .accessibilityIdentifier(row.id == 0 ? "chat-conversation" : "chat-conversation-\(row.id)")
       .swipeActions(id: row.id, openRow: $openRow, allowsFullSwipe: false, actions: actions(for: row))
+      .frame(maxWidth: sizeClass == .regular ? 620 : .infinity)
+      .frame(maxWidth: .infinity)
       .padding(Insets(top: 1, leading: 16, bottom: 1, trailing: 16))
     }
     .onScrollPhaseChange { _, phase in if phase == .interacting { openRow = nil } }

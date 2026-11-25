@@ -74,6 +74,52 @@ extension Label where Title == Text, Icon == Image {
   }
 }
 
+/// A labelled on/off control backed by a binding.
+public struct Toggle<Label: View>: View {
+  let isOn: Binding<Bool>
+  let label: Label
+  private var tint = RGBA(r: 0.19, g: 0.60, b: 0.29)
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.layoutDirection) private var direction
+
+  public init(isOn: Binding<Bool>, @ViewBuilder label: () -> Label) {
+    self.isOn = isOn
+    self.label = label()
+  }
+
+  public func tint(_ color: RGBA) -> Self {
+    var copy = self
+    copy.tint = color
+    return copy
+  }
+
+  public var body: some View {
+    let on = isOn.wrappedValue
+    let offset: Float = (on == (direction == .leftToRight)) ? 10 : -10
+    Button(action: {
+      withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { isOn.wrappedValue.toggle() }
+    }) {
+      HStack(spacing: 12) {
+        label
+        Spacer()
+        ZStack {
+          Capsule().fill(on ? tint : RGBA(r: 0.45, g: 0.45, b: 0.48))
+          Circle().fill(.white).frame(width: 27, height: 27).offset(x: offset)
+        }
+        .frame(width: 51, height: 31)
+        .accessibilityHidden()
+      }
+      .frame(minHeight: 44)
+    }
+    .accessibilityAddTraits(.toggleButton)
+    .accessibilityValue(on ? "1" : "0")
+  }
+}
+
+extension Toggle where Label == Text {
+  public init(_ title: String, isOn: Binding<Bool>) { self.init(isOn: isOn) { Text(title) } }
+}
+
 public enum ProgressViewStyle: Sendable { case automatic, linear, circular }
 
 /// Shows a completion fraction, or an activity indicator when value is nil.

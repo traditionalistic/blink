@@ -68,6 +68,11 @@ extension View {
                                   _ handler: @escaping @UIActor () -> Void) -> _AccessibilityModifier<Self> {
     _AccessibilityModifier(props: nil, content: self).accessibilityAction(kind, handler)
   }
+  public func accessibilityAdjustableAction(
+    _ handler: @escaping @UIActor (AccessibilityAdjustmentDirection) -> Void
+  ) -> _AccessibilityModifier<Self> {
+    accessibilityElement().accessibilityAdjustableAction(handler)
+  }
   /// Поддерево — один элемент с подписью из текстов внутри (как `.accessibilityElement(children: .combine)` у SwiftUI).
   public func accessibilityElement() -> _AccessibilityModifier<Self> { .init(props: AccessibilityProps(), content: self) }
   /// Поддерево не видно ассистивным технологиям; false — модификатор ничего не делает.
@@ -97,6 +102,13 @@ extension _AccessibilityModifier {
       : merged { $0.actions.append(AccessibilityActionRef(kind: kind)) }
     m.handlers.append(handler)
     return m
+  }
+  public func accessibilityAdjustableAction(
+    _ handler: @escaping @UIActor (AccessibilityAdjustmentDirection) -> Void
+  ) -> Self {
+    accessibilityAddTraits(.adjustable)
+      .accessibilityAction(.increment) { handler(.increment) }
+      .accessibilityAction(.decrement) { handler(.decrement) }
   }
   /// Прозрачная нода (`accessibilityHidden(false)`) становится элементом; у остальных поля не меняются.
   public func accessibilityElement() -> Self { merged { _ in } }

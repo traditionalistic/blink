@@ -191,15 +191,19 @@ struct FeedViewer: View, Equatable {
     if post.media.count > 1 {
       PagedScrollView(ids: Array(post.media.indices), pageSize: rect.size,
                       selection: Binding(get: { page }, set: { value in
-                        guard let value else { return }
-                        selectedPage = value
-                        onPage(value)
+                        if let value { selectMediaPage(value) }
                       }),
                       edgeHandoff: .leading) { mediaPage($0) }
       .accessibilityIdentifier("feed.viewer.carousel")
     } else {
       mediaPage(0)
     }
+  }
+
+  private func selectMediaPage(_ page: Int) {
+    guard post.media.indices.contains(page) else { return }
+    selectedPage = page
+    onPage(page)
   }
 
   private func mediaPage(_ k: Int) -> some View {
@@ -230,6 +234,11 @@ struct FeedViewer: View, Equatable {
             .padding(Insets(top: 0, leading: 12, bottom: 0, trailing: 12))
             .frame(height: 32)
             .glassEffect()
+            .accessibilityLabel("Страница медиа")
+            .accessibilityValue("\(page + 1) / \(post.media.count)")
+            .accessibilityAdjustableAction { direction in
+              selectMediaPage(page + (direction == .increment ? 1 : -1))
+            }
             .accessibilityIdentifier("feed.viewer.counter")
         }
       }

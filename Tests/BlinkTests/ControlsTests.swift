@@ -51,3 +51,55 @@ import Testing
   install(ProgressView("Upload"), reduceMotion: true)
   #expect(scene.hooks.timelines.isEmpty)
 }
+
+@Test @UIActor func toggleUpdatesTheBindingAndExposesItsState() throws {
+  let scene = Scene(viewport: SIMD2(180, 60))
+  scene.enableAccessibility()
+  var on = false
+  let binding = Binding(get: { on }, set: { on = $0 })
+  func install() -> FrameSnapshot.AccessibilityItem? {
+    scene.setContent(Toggle("Bluetooth", isOn: binding))
+    scene.commit()
+    return FrameSnapshot.AccessibilityItem.resolve(scene.source.snapshot.accessibility).first
+  }
+  let off = try #require(install())
+  #expect(off.props.label == "Bluetooth")
+  #expect(off.props.traits.contains([.button, .toggleButton]))
+  #expect(off.props.value == "0")
+  scene.handle(GestureEvent(kind: .tap, target: off.target, location: .zero))
+  #expect(on)
+  #expect(install()?.props.value == "1")
+}
+
+@Test @UIActor func sliderSnapsTouchAndAccessibilityToTheSameRange() throws {
+  let scene = Scene(viewport: SIMD2(200, 44))
+  scene.enableAccessibility()
+  var value = 0.0
+  let binding = Binding(get: { value }, set: { value = $0 })
+  func install(_ direction: LayoutDirection) {
+    scene.setContent(Slider("Scale", value: binding, in: 0...1, step: 0.3)
+      .environment(\.layoutDirection, direction))
+    scene.commit()
+    scene.commit()
+  }
+  func tap(_ x: Float) throws {
+    let point = SIMD2<Float>(x, 22)
+    let id = try #require(scene.source.hitTest(point, mask: .tap))
+    scene.handle(GestureEvent(kind: .tap, target: id, location: point))
+  }
+
+  install(.leftToRight)
+  try tap(175)
+  #expect(abs(value - 0.9) < 0.0001)
+  let item = try #require(FrameSnapshot.AccessibilityItem.resolve(scene.source.snapshot.accessibility).first)
+  let increment = try #require(item.props.action(.increment))
+  let decrement = try #require(item.props.action(.decrement))
+  scene.handle(GestureEvent(kind: .accessibilityAction, target: increment.id, location: .zero))
+  #expect(value == 1)
+  scene.handle(GestureEvent(kind: .accessibilityAction, target: decrement.id, location: .zero))
+  #expect(abs(value - 0.9) < 0.0001)
+
+  install(.rightToLeft)
+  try tap(180)
+  #expect(value == 0)
+}

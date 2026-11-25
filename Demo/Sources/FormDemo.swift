@@ -47,6 +47,7 @@ struct FormScreen: View {
   @State private var comment = ""
   @State private var password = ""
   @State private var notes = ""
+  @State private var noteFontSize = 16.0
   @FocusState private var focus: Field?
 
   var body: some View {
@@ -73,17 +74,29 @@ struct FormScreen: View {
             .background(FormScreen.fieldFill, cornerRadius: 10)
             .accessibilityIdentifier("password-field")
           ForEach(0..<FormScreen.titles.count) { i in
-            HStack(spacing: 12) {
-              Text(FormScreen.titles[i]).flexGrow(1)
-              SwitchIsland(isOn: enabled.contains(i), label: FormScreen.titles[i], id: "switch-\(i)") { on in
-                if on { enabled.insert(i) } else { enabled.remove(i) }
+            if i == 6 {
+              Toggle(FormScreen.titles[i], isOn: Binding(get: { enabled.contains(i) }, set: { setEnabled(i, $0) }))
+                .frame(minHeight: 52)
+                .accessibilityIdentifier("switch-\(i)")
+            } else {
+              HStack(spacing: 12) {
+                Text(FormScreen.titles[i]).flexGrow(1)
+                SwitchIsland(isOn: enabled.contains(i), label: FormScreen.titles[i], id: "switch-\(i)") { on in
+                  setEnabled(i, on)
+                }
+                .frame(width: 51, height: 31)
               }
-              .frame(width: 51, height: 31)
+              .frame(minHeight: 52)   // подпись, перенесённая на крупном тексте, растит строку
             }
-            .frame(minHeight: 52)   // подпись, перенесённая на крупном тексте, растит строку
           }
           Text("Включено: \(enabled.count)")
+          VStack(alignment: .leading, spacing: 0) {
+            Text("Размер текста заметок")
+            Slider("Размер текста заметок", value: $noteFontSize, in: 12...24, step: 1)
+              .accessibilityIdentifier("notes-font-size")
+          }
           TextEditor(text: $notes)
+            .font(.system(size: Float(noteFontSize)))
             .frame(height: 100)
             .background(FormScreen.fieldFill, cornerRadius: 10)
             .accessibilityLabel("Заметки")
@@ -100,6 +113,10 @@ struct FormScreen: View {
       }
     }
     .foregroundColor(RGBA(r: 0.92, g: 0.92, b: 0.95))
+  }
+
+  private func setEnabled(_ index: Int, _ on: Bool) {
+    if on { enabled.insert(index) } else { enabled.remove(index) }
   }
 }
 

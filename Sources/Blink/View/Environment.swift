@@ -1,6 +1,7 @@
 import Observation
 
 public enum LayoutDirection: UInt8, Sendable { case leftToRight, rightToLeft }
+public enum UserInterfaceSizeClass: UInt8, Sendable { case compact, regular }
 
 /// Тема (решение 6 плана 14): host пишет из `userInterfaceStyle`; материалы берут тонировку по ней.
 public enum ColorScheme: UInt8, Sendable { case light, dark }
@@ -21,6 +22,8 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var foregroundColor = RGBA.white
   /// Направление раскладки (решение 2 плана 10): в .rightToLeft стеки, выравнивания и отступы зеркальны, текст — справа.
   public var layoutDirection = LayoutDirection.leftToRight
+  public var horizontalSizeClass: UserInterfaceSizeClass?
+  public var verticalSizeClass: UserInterfaceSizeClass?
   /// Dynamic Type (решение 4 плана 10): шрифты с текстовым стилем масштабируются по нему.
   public var dynamicTypeSize = DynamicTypeSize.large
   /// Reduce Motion (решение 5 плана 10): переходы растворяются вместо движения, соседи не съезжают (FLIP выключен).

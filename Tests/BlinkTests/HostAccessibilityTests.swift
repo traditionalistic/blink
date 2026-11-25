@@ -56,6 +56,27 @@ private struct Panel: View {
   #expect(view.accessibilityElements?.first as AnyObject? === first)   // тот же объект: фокус VoiceOver не прыгает
 }
 
+@MainActor
+@Test func adjustableControlDispatchesUIKitIncrementAndDecrement() async throws {
+  let changes = TapLog()
+  let (view, scene, loop) = try await host {
+    $0.setContent(Text("Page")
+      .accessibilityValue("2 of 4")
+      .accessibilityAdjustableAction { changes.count += $0 == .increment ? 1 : -1 })
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  _ = view.accessibilityElements
+  try #require(await eventuallyOnMain { (view.accessibilityElements?.first as? UIAccessibilityElement) != nil })
+  let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+  #expect(element.accessibilityTraits.contains(.adjustable))
+  #expect(element.accessibilityValue == "2 of 4")
+
+  element.accessibilityIncrement()
+  #expect(await eventually { changes.count == 1 })
+  element.accessibilityDecrement()
+  #expect(await eventually { changes.count == 0 })
+}
+
 /// Пузырь, центр которого закрыт чужой целью (сценарий ревью плана 14): тап в центре ушёл бы верхней цели.
 private struct Covered: View {
   let bubble: TapLog

@@ -33,6 +33,24 @@ import UIKit
   #expect(await eventually { scene.environment.colorScheme == .light })
 }
 
+@MainActor
+@Test func hostUpdatesSizeClassesWhenTraitsChange() async throws {
+  let (view, scene, loop) = try await host { $0.setContent(Rectangle(fill: .white)) }
+  defer { loop.stop() }
+  view.traitOverrides.horizontalSizeClass = .compact
+  view.traitOverrides.verticalSizeClass = .regular
+  view.updateTraitsIfNeeded()
+  #expect(await eventually {
+    scene.environment.horizontalSizeClass == .compact && scene.environment.verticalSizeClass == .regular
+  })
+  view.traitOverrides.horizontalSizeClass = .regular
+  view.traitOverrides.verticalSizeClass = .compact
+  view.updateTraitsIfNeeded()
+  #expect(await eventually {
+    scene.environment.horizontalSizeClass == .regular && scene.environment.verticalSizeClass == .compact
+  })
+}
+
 /// Differentiate Without Color (Task 9 плана 21): host переписывает окружение корня системной настройкой.
 @MainActor
 @Test func hostPushesDifferentiateWithoutColorIntoSceneEnvironment() async throws {

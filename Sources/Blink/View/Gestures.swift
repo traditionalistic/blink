@@ -83,6 +83,7 @@ public struct DragValue: Equatable, Sendable {
 /// (`AccessibilityActionBox`, решение 3 плана 18): тап по той же цели его не зовёт.
 struct GestureHandlers {
   var tap, doubleTap, longPress, action: (@UIActor () -> Void)?
+  var spatialTap: (@UIActor (SIMD2<Float>) -> Void)?
   var longPressChanged, longPressEnded, dragChanged, dragEnded: (@UIActor (DragValue) -> Void)?
   var pinchChanged, pinchEnded: (@UIActor (PinchValue) -> Void)?
 }
@@ -95,8 +96,10 @@ class GestureBox: ElementBox {
     let v = DragValue(location: e.location, translation: e.translation, predictedLocation: e.predicted,
                       velocity: e.velocity, isCancelled: e.isCancelled)
     switch e.kind {
-    case .tap: on.tap?()
-    case .doubleTap: on.doubleTap?()
+    case .tap:
+      if let spatialTap = on.spatialTap { spatialTap(e.location) } else { on.tap?() }
+    case .doubleTap:
+      if let spatialTap = on.spatialTap { spatialTap(e.location) } else { on.doubleTap?() }
     case .longPress: on.longPress?()
     case .longPressChanged: on.longPressChanged?(v)
     case .longPressEnded: on.longPressEnded?(v)
@@ -150,6 +153,13 @@ extension View {
     precondition(count == 1 || count == 2, "onTapGesture: count \(count) — поддержаны 1 и 2")
     return count == 1 ? .init(mask: .tap, on: .init(tap: action), content: self)
       : .init(mask: .doubleTap, on: .init(doubleTap: action), content: self)
+  }
+
+  /// Reports the tap location in the scene's coordinate space.
+  public func onSpatialTapGesture(count: Int = 1, perform action: @escaping @UIActor (SIMD2<Float>) -> Void)
+    -> _GestureModifier<Self> {
+    precondition(count == 1 || count == 2, "onSpatialTapGesture accepts one or two taps")
+    return .init(mask: count == 1 ? .tap : .doubleTap, on: .init(spatialTap: action), content: self)
   }
 
   /// Долгое нажатие: `perform` — когда палец продержался `minimumDuration`; `onChanged`/`onEnded` — продолжение того же

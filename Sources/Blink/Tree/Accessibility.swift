@@ -12,6 +12,8 @@
   /// элемента, а поведение host'а (модальный фильтр `AccessibilityItem.modalRange`).
   public static let isModal    = AccessibilityTraits(rawValue: 64)
   public static let notEnabled = AccessibilityTraits(rawValue: 128)
+  public static let adjustable = AccessibilityTraits(rawValue: 256)
+  public static let toggleButton = AccessibilityTraits(rawValue: 512)
 }
 
 /// Accessibility ноды модификатора (решение 1 плана 7): что ассистивные технологии узнают об элементе. Пустая строка —
