@@ -106,19 +106,7 @@ extension View {
   }
 
   public func background(_ color: Color, cornerRadius: Float = 0,
-                         ignoresSafeAreaEdges edges: Edge.Set = .all) -> some View {
-    ColorBackground(color: color, cornerRadius: cornerRadius, edges: edges, content: self)
-  }
-}
-
-private struct ColorBackground<Content: View>: View {
-  let color: Color
-  let cornerRadius: Float
-  let edges: Edge.Set
-  let content: Content
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    content.background(color.resolve(in: scheme), cornerRadius: cornerRadius, ignoresSafeAreaEdges: edges)
+                         ignoresSafeAreaEdges edges: Edge.Set = .all) -> _StyledBackground<Self, Color> {
+    _StyledBackground(content: self, style: color, cornerRadius: cornerRadius, edges: edges)
   }
 }

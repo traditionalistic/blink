@@ -51,7 +51,7 @@ struct FormScreen: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Blink.Color.systemBackground.frame(height: 170)
+      Rectangle().fill(Blink.Color.systemBackground).frame(height: 170)
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           Text("Настройки").font(.system(.title, weight: 700)).accessibilityAddTraits(.header)

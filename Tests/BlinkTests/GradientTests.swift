@@ -23,6 +23,42 @@ private func firstPaint(_ snap: FrameSnapshot) -> PaintProps {
 private let red = RGBA(r: 1, g: 0, b: 0), green = RGBA(r: 0, g: 1, b: 0), blue = RGBA(r: 0, g: 0, b: 1)
 private let white = RGBA(r: 1, g: 1, b: 1)
 
+private struct AppearanceGradient: ShapeStyle {
+  func resolve(in environment: EnvironmentValues) -> LinearGradient {
+    LinearGradient(colors: environment.colorScheme == .dark ? [blue, red] : [red, blue], axis: .horizontal)
+  }
+}
+
+@Test @UIActor func resolvedShapeStyleKeepsItsOutlineAcrossAppearanceChanges() {
+  let scene = Scene(viewport: SIMD2(100, 100))
+  scene.setContent(Rectangle().fill(AppearanceGradient()).strokeBorder(.white, lineWidth: 4))
+  scene.commit()
+  let light = firstPaint(scene.source.snapshot)
+  #expect(light.fill == red && light.fill2 == blue && light.gradientAxis == 1)
+  #expect(light.borderColor == .white && light.borderWidth == 4 && !light.centeredStroke)
+
+  scene.updateEnvironment { $0.colorScheme = .dark }
+  scene.commit()
+  let dark = firstPaint(scene.source.snapshot)
+  #expect(dark.fill == blue && dark.fill2 == red && dark.gradientAxis == 1)
+  #expect(dark.borderColor == .white && dark.borderWidth == 4 && !dark.centeredStroke)
+}
+
+@Test @UIActor func resolvedBackgroundUsesTheSameRoundedPaintForItsShadow() {
+  let view = Spacer().frame(width: 60, height: 40)
+    .background(AppearanceGradient(), cornerRadius: 8, ignoresSafeAreaEdges: .all)
+    .shadow(radius: 3)
+  let paint = firstPaint(snapshot(view))
+  #expect(paint.fill == red && paint.fill2 == blue && paint.gradientAxis == 1)
+  #expect(paint.radii == SIMD4(repeating: 8) && paint.shadowBlur == 3 && paint.safeAreaEdges.isEmpty)
+}
+
+@Test @UIActor func linearGradientStrokeBorderStaysInsideTheShape() {
+  let gradient = LinearGradient(colors: [red, blue], axis: .horizontal)
+  let paint = firstPaint(snapshot(Capsule().strokeBorder(gradient, style: StrokeStyle(lineWidth: 5))))
+  #expect(paint.gradientIsBorder && paint.borderWidth == 5 && !paint.centeredStroke)
+}
+
 // MARK: - Линейный
 
 /// Рамка 41 pt: центр пикселя 20 — ровно t = 0.5, второй стоп.

@@ -80,6 +80,12 @@ extension ShapeView {
   public func stroke(_ gradient: LinearGradient, style: StrokeStyle) -> Self {
     stroked(.clear, nil, style, centered: true, linear: gradient)
   }
+  public func strokeBorder(_ gradient: LinearGradient, lineWidth: Float = 1) -> Self {
+    strokeBorder(gradient, style: StrokeStyle(lineWidth: lineWidth))
+  }
+  public func strokeBorder(_ gradient: LinearGradient, style: StrokeStyle) -> Self {
+    stroked(.clear, nil, style, centered: false, linear: gradient)
+  }
   private func stroked(_ color: RGBA, _ angular: AngularGradient?, _ style: StrokeStyle, centered: Bool,
                        linear: LinearGradient? = nil) -> Self {
     var s = self

@@ -24,6 +24,7 @@ public struct Alignment: Equatable, Sendable {
 /// Заливка прямоугольника (нода .rect). Заполняет ограниченные constraints, сжимается при неограниченных (решение 8 плана 2).
 public struct Rectangle: PrimitiveView, Equatable {
   public var paint: PaintProps
+  public init() { self.init(fill: .clear) }
   public init(fill: RGBA, radii: SIMD4<Float> = .zero) { paint = PaintProps(fill: fill, radii: radii) }
   public init(fill: RGBA, radius: Float) { self.init(fill: fill, radii: SIMD4(repeating: radius)) }
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
