@@ -195,7 +195,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Цикл, прицепленный этим host'ом, спит до возврата из фона; будильники его не будят (решение 4 плана 23).
   @objc private func didEnterBackground() { loop?.suspend() }
 
-  @objc private func willEnterForeground() { loop?.resume() }
+  @objc private func willEnterForeground() {
+    if screenVisible { loop?.resume() }
+  }
+
+  private var screenVisible = true
+
+  func setScreenVisible(_ visible: Bool) {
+    guard screenVisible != visible else { return }
+    screenVisible = visible
+    if visible {
+      if UIApplication.shared.applicationState != .background { loop?.resume() }
+    } else {
+      loop?.suspend()
+    }
+  }
 
   /// Создаёт Renderer и FrameLoop, запускает цикл. Вызывающий держит FrameLoop. Ввод прошлой сцены отцепляется:
   /// её UIScrollView убираются (смещения остаются в ScrollOffsets и вернутся при следующем attach(scene:)).
@@ -206,7 +220,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let loop = FrameLoop(layer: metalLayer, renderer: renderer, source: source)
     self.loop = loop
     // Приложение уже в фоне: didEnterBackground не придёт — цикл спит сразу, до willEnterForeground (M2 ревью Task 4).
-    if UIApplication.shared.applicationState == .background { loop.suspend() }
+    if !screenVisible || UIApplication.shared.applicationState == .background { loop.suspend() }
     loop.start()
     return loop
   }

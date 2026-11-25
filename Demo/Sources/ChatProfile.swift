@@ -21,16 +21,31 @@ struct HeroSnap: ScrollTargetBehavior, Equatable {
 /// (решение 5, 7 плана 18): `.isModal` и escape закрывает; id `profile` — у элементов оверлея без своего id.
 struct ChatProfile: View, Equatable {
   let palette: ChatPalette
+  var showsOwnBar = true
   let onClose: @UIActor () -> Void
   @State private var tab = 0
 
-  nonisolated static func == (a: ChatProfile, b: ChatProfile) -> Bool { a.palette == b.palette }
+  nonisolated static func == (a: ChatProfile, b: ChatProfile) -> Bool {
+    a.palette == b.palette && a.showsOwnBar == b.showsOwnBar
+  }
 
   private static let heroHeight: Float = 240
   private static let tabs = [("Медиа", "profile-tab-media"), ("Файлы", "profile-tab-files"),
                              ("Ссылки", "profile-tab-links")]
 
+  @ViewBuilder
   var body: some View {
+    if showsOwnBar {
+      profileContent
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { onClose() }
+        .accessibilityIdentifier("profile")
+    } else {
+      profileContent.accessibilityAction(.escape) { onClose() }
+    }
+  }
+
+  private var profileContent: some View {
     ZStack {
       Rectangle(fill: palette.background)
         .ignoresSafeArea()
@@ -41,13 +56,10 @@ struct ChatProfile: View, Equatable {
         content
       }
       .scrollTargetBehavior(HeroSnap(distance: Double(ChatProfile.heroHeight)))
-      .ignoresSafeArea(.container, edges: .top)
-      .safeAreaInset(edge: .top) { bar }
+      .ignoresSafeArea(.container, edges: showsOwnBar ? .top : [])
+      .safeAreaInset(edge: .top) { if showsOwnBar { bar } }
     }
     .foregroundColor(palette.text)
-    .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { onClose() }
-    .accessibilityIdentifier("profile")
   }
 
   private var bar: some View {

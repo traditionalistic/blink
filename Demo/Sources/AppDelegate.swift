@@ -10,7 +10,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     // Хост XCTest (BlinkBenchmarksDevice): демо-сцена по умолчанию (tree) тикает общий UIActor каждые 4 мс и рисует 2k
     // нод, что искажает замеры бенчмарков в хосте. Под тестами окно остаётся пустым.
     let testing = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    w.rootViewController = testing ? UIViewController() : DemoViewController()
+    if testing {
+      w.rootViewController = UIViewController()
+    } else if UserDefaults.standard.string(forKey: "BlinkScene") == "inbox" {
+      w.rootViewController = ChatNavigationDemo.make()
+    } else {
+      w.rootViewController = DemoViewController()
+    }
     w.makeKeyAndVisible()
     window = w
     return true
@@ -35,7 +41,9 @@ final class DemoViewController: UIViewController {
   private let form = FormDemo(viewport: SIMD2(393, 852))
   private let transitions = TransitionsDemo(viewport: SIMD2(393, 852))
   private let effects = EffectsDemo(viewport: SIMD2(393, 852))
-  private let chat = ChatDemo(viewport: SIMD2(393, 852))
+  private lazy var chat = ChatDemo(viewport: SIMD2(393, 852), navigation: .init(openInbox: { [weak self] in
+    self?.showChatInbox()
+  }))
   private let feed = FeedDemo(viewport: SIMD2(393, 852))
   /// Стартовая сцена — аргумент запуска `-BlinkScene list` (UserDefaults читает его сам): профилирование и
   /// UI-автоматизация (Maestro не умеет тап двумя пальцами). Без аргумента — tree.
@@ -84,7 +92,19 @@ final class DemoViewController: UIViewController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    if loop == nil { attachScene() }
+    if let loop { loop.resume() } else { attachScene() }
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    loop?.suspend()
+  }
+
+  private func showChatInbox() {
+    guard presentedViewController == nil, viewIfLoaded?.window != nil else { return }
+    let inbox = ChatNavigationDemo.make(closable: true)
+    inbox.modalPresentationStyle = .fullScreen
+    present(inbox, animated: true)
   }
 
   override func viewDidLayoutSubviews() {

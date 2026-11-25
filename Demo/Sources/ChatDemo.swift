@@ -355,6 +355,7 @@ struct TypingDots: View {
   /// не приходит при смене сцены демо (тот же корень, что у записи голоса, решение 6fe49ba), а плеер без этого
   /// крючка продолжал бы играть после переключения; `playing = false` останавливает и `TimelineView` кольца.
   var stopVideo: (@UIActor () -> Void)?
+  var sendDemoPhoto: (@UIActor () -> Void)?
   nonisolated init() {}
 }
 
@@ -390,8 +391,8 @@ private struct PhotoPage: View, Equatable {
   /// Прежняя пружина вставки/удаления: строки окна едут FLIP'ом без заметного перелёта.
   private static let feedAnimation = Animation.spring(response: 0.35, dampingFraction: 0.85)
 
-  func append(_ text: String, outgoing: Bool = true) {
-    withAnimation(Self.feedAnimation) { messages.append(ChatMessage(id: next, text: text, outgoing: outgoing)) }
+  func append(_ text: String, outgoing: Bool = true, media: MediaKind = .none) {
+    withAnimation(Self.feedAnimation) { messages.append(ChatMessage(id: next, text: text, outgoing: outgoing, media: media)) }
     next += 1
   }
 
@@ -417,6 +418,7 @@ private struct PhotoPage: View, Equatable {
 /// действий); «печатает…» перед каждым входящим; цвета — по теме.
 struct ChatScreen: View {
   let feed: ChatFeed
+  let navigation: ChatNavigationActions
   @Environment(ChatModel.self) private var model
   /// GIF-сообщение и кружок-видео (решение 5 плана 17): `DemoMedia` генерирует их в фоне при появлении сцены,
   /// `nil` до готовности — `GifBubble`/`VideoBubble` рисуют плашку-заглушку тех же размеров.
@@ -543,6 +545,7 @@ struct ChatScreen: View {
       feed.typing = { typing = $0 }
       feed.stopOpened = { openedTask?.cancel(); opened = nil; if recording { stopRecording() } }   // и запись: onDisappear при смене сцены не приходит
       feed.stopVideo = { stopVideo() }   // видео — тоже со сценой (ревью Task 5 плана 17, C1)
+      if navigation.usesSystemNavigation { feed.sendDemoPhoto = { sendDemoPhoto() } }
       loadDemoMedia()
     }
     .onDisappear { stopRecording() }   // Task таймера записи сам с экраном не уходит (минор ревью задачи 5)
@@ -598,9 +601,11 @@ struct ChatScreen: View {
       VStack(spacing: 2) {
         // Тап по заголовку — профиль (решение 5 плана 19). Жест на самом тексте, не на VStack с «в сети»: элемент
         // VoiceOver и цель Maestro — по-прежнему ровно «Blink».
-        Text("Blink").font(Font(size: 17, weight: 600))
-          .onTapGesture { openProfile() }
-          .accessibilityIdentifier("chat-title")
+        if !navigation.usesSystemNavigation {
+          Text("Blink").font(Font(size: 17, weight: 600))
+            .onTapGesture { openProfile() }
+            .accessibilityIdentifier("chat-title")
+        }
         if let opened {
           Text("открыто: \(opened)").lineLimit(1).foregroundColor(palette.secondaryText)
         } else if typing {
@@ -611,6 +616,18 @@ struct ChatScreen: View {
       }
     }
     .frame(maxWidth: .infinity)
+    .overlay(alignment: .leading) {
+      if let openInbox = navigation.openInbox {
+        Image(systemName: "bubble.left.and.bubble.right")
+          .frame(width: 44, height: 44)
+          .onTapGesture {
+            composing = false
+            Task { @MainActor in openInbox() }
+          }
+          .accessibilityLabel("Чаты")
+          .accessibilityIdentifier("chat-open-inbox")
+      }
+    }
     .padding(Insets(top: 8, leading: 16, bottom: 8, trailing: 16))
     .background(.bar)
     .contentShape()   // фон касаний не заслоняет: без заслона долгое нажатие и прокрутка шли бы ленте под баром (I3)
@@ -783,6 +800,12 @@ struct ChatScreen: View {
     scroller.scrollTo(edge: .bottom, animated: false)   // сразу к низу и прижатие: новое сообщение встанет внизу
   }
 
+  private func sendDemoPhoto() {
+    model.append("Демо-фото", media: .photo)
+    replyTo = nil
+    scroller.scrollTo(edge: .bottom, animated: false)
+  }
+
   /// «Удалить» (решение 5 плана 20): сперва «Танос» — `LayerEffect.dissolve` строки 0 → 1 за 0.8 с, в его completion
   /// (задача 8 плана 21) — удаление из данных под `feedAnimation`: призрак строки (уже прозрачный) гаснет переходом
   /// плана 19, соседи съезжают FLIP'ом.
@@ -924,18 +947,20 @@ struct ChatScreen: View {
 /// сцена на экране: 2.5 с тишины → «печатает…» → 1.5 с → входящее (решение 10 плана 14).
 @UIActor final class ChatDemo {
   nonisolated let scene: Scene
+  private let navigation: ChatNavigationActions
   private let feed = ChatFeed()
   private var started = false
   private var task: Task<Void, Never>?
 
-  nonisolated init(viewport: SIMD2<Float>) {
+  nonisolated init(viewport: SIMD2<Float>, navigation: ChatNavigationActions = .init()) {
+    self.navigation = navigation
     scene = Scene(viewport: viewport, clearColor: RGBA(r: 0.08, g: 0.08, b: 0.1))
   }
 
   func start() {
     if !started {
       started = true
-      scene.setContent(ChatScreen(feed: feed).environment(ChatModel()))
+      scene.setContent(ChatScreen(feed: feed, navigation: navigation).environment(ChatModel()))
     }
     // Фиксированная лента для UI-проверки, которая удерживает палец над конкретным сообщением.
     guard task == nil, !UserDefaults.standard.bool(forKey: "BlinkChatStatic") else { return }
@@ -952,6 +977,8 @@ struct ChatScreen: View {
       }
     }
   }
+
+  func sendDemoPhoto() { feed.sendDemoPhoto?() }
 
   /// «Печатает…» и «открыто: …» гасятся вместе с лентой: иначе остановка посреди их окна оставила бы висеть до
   /// следующего цикла/тапа.

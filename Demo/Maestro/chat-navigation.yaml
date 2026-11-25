@@ -1,0 +1,55 @@
+# Запуск BlinkDemo с аргументами -BlinkScene inbox -BlinkChatStatic YES.
+appId: dev.blink.BlinkDemo
+---
+- extendedWaitUntil:
+    visible:
+      id: "chat-conversation"
+    timeout: 10000
+- tapOn:
+    id: "chat-conversation"
+- tapOn:
+    id: "chat-field"
+- inputText: "Draft for navigation"
+- tapOn:
+    id: "chat-title"
+- assertVisible:
+    id: "profile-tab-media"
+- swipe:
+    start: 1%,46%
+    end: 84%,46%
+    duration: 350
+- assertVisible: "Draft for navigation"
+- tapOn:
+    id: "chat-title"
+- assertVisible:
+    id: "profile-tab-files"
+- tapOn:
+    point: "9%,10%"
+- assertVisible: "Draft for navigation"
+- tapOn:
+    id: "chat-attachments"
+- assertVisible:
+    id: "chat-attach-demo-photo"
+- swipe:
+    start: 50%,49%
+    end: 50%,84%
+    duration: 350
+- assertVisible: "Draft for navigation"
+- tapOn:
+    id: "chat-attachments"
+- tapOn:
+    id: "chat-attachment-close"
+- assertVisible: "Draft for navigation"
+- tapOn:
+    id: "chat-attachments"
+- tapOn:
+    id: "chat-attach-demo-photo"
+- assertVisible: "Фото 100000"
+- assertVisible: "Draft for navigation"
+- tapOn: "Чаты"
+- assertVisible:
+    id: "chat-conversation"
+- tapOn:
+    id: "chat-conversation"
+- assertVisible: "Draft for navigation"
+- assertVisible: "Фото 100000"
