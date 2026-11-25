@@ -6,12 +6,12 @@ the scene, layout, and Metal rendering APIs.
 
 ## Add the package
 
-In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.5.0`, and add the
+In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.6.0`, and add the
 `Blink` product to the app target. SwiftPM can declare the same dependency in a manifest.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/traditionalistic/blink", exact: "0.5.0")
+  .package(url: "https://github.com/traditionalistic/blink", exact: "0.6.0")
 ]
 ```
 
@@ -63,6 +63,25 @@ struct RefreshStatus: Blink.View {
 `BlinkHostView` follows the window's `UIWindowScene` and pauses rendering when that scene enters the background.
 Windows without a `UIWindowScene` follow the UIKit application lifecycle. A scene starts inactive before its host
 joins a window. A custom host, including a macOS host, can supply the phase using `Scene.updateEnvironment`.
+
+## Register hardware keyboard shortcuts on iOS
+
+Attach a shortcut to a button to invoke the same action as a tap. Command is the default modifier. An ordinary
+text label provides the command's discoverability title.
+
+```swift
+Blink.Button("Refresh", action: refresh)
+  .keyboardShortcut(Blink.KeyboardShortcut(.character("r")))
+  .disabled(isRefreshing)
+```
+
+Use `.keyboardShortcut(_:title:action:)` on any view to attach an independent action. Commands are available
+while the declaration is mounted and enabled and its screen is active. When several enabled declarations
+register the same combination in one scene, the first live registration takes precedence. UIKit gives text
+editing and focus their normal priority.
+
+`BlinkScreenController` installs commands automatically. A standalone `BlinkHostView` participates in the
+responder chain when it or a UIKit descendant is first responder.
 
 ## Apply adaptive colors
 

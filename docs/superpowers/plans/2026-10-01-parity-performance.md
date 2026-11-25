@@ -423,6 +423,32 @@ inactive → active` при переключении в Settings и обратн
 [SwiftUI scenePhase](https://sosumi.ai/documentation/swiftui/environmentvalues/scenephase),
 [UIKit activationState](https://sosumi.ai/documentation/uikit/uiscene/activationstate-swift.property).
 
+### Клавиатурные команды
+
+`.keyboardShortcut` привязывает аппаратное сочетание к кнопке или к самостоятельному действию декларативного
+представления. У `Button` сочетание запускает то же действие, что и тап. Для одинаковых сочетаний в сцене
+действует первая живая регистрация. `.disabled`, удаление представления и потеря активности экрана убирают
+команду. Событие проходит через очередь `Scene`, где Blink сверяет регистрацию перед вызовом обработчика.
+
+`BlinkScreenController` устанавливает `UIKeyCommand` в UIKit. `BlinkHostView` также предоставляет команды в
+responder chain у отдельно встроенного хоста. UIKit сохраняет обычный порядок обработки текста и фокуса.
+В независимом iOS-приложении XCUITest подтвердил `⌘⇧J` без фокуса и в активном текстовом поле, блокировку
+отключённой команды, ввод текста и экранный `onSubmit`. При фокусе в поле сочетание также прошло в приложении
+со своим `UIViewController` и `BlinkHostView`. Контрольный `typeKey` без модификаторов на симуляторе оставил
+текст и счётчик отправок прежними в обоих запусках. Физическое нажатие Return остаётся в ручной матрице.
+
+На iPhone и iPad Simulator прошли по 1076 тестов, на macOS Release прошли 958. Собран Release-бандл
+`BlinkBenchmarksDevice` для iOS arm64.
+
+При прежнем порядке Chat prepend вышел за порог 40 мкс в двух из трёх полных прогонов `0.5.0` и в трёх
+из трёх прогонов текущей сборки. Отдельно прошли по восемь замеров на каждом бинарнике. Контроль с двумя
+тестами воспроизвёл замедление после `testVsyncHop` на обоих бинарниках. Тест сна и пробуждения вынесен
+в последний класс набора. Нагрузка, пороги времени и проверки аллокаций сохранены. После перестановки
+прошли три полных прогона по 45 бенчмарков. Chat prepend занял 23,5–25,8 мкс.
+[Использование](../../using-blink.md#register-hardware-keyboard-shortcuts-on-ios),
+[UIKit UIKeyCommand](https://sosumi.ai/documentation/uikit/uikeycommand),
+[Приоритет системы](https://sosumi.ai/documentation/uikit/uikeycommand/wantspriorityoversystembehavior).
+
 ## Сценарии переноса и физическая приёмка
 
 | Сценарий Stratoapp на `ca6b28093` | Проверено в BlinkDemo | Остаток |
