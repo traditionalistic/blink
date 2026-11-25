@@ -18,6 +18,28 @@ enum SceneEvent: Sendable {
   case submit(TextSubmission)
 }
 
+private struct SceneInbox {
+  var events: [SceneEvent?] = []
+  var head = 0
+  var draining = false
+
+  mutating func pop() -> SceneEvent? {
+    guard head < events.count else { draining = false; return nil }
+    let event = events[head]
+    events[head] = nil
+    head += 1
+    if head == events.count {
+      events.removeAll(keepingCapacity: true)
+      head = 0
+    } else if head >= 64, head >= events.count / 2 {
+      // Тапы и правки не сдвигают хвост по одному. Длинный drain освобождает пройденный префикс пачками.
+      events.removeFirst(head)
+      head = 0
+    }
+    return event
+  }
+}
+
 /// Владелец дерева на UIActor. commit() — кадр UI-стадий: tick анимаций → build dirty-элементов → layout грязного →
 /// snapshot → publish в SnapshotSource. Ничего не изменилось → commit() ничего не делает, и render thread не рисует.
 /// Пока анимации идут, commit'ы просит и render thread — на каждом vsync'е, под время показа следующего кадра.
@@ -87,6 +109,8 @@ enum SceneEvent: Sendable {
   private nonisolated let mirrorObserver = Mutex(MirrorObserver())
   /// Острова сцены (решение 7 плана 7): реконсиляция пишет, host на main читает.
   public nonisolated let islands = IslandRegistry()
+  /// Логические владельцы нативных полей. Реестр остаётся на UIActor, пока Reconciler выменивает ElementStore.
+  var textFields: [UInt32: TextFieldBox] = [:]
   /// Отложенные действия (onAppear/onDisappear, действия наблюдателей скролла) и реестры наблюдателей и refresh
   /// (решения 1, 5 плана 13): commit разбирает очередь после публикации, вне реконсиляции.
   let hooks = SceneHooks()
@@ -102,7 +126,7 @@ enum SceneEvent: Sendable {
   /// одному. dragChanged той же цели, что последнее событие в очереди, заменяет его — между ходами UIActor от пачки
   /// доходит последний, порядок событий сохраняется; правки не коалесцируются. Разборщик один: задача заводится, только
   /// когда предыдущий уже закончил.
-  private nonisolated let inbox = Mutex<(events: [SceneEvent], draining: Bool)>(([], false))
+  private nonisolated let inbox = Mutex(SceneInbox())
   /// main уже завёл Task с commit'ом по сдвигу скролла, и тот ещё не начался.
   private nonisolated let scrollCommitPending = Atomic<Bool>(false)
 
@@ -702,7 +726,7 @@ enum SceneEvent: Sendable {
       // ponytail: сравнивается только последнее — pinchChanged и dragChanged одной цели вперемешку (зум с перемещением)
       // не коалесцируются: пара лишних вызовов обработчиков на застрявший кадр (разбор — за один ход UIActor). Апгрейд —
       // искать назад по хвосту коалесцируемых событий пару (kind, target).
-      if case .gesture(let g) = e, g.kind.coalesces, case .gesture(let last)? = s.events.last, last.kind == g.kind,
+      if case .gesture(let g) = e, g.kind.coalesces, case .gesture(let last)? = s.events.last ?? nil, last.kind == g.kind,
          last.target == g.target {
         s.events[s.events.count - 1] = e
       } else {
@@ -717,17 +741,14 @@ enum SceneEvent: Sendable {
 
   /// UIActor: доставить очередь по порядку; события, пришедшие во время разбора, достаются этому же проходу.
   /// Поэтому обработчик, который всегда шлёт новое событие (dispatch из handle), крутит этот цикл внутри одного хода
-  /// UIActor без commit'ов. Правка удалённого поля (его id в fields уже нет) теряется, как жест удалённой цели.
+  /// UIActor без commit'ов. Правка удалённого поля теряется, как жест удалённой цели.
   private func drain() {
-    while let e = inbox.withLock({ s -> SceneEvent? in
-      if s.events.isEmpty { s.draining = false; return nil }
-      return s.events.removeFirst()
-    }) {
+    while let e = inbox.withLock({ $0.pop() }) {
       switch e {
       case .gesture(let g): handle(g)
-      case .edit(let t): elements.fields[t.field]?.edited(t, in: self)
-      case .focus(let f): elements.fields[f.field]?.focused(f)
-      case .submit(let s): elements.fields[s.field]?.submit(s, in: self)
+      case .edit(let t): textFields[t.field]?.edited(t, in: self)
+      case .focus(let f): textFields[f.field]?.focused(f)
+      case .submit(let s): textFields[s.field]?.submit(s, in: self)
       }
     }
   }

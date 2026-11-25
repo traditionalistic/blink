@@ -326,7 +326,7 @@ private struct Field: View {
   #expect(second !== first && second.text == "a")
   type(second, "ab")
   #expect(await eventually { draft.text == "ab" })
-  weak let owner: TextFieldBox? = await Task { @UIActor in scene.elements.fields.values.first }.value
+  weak let owner: TextFieldBox? = await Task { @UIActor in scene.textFields.values.first }.value
   #expect(owner != nil)
   let removal = Task { @UIActor in scene.setContent(Field(draft: draft, show: false)) }
   type(second, "abc")                // сессия ещё жива, но в очереди — после удаления поля

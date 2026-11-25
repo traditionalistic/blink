@@ -56,7 +56,9 @@ public struct TextEditor: PrimitiveView {
   let text: Binding<String>
   let selection: Binding<TextSelection?>?
 
-  public init(text: Binding<String>, selection: Binding<TextSelection?>? = nil) {
+  public init(text: Binding<String>) { self.init(text: text, selection: nil) }
+
+  public init(text: Binding<String>, selection: Binding<TextSelection?>?) {
     self.text = text
     self.selection = selection
   }
@@ -95,11 +97,12 @@ extension Reconciler {
     guard let islands, let scene = owner as? Scene else {
       preconditionFailure("\(Identity.self) вне Scene — у Reconciler нет IslandRegistry")
     }
-    let (e, created) = match(Identity.self, node: .island) { TextFieldBox(islands) }
+    let (e, created) = match(Identity.self, node: .island) { TextFieldBox(islands, scene: scene) }
     let box = unsafeDowncast(store.boxes[Int(e)]!, to: TextFieldBox.self)
     if created {
       box.element = e
-      store.register(box)
+      box.field = store.issueID()
+      scene.textFields[box.field] = box
     }
     let values = store.environments[Int(env)]
     box.binding = text
@@ -121,11 +124,12 @@ extension Reconciler {
 /// обработанная правка; всё это уходит на main patch'ем (TextFieldContent). Patch пишется только при сборке —
 /// реконсиляцией поля или пересборкой его элемента (rebuild): после пересборки родителей getter уже свежий.
 final class TextFieldBox: IslandBox {
-  /// id в ElementStore.fields: правка из очереди сцены находит владельца по нему.
+  /// id в Scene.textFields: правка из очереди сцены находит владельца по нему.
   var field: UInt32 = 0
   /// Свой элемент: правка пересобирает его — patch уходит и без инвалидации чужого состояния.
   var element = ElementStore.none
   var binding = Binding<String>.constant("")
+  private weak var scene: Scene?
   var selectionBinding: Binding<TextSelection?>?
   var submitHandlers: [SubmitBox] = []
   private var selectionValue: (selection: TextSelection, text: String)?
@@ -137,6 +141,11 @@ final class TextFieldBox: IslandBox {
   /// Строка последней правки, которую getter сразу после setter'а не вернул: отверг, нормализовал или отстаёт
   /// (`Binding(get: { value }, set: onChange)` — value снят при body родителя, свежий будет после его пересборки).
   private var unconfirmed: String?
+
+  init(_ registry: IslandRegistry, scene: Scene) {
+    self.scene = scene
+    super.init(registry)
+  }
 
   /// Значение getter'а, отличное от модели, — программная замена (новое поколение): правки документа, сделанные до неё,
   /// её не отменят. Исключение — значение, равное неподтверждённой правке: это getter догнал setter, а не программа;
@@ -170,7 +179,7 @@ final class TextFieldBox: IslandBox {
         text = binding.wrappedValue
         if text == e.text { unconfirmed = nil }
       }
-      guard scene.elements.fields[field] === self else { return }
+      guard scene.textFields[field] === self else { return }
       if let selectionBinding, text.utf8.elementsEqual(e.text.utf8), let offsets = e.selection,
          let selection = TextSelection(offsets, in: text), selectionBinding.wrappedValue != selection {
         selectionValue = (selection, text)
@@ -178,7 +187,7 @@ final class TextFieldBox: IslandBox {
       }
     }
     acked = (e.session, e.epoch, e.seq)
-    guard scene.elements.fields[field] === self else { return }   // setter убрал поле из дерева
+    guard scene.textFields[field] === self else { return }   // setter убрал поле из дерева
     scene.invalidate(element: element)
   }
 
@@ -207,7 +216,7 @@ final class TextFieldBox: IslandBox {
   func submit(_ event: TextSubmission, in scene: Scene) {
     guard let activation = event.activation else {
       for handler in submitHandlers where handler.triggers.contains(.text) {
-        guard scene.elements.fields[field] === self else { return }
+        guard scene.textFields[field] === self else { return }
         handler.action?()
       }
       return
@@ -227,7 +236,7 @@ final class TextFieldBox: IslandBox {
         text = binding.wrappedValue
         if text.isEmpty {
           if let selectionBinding, let selection = TextSelection(0..<0, in: text),
-             scene.elements.fields[field] === self {
+             scene.textFields[field] === self {
             selectionValue = (selection, text)
             selectionBinding.wrappedValue = selection
           }
@@ -238,15 +247,16 @@ final class TextFieldBox: IslandBox {
           #endif
         }
       }
-      guard scene.elements.fields[field] === self else { return }
+      guard scene.textFields[field] === self else { return }
       scene.invalidate(element: element)
     }
-    guard accepts, let gesture = scene.elements.gestures[activation.gesture],
-          gesture.submission == activation.descriptor else { return }
-    gesture.on.submit?(submitted)
+    guard accepts, let gesture = scene.elements.gestures[activation.gesture] as? SubmitGestureBox,
+          gesture.activation == activation.descriptor else { return }
+    gesture.action?(submitted)
   }
 
   override func willFree() {
+    scene?.textFields[field] = nil
     updateFocus([])
     super.willFree()
   }

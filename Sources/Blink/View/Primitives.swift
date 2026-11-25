@@ -156,7 +156,8 @@ public struct Text: PrimitiveView, Equatable {
     var reserve = view.reserve
     if let style = view.reserveStyle { reserve *= Font(size: 1, relativeTo: style).resolved(for: env.dynamicTypeSize).size }
     // Свой лимит ближе `.lineLimit` окружения (план 25); Int окружения — в Int32 насыщением.
-    let maxLines = view.maxLines != 0 ? view.maxLines : Int32(clamping: env.lineLimit?.max ?? 0)
+    var maxLines = view.maxLines
+    if maxLines == 0, env.extras != nil, let limit = env.lineLimit { maxLines = Int32(clamping: limit.max) }
     r.text(Self.self, TextProps(view.string, font: env.font.resolved(for: env.dynamicTypeSize), maxLines: maxLines,
                                 rightToLeft: env.layoutDirection == .rightToLeft, spans: view.spans, alignment: env.textAlignment,
                                 lineSpacing: env.lineSpacing, trailingReserve: reserve), color: view.color ?? env.foregroundColor)

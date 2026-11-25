@@ -85,26 +85,13 @@ struct GestureHandlers {
   var tap, doubleTap, longPress, action: (@UIActor () -> Void)?
   var longPressChanged, longPressEnded, dragChanged, dragEnded: (@UIActor (DragValue) -> Void)?
   var pinchChanged, pinchEnded: (@UIActor (PinchValue) -> Void)?
-  var submit: (@UIActor (String) -> Void)?
 }
 
 /// Бокс элемента-модификатора жеста: обработчики из последнего rebuild и id цели (ElementStore.register).
-final class GestureBox: ElementBox {
+class GestureBox: ElementBox {
   var id: UInt32 = 0
   var on = GestureHandlers()
-  private(set) var submission: SubmitActivation?
-  private weak var islands: IslandRegistry?
-
-  func configureSubmission(_ activation: SubmitActivation?, islands: IslandRegistry?) {
-    guard submission != activation else { return }
-    submission = activation
-    (islands ?? self.islands)?.setSubmitActivation(activation, for: id)
-    self.islands = activation == nil ? nil : islands
-  }
-
-  override func willFree() { islands?.setSubmitActivation(nil, for: id) }
-
-  func handle(_ e: GestureEvent) {
+  final func handle(_ e: GestureEvent) {
     let v = DragValue(location: e.location, translation: e.translation, predictedLocation: e.predicted,
                       velocity: e.velocity, isCancelled: e.isCancelled)
     switch e.kind {
@@ -131,23 +118,28 @@ public struct _GestureModifier<Content: View>: PrimitiveView {
   var duration: Float = 0
   let on: GestureHandlers
   let content: Content
-  var submission: SubmitActivation?
 
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, created) = r.match(Self.self, node: .zstack) { GestureBox() }
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: GestureBox.self)
     if created { r.store.register(box) }
     box.on = view.on
-    box.configureSubmission(view.submission, islands: r.islands)
-    let n = r.store.elements[Int(e)].node
-    r.setPaint(n, PaintProps(hitID: box.id, hitMask: view.mask, hitAxis: view.axis, hitDuration: view.duration),
-               created: created)
-    r.place(n)
-    let saved = (r.parentNode, r.prevNode)
-    r.parentNode = n; r.prevNode = RenderTree.none
-    r.children(of: e) { $0.child(view.content) }
-    (r.parentNode, r.prevNode) = saved
-    r.finish(e)
+    r.gestureTarget(e, id: box.id, mask: view.mask, axis: view.axis, duration: view.duration,
+                    content: view.content, created: created)
+  }
+}
+
+extension Reconciler {
+  mutating func gestureTarget<C: View>(_ e: Int32, id: UInt32, mask: GestureMask, axis: UInt8 = 0,
+                                       duration: Float = 0, content: C, created: Bool) {
+    let n = store.elements[Int(e)].node
+    setPaint(n, PaintProps(hitID: id, hitMask: mask, hitAxis: axis, hitDuration: duration), created: created)
+    place(n)
+    let saved = (parentNode, prevNode)
+    parentNode = n; prevNode = RenderTree.none
+    children(of: e) { $0.child(content) }
+    (parentNode, prevNode) = saved
+    finish(e)
   }
 }
 

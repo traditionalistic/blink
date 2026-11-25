@@ -61,21 +61,53 @@ extension View {
 
   /// Blink Send: передаёт текущий документ. При clearingText поле сразу готово для следующего черновика.
   public func onTapGesture(submitting binding: FocusState<Bool>.Binding, clearingText: Bool,
-                           perform action: @escaping @UIActor (String) -> Void) -> _GestureModifier<Self> {
+                           perform action: @escaping @UIActor (String) -> Void) -> _SubmitTapModifier<Self> {
     submitting(binding.target(true), clearingText: clearingText, action: action)
   }
 
   public func onTapGesture<Identity: Hashable>(submitting binding: FocusState<Identity?>.Binding,
                                               equals value: Identity, clearingText: Bool,
                                               perform action: @escaping @UIActor (String) -> Void)
-    -> _GestureModifier<Self> {
+    -> _SubmitTapModifier<Self> {
     submitting(binding.target(value), clearingText: clearingText, action: action)
   }
 
   private func submitting(_ target: FocusTarget?, clearingText: Bool, action: @escaping @UIActor (String) -> Void)
-    -> _GestureModifier<Self> {
+    -> _SubmitTapModifier<Self> {
     let activation = target.map { SubmitActivation(focus: $0, clears: clearingText) }
-    return _GestureModifier(mask: .tap, on: GestureHandlers(submit: action), content: self, submission: activation)
+    return _SubmitTapModifier(activation: activation, action: action, content: self)
+  }
+}
+
+final class SubmitGestureBox: GestureBox {
+  let islands: IslandRegistry?
+  private(set) var activation: SubmitActivation?
+  var action: (@UIActor (String) -> Void)?
+
+  init(_ islands: IslandRegistry?) { self.islands = islands }
+
+  func update(_ activation: SubmitActivation?) {
+    guard self.activation != activation else { return }
+    self.activation = activation
+    islands?.setSubmitActivation(activation, for: id)
+  }
+
+  override func willFree() { islands?.setSubmitActivation(nil, for: id) }
+}
+
+public struct _SubmitTapModifier<Content: View>: PrimitiveView {
+  let activation: SubmitActivation?
+  let action: @UIActor (String) -> Void
+  let content: Content
+
+  public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
+    let islands = r.islands
+    let (e, created) = r.match(Self.self, node: .zstack) { SubmitGestureBox(islands) }
+    let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: SubmitGestureBox.self)
+    if created { r.store.register(box) }
+    box.update(view.activation)
+    box.action = view.action
+    r.gestureTarget(e, id: box.id, mask: .tap, content: view.content, created: created)
   }
 }
 

@@ -108,5 +108,5 @@ private struct Switcher: View {
   let second = try #require(scene.source.snapshot.islands.first).id
   let c = try #require(scene.islands.entry(second)?.content as? TextFieldContent)
   #expect(second != first && scene.islands.entry(first) == nil)
-  #expect(c.setup.kind == .vertical && c.text == "draft" && scene.elements.fields.count == 1)
+  #expect(c.setup.kind == .vertical && c.text == "draft" && scene.textFields.count == 1)
 }
