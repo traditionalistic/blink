@@ -6,12 +6,12 @@ the scene, layout, and Metal rendering APIs.
 
 ## Add the package
 
-In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.2.0`, and add the
+In Xcode, add `https://github.com/traditionalistic/blink`, choose a version such as `0.3.0`, and add the
 `Blink` product to the app target. SwiftPM can declare the same dependency in a manifest.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/traditionalistic/blink", exact: "0.2.0")
+  .package(url: "https://github.com/traditionalistic/blink", exact: "0.3.0")
 ]
 ```
 
@@ -63,6 +63,31 @@ VStack {
 Foreground color resolves in each descendant's `colorScheme`. A fixed `.foregroundColor` still overrides it
 in a nested scope. Blink toggles, sliders, and progress indicators use inherited `.tint`. Qualify `Blink.Color`
 in a file that also imports SwiftUI.
+
+## Resolve a custom shape style
+
+Implement `ShapeStyle` to derive paint from the current environment. The resolved type determines where the
+style can be used. Solid colors and linear gradients can fill or stroke. Radial gradients fill, and angular
+gradients stroke.
+
+```swift
+struct SurfaceGradient: ShapeStyle {
+  func resolve(in environment: EnvironmentValues) -> LinearGradient {
+    LinearGradient(colors: [
+      Color.systemBackground.resolve(in: environment),
+      Color.secondarySystemBackground.resolve(in: environment),
+    ], axis: .vertical)
+  }
+}
+
+Rectangle()
+  .fill(SurfaceGradient())
+  .strokeBorder(Color.primary, lineWidth: 1)
+```
+
+The same fill style works in `.background(SurfaceGradient(), cornerRadius: 8)`. Use `.foregroundStyle(Color)`
+for text and template images.
+When both a fill and an outline use gradients, the renderer uses the outline's gradient and the fill's first color.
 
 ## Crop an image
 

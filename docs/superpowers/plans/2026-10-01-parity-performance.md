@@ -361,6 +361,23 @@ Chat prepend занял 26,0–29,4 мкс. [Использование Color](.
 [UIColor.resolvedColor](<https://sosumi.ai/documentation/uikit/uicolor/resolvedcolor(with:)>),
 [NSAppearance.performAsCurrentDrawingAppearance](<https://sosumi.ai/documentation/appkit/nsappearance/performascurrentdrawingappearance(_:)>).
 
+### Пользовательские стили фигур
+
+`ShapeStyle` вычисляет краску по `EnvironmentValues` в месте рисования. Один стиль можно передать фигуре
+или подложке. Допустимые операции проверяет компилятор.
+
+| Разрешённая краска | Заливка фигуры и фона | Обводка и внутренняя обводка |
+|---|---|---|
+| `RGBA` и `LinearGradient` | Да | Да |
+| `RadialGradient` | Да | — |
+| `AngularGradient` | — | Да |
+
+Если обе краски фигуры используют градиенты, рендерер применяет градиент обводки и первый цвет заливки.
+На iOS Simulator прошли 1073 теста, на macOS Release прошли 958. Два полных Release-прогона прошли по
+45 бенчмарков. Chat prepend занял 29,5 и 39,6 мкс при пороге 40 мкс. На iPhone 17 Pro Simulator форма
+отрисовала обновлённый заголовок в тёмной теме. [Пример стиля](../../using-blink.md#resolve-a-custom-shape-style),
+[SwiftUI ShapeStyle](https://sosumi.ai/documentation/swiftui/shapestyle).
+
 ## Сценарии переноса и физическая приёмка
 
 | Сценарий Stratoapp на `ca6b28093` | Проверено в BlinkDemo | Остаток |
