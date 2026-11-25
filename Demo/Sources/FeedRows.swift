@@ -104,10 +104,11 @@ struct OwnStory: View, Equatable {
       ZStack {
         FeedAvatar(url: avatar, size: 62, palette: palette)
         if progress < 1 {
-          Circle().stroke(palette.skeleton, lineWidth: 3)
-          Circle().trim(from: 0, to: progress)
-            .stroke(palette.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-            .rotationEffect(.degrees(-90))
+          ProgressView("Публикация истории", value: Double(progress))
+            .progressViewStyle(.circular)
+            .tint(palette.accent)
+            .trackTint(palette.skeleton)
+            .accessibilityHidden()
         } else {
           StoryRing(segments: 1, viewed: 0, dashed: false, gray: palette.secondary)
         }

@@ -11,6 +11,7 @@
   /// Оверлей-модальность (решение 5 плана 18): `.uiKit` его никуда не отображает — на iOS модальность не трейт
   /// элемента, а поведение host'а (модальный фильтр `AccessibilityItem.modalRange`).
   public static let isModal    = AccessibilityTraits(rawValue: 64)
+  public static let notEnabled = AccessibilityTraits(rawValue: 128)
 }
 
 /// Accessibility ноды модификатора (решение 1 плана 7): что ассистивные технологии узнают об элементе. Пустая строка —

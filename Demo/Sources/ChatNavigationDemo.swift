@@ -233,13 +233,15 @@ private struct ChatInboxScreen: View {
       .sorted { ($0.pinned ? 0 : 1, $0.id) < ($1.pinned ? 0 : 1, $1.id) }
     List(rows, estimatedRowHeight: 72) { row in
       HStack(spacing: 12) {
-        Image(systemName: row.pinned ? "pin.fill" : "bubble.left.fill")
-          .foregroundColor(palette.accent)
-          .frame(width: 28)
-          .accessibilityHidden()
-        VStack(alignment: .leading, spacing: 4) {
-          Text(row.name).font(.system(.body, weight: 600))
-          if row.pinned { Text("Закреплён").font(.system(.caption)).foregroundColor(palette.secondaryText) }
+        Label {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(row.name).font(.system(.body, weight: 600))
+            if row.pinned { Text("Закреплён").font(.system(.caption)).foregroundColor(palette.secondaryText) }
+          }
+        } icon: {
+          Image(systemName: row.pinned ? "pin.fill" : "bubble.left.fill")
+            .foregroundColor(palette.accent)
+            .frame(width: 28)
         }
         Spacer()
         Image(systemName: "chevron.forward").foregroundColor(palette.secondaryText).accessibilityHidden()

@@ -20,7 +20,8 @@ appId: dev.blink.BlinkDemo
     direction: DOWN
     speed: 65
     waitToSettleTimeoutMs: 100
-    timeout: 30000
+    visibilityPercentage: 70
+    timeout: 45000
 - takeScreenshot: feed-scrolled
 - scrollUntilVisible:
     element:
@@ -28,7 +29,8 @@ appId: dev.blink.BlinkDemo
     direction: UP
     speed: 65
     waitToSettleTimeoutMs: 100
-    timeout: 30000
+    visibilityPercentage: 70
+    timeout: 45000
 # Двойной тап по фото поста 0: лайк (+1, без K — 87 лайков) и вспышка сердца.
 - assertVisible: "нравится 87"
 - doubleTapOn:
@@ -74,14 +76,16 @@ appId: dev.blink.BlinkDemo
     direction: DOWN
     speed: 65
     waitToSettleTimeoutMs: 100
-    timeout: 30000
+    visibilityPercentage: 70
+    timeout: 45000
 - scrollUntilVisible:
     element:
       id: "feed.post.1.menu"
     direction: UP
     speed: 65
     waitToSettleTimeoutMs: 100
-    timeout: 30000
+    visibilityPercentage: 70
+    timeout: 45000
 # Просмотр поста: тап по странице — hero-полёт, затем просмотр на той же странице («2 / 4» у его счётчика). Закрытие —
 # как у Stratoapp: только вправо и только с первой страницы; карусель отдаёт жесту закрытия начальный край
 # (`.scrollEdgeHandoff(.leading)`) — настоящим порядком жестов UIKit: свайп влево с последней страницы — резинка

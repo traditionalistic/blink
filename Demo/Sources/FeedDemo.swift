@@ -462,12 +462,13 @@ struct FeedScreen: View {
 
   private func glassButton(_ symbol: String, label: String, id: String,
                            action: @escaping @UIActor () -> Void) -> some View {
-    ZStack { Image(systemName: symbol).font(Font(size: 19, weight: 500)) }
-      .frame(width: 44, height: 44)
-      .glassEffect()
-      .onTapGesture { action() }
-      .accessibilityLabel(label)
-      .accessibilityIdentifier(id)
+    Button(action: action) {
+      ZStack { Image(systemName: symbol).font(Font(size: 19, weight: 500)) }
+        .frame(width: 44, height: 44)
+        .glassEffect()
+    }
+    .accessibilityLabel(label)
+    .accessibilityIdentifier(id)
   }
 
   private var bell: some View {

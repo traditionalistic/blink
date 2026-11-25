@@ -86,6 +86,7 @@ final class BlinkAccessibilityElement: UIAccessibilityElement {
   }
 
   override func accessibilityActivate() -> Bool {
+    guard !accessibilityTraits.contains(.notEnabled) else { return false }
     if target != 0, send(.tap, to: target, live: true) { return true }
     guard let host, let container = accessibilityContainer as? UIView else { return false }
     let f = accessibilityFrameInContainerSpace
@@ -110,6 +111,7 @@ extension AccessibilityTraits {
     if contains(.image) { t.insert(.image) }
     if contains(.staticText) { t.insert(.staticText) }
     if contains(.link) { t.insert(.link) }
+    if contains(.notEnabled) { t.insert(.notEnabled) }
     return t
   }
 }
