@@ -22,8 +22,6 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var foregroundColor = RGBA.white
   /// Направление раскладки (решение 2 плана 10): в .rightToLeft стеки, выравнивания и отступы зеркальны, текст — справа.
   public var layoutDirection = LayoutDirection.leftToRight
-  public var horizontalSizeClass: UserInterfaceSizeClass?
-  public var verticalSizeClass: UserInterfaceSizeClass?
   /// Dynamic Type (решение 4 плана 10): шрифты с текстовым стилем масштабируются по нему.
   public var dynamicTypeSize = DynamicTypeSize.large
   /// Reduce Motion (решение 5 плана 10): переходы растворяются вместо движения, соседи не съезжают (FLIP выключен).
@@ -43,6 +41,9 @@ public struct EnvironmentValues: Equatable, Sendable {
   /// целью ссылки. По умолчанию обработчика нет — ссылка для касаний обычный текст (тап уходит предку). Внутреннее:
   /// снаружи — только `.onLinkTap`; публичное `openURL(x)` (с `callAsFunction`) — когда понадобится вызов из кода.
   var openURL = OpenURLAction()
+  // Use the padding before extras so size classes preserve the existing field layout.
+  public var horizontalSizeClass: UserInterfaceSizeClass?
+  public var verticalSizeClass: UserInterfaceSizeClass?
   /// Свои ключи и объекты окружения — одним неизменяемым боксом: два ContiguousArray в полях сделали бы каждую копию
   /// `EnvironmentValues` (`match`, `Text._reconcile`) двумя retain/release. nil — не используется; каждая запись — новый бокс.
   var extras: EnvironmentExtras?

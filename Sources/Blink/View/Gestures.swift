@@ -6,6 +6,7 @@ public struct GestureEvent: Equatable, Sendable {
     case doubleTap, longPressChanged, longPressEnded, pinchChanged, pinchEnded
     /// Действие accessibility (решение 3 плана 18): host шлёт его по id цели действия, не по точке.
     case accessibilityAction
+    case rotationChanged, rotationEnded
     /// Какой маской искать цель в hit-test'е. У `.accessibilityAction` — пустая: hit-test'ом его не ищут, а пустая маска
     /// не пересекается ни с одной целью (`HitTester` — `!isDisjoint`), так что точкой его не доставить никому.
     public var mask: GestureMask {
@@ -15,11 +16,14 @@ public struct GestureEvent: Equatable, Sendable {
       case .longPress, .longPressChanged, .longPressEnded: .longPress
       case .dragChanged, .dragEnded: .drag
       case .pinchChanged, .pinchEnded: .pinch
+      case .rotationChanged, .rotationEnded: .rotation
       case .accessibilityAction: []
       }
     }
     /// Промежуточное событие непрерывного жеста: пальцу важно последнее — Scene.dispatch коалесцирует соседние.
-    var coalesces: Bool { self == .dragChanged || self == .longPressChanged || self == .pinchChanged }
+    var coalesces: Bool {
+      self == .dragChanged || self == .longPressChanged || self == .pinchChanged || self == .rotationChanged
+    }
   }
   public var kind: Kind
   public var target: UInt32
@@ -31,16 +35,19 @@ public struct GestureEvent: Equatable, Sendable {
   public var velocity: SIMD2<Float>
   /// pinch: масштаб от начала жеста; иначе 1.
   public var scale: Float
+  /// Rotation in radians since the gesture began.
+  public var rotation: Float
   /// `dragEnded`/`longPressEnded`: жест отменён системой (`.cancelled`/`.failed` UIKit), а не отпущен пальцем
   /// (решение M4 финальной волны плана 16). Концы не коалесцируются — флаг доходит до обработчика.
   public var isCancelled: Bool
   public init(kind: Kind, target: UInt32, location: SIMD2<Float>, translation: SIMD2<Float> = .zero,
-              predicted: SIMD2<Float>? = nil, velocity: SIMD2<Float> = .zero, scale: Float = 1,
+              predicted: SIMD2<Float>? = nil, velocity: SIMD2<Float> = .zero, scale: Float = 1, rotation: Float = 0,
               isCancelled: Bool = false) {
     self.kind = kind; self.target = target; self.location = location; self.translation = translation
     self.predicted = predicted ?? location
     self.velocity = velocity
     self.scale = scale
+    self.rotation = rotation
     self.isCancelled = isCancelled
   }
 }
@@ -50,6 +57,12 @@ public struct PinchValue: Equatable, Sendable {
   public var scale: Float
   public var center: SIMD2<Float>
   public init(scale: Float, center: SIMD2<Float>) { self.scale = scale; self.center = center }
+}
+
+public struct RotationValue: Equatable, Sendable {
+  public let angle: Angle
+  public let center: SIMD2<Float>
+  public let isCancelled: Bool
 }
 
 /// Значение перетаскивания для onDrag: точка пальца (координаты сцены), сдвиг от начала жеста и прогноз точки к показу
@@ -86,6 +99,7 @@ struct GestureHandlers {
   var spatialTap: (@UIActor (SIMD2<Float>) -> Void)?
   var longPressChanged, longPressEnded, dragChanged, dragEnded: (@UIActor (DragValue) -> Void)?
   var pinchChanged, pinchEnded: (@UIActor (PinchValue) -> Void)?
+  var rotationChanged, rotationEnded: (@UIActor (RotationValue) -> Void)?
 }
 
 /// Бокс элемента-модификатора жеста: обработчики из последнего rebuild и id цели (ElementStore.register).
@@ -107,6 +121,10 @@ class GestureBox: ElementBox {
     case .dragEnded: on.dragEnded?(v)
     case .pinchChanged: on.pinchChanged?(PinchValue(scale: e.scale, center: e.location))
     case .pinchEnded: on.pinchEnded?(PinchValue(scale: e.scale, center: e.location))
+    case .rotationChanged:
+      on.rotationChanged?(RotationValue(angle: .radians(e.rotation), center: e.location, isCancelled: e.isCancelled))
+    case .rotationEnded:
+      on.rotationEnded?(RotationValue(angle: .radians(e.rotation), center: e.location, isCancelled: e.isCancelled))
     case .accessibilityAction: on.action?()
     }
   }
@@ -190,5 +208,12 @@ extension View {
   public func onPinch(changed: @escaping @UIActor (PinchValue) -> Void,
                       ended: @escaping @UIActor (PinchValue) -> Void = { _ in }) -> _GestureModifier<Self> {
     .init(mask: .pinch, on: .init(pinchChanged: changed, pinchEnded: ended), content: self)
+  }
+
+  /// Tracks two-finger rotation around the center of the touches in scene coordinates.
+  /// Rotation can run alongside pinch and drag.
+  public func onRotation(changed: @escaping @UIActor (RotationValue) -> Void,
+                         ended: @escaping @UIActor (RotationValue) -> Void = { _ in }) -> _GestureModifier<Self> {
+    .init(mask: .rotation, on: .init(rotationChanged: changed, rotationEnded: ended), content: self)
   }
 }

@@ -6,7 +6,7 @@ import Synchronization
 import os   // Logger: интерполяция OSLogMessage требует импорта в файле вызова
 
 /// Host view (спек §3): CAMetalLayer, куда рисует FrameLoop; для сцены — ещё и ввод (решения 8, 9): скрытые
-/// UIScrollView по скроллам последнего snapshot'а и распознаватели tap / двойной tap / long press / pan / pinch с
+/// UIScrollView по скроллам последнего snapshot'а и распознаватели tap / двойной tap / long press / pan / pinch / rotation с
 /// hit-test'ом по snapshot'у.
 /// Только main thread.
 open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
@@ -52,6 +52,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   private var pressStart = SIMD2<Float>.zero
   /// Цель текущего pinch: берётся в центре касаний при начале.
   private var pinchTarget: UInt32 = 0
+  private var rotationTarget: UInt32 = 0
   private var gesturesInstalled = false
   private var contextMenus: BlinkContextMenus?
   /// Распознаватели host'а; private(set): тесты зовут delegate-методы напрямую с ними (реальные касания в XCTest не
@@ -81,6 +82,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     let p = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
     p.delegate = self
     return p
+  }()
+  private(set) lazy var rotation: UIRotationGestureRecognizer = {
+    let recognizer = UIRotationGestureRecognizer(target: self, action: #selector(handleRotation(_:)))
+    recognizer.delegate = self
+    return recognizer
   }()
   /// Прыжок на main от наблюдателя зеркала уже заведён (решение 6 плана 7): с включённой accessibility или идущей
   /// анимацией острова commit зовёт наблюдателя каждый кадр — задача на main одна на пачку.
@@ -277,6 +283,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     dragTarget = 0
     pressTarget = 0
     pinchTarget = 0
+    rotationTarget = 0
     // delegate = nil первым (пункт 5 фикс-волны): без этого декелерирующий убранный UIScrollView ещё дописывает
     // офсет через scrollViewDidScroll в (возможно уже чужую) ScrollOffsets — id скроллов не переиспользуются
     // в дереве, но стартуют заново с каждой сцены, так что id из старой сцены могут столкнуться с id новой.
@@ -920,6 +927,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     addGestureRecognizer(longPress)
     addGestureRecognizer(pan)
     addGestureRecognizer(pinch)
+    addGestureRecognizer(rotation)
   }
 
   @objc private func handleTap(_ g: UITapGestureRecognizer) { deliver(.tap, at: g.location(in: self)) }
@@ -987,10 +995,12 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// после чего UIKit проваливает scroll pan для этого касания). Pan: цель — в точке касания (`pan.start`), до начала
   /// движения; у цели с осью — только если сдвиг от точки касания больше по её оси (решение 4 плана 16):
   /// иначе pan проваливается, и прокрутка, ждавшая его провала, начинается. Long press: цель — под пальцем сейчас.
-  /// Pinch: цель — в центре касаний. Нет сцены — pan идёт в super (может быть чужой распознаватель), long press и
-  /// pinch — false (без сцены целей нет). UIView зовёт этот же метод и для чужих распознавателей: их отдаём super.
+  /// Pinch и rotation берут цель в центре касаний. Без сцены long press, pinch и rotation не начинаются.
+  /// UIView зовёт этот же метод и для чужих распознавателей: их отдаём super.
   open override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-    guard let scene else { return g === longPress || g === pinch ? false : super.gestureRecognizerShouldBegin(g) }
+    guard let scene else {
+      return g === longPress || g === pinch || g === rotation ? false : super.gestureRecognizerShouldBegin(g)
+    }
     if g === pan {
       // Точка касания — из touchesBegan: translation(in:) в этот момент UIKit отдаёт уже за вычетом порога сдвига
       // (на симуляторе — (0, 0) после 10 pt пути), и по нему ни точки касания, ни оси не восстановить.
@@ -1005,6 +1015,10 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     if g === pinch {
       pinchTarget = target(.pinch, at: pinch.location(in: self)) ?? 0
       return pinchTarget != 0
+    }
+    if g === rotation {
+      rotationTarget = target(.rotation, at: rotation.location(in: self)) ?? 0
+      return rotationTarget != 0
     }
     return super.gestureRecognizerShouldBegin(g)
   }
@@ -1077,10 +1091,11 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
                                pull: vertical ? p.y - s.y : p.x - s.x, target: enclosing ? target?.axis : nil)
   }
 
-  /// Pinch идёт вместе с pan'ом host'а: зум с перемещением (решение 4 плана 16).
+  /// Drag, pinch and rotation can compose a single transform.
   public func gestureRecognizer(_ g: UIGestureRecognizer,
                                 shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-    (g === pinch && other === pan) || (g === pan && other === pinch)
+    g !== other && (g === pinch || g === pan || g === rotation)
+      && (other === pinch || other === pan || other === rotation)
   }
 
   /// Drag цели (решение 8): отмена системой — конец с `isCancelled` (решение M4 финальной волны плана 16); скорость —
@@ -1114,6 +1129,21 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     scene.dispatch(GestureEvent(kind: kind, target: pinchTarget, location: SIMD2(Float(p.x), Float(p.y)),
                                 scale: Float(g.scale)))
     if kind == .pinchEnded { pinchTarget = 0 }
+  }
+
+  @objc func handleRotation(_ recognizer: UIRotationGestureRecognizer) {
+    guard let scene, rotationTarget != 0 else { return }
+    let kind: GestureEvent.Kind
+    switch recognizer.state {
+    case .began, .changed: kind = .rotationChanged
+    case .ended, .cancelled, .failed: kind = .rotationEnded
+    default: return
+    }
+    let center = recognizer.location(in: self)
+    scene.dispatch(GestureEvent(kind: kind, target: rotationTarget, location: SIMD2(Float(center.x), Float(center.y)),
+                                rotation: Float(recognizer.rotation),
+                                isCancelled: recognizer.state == .cancelled || recognizer.state == .failed))
+    if kind == .rotationEnded { rotationTarget = 0 }
   }
 }
 
@@ -1156,7 +1186,7 @@ public final class BlinkScrollView: UIScrollView {
 
   required init?(coder: NSCoder) { fatalError("BlinkScrollView: только программно") }
 
-  /// Два пальца на цели pinch — pinch host'а, не прокрутка (решение 4 плана 16, поправка M1 ревью задачи 3): свой pan
+  /// Два пальца на цели pinch или rotation получает host (решение 4 плана 16, поправка M1 ревью задачи 3): pan скролла
   /// уступает, а не ждёт pinch — ожидание заморозило бы пейджинг одним пальцем до его подъёма (pinch с одним пальцем не
   /// проваливается). Один палец — прокрутка, кроме края `.scrollEdgeHandoff`, тянущего наружу, над объемлющей
   /// drag-целью (задача 6 подпроекта 21): там свой pan не начинается, и признаётся pan host'а, который он гасил бы.
@@ -1166,7 +1196,7 @@ public final class BlinkScrollView: UIScrollView {
   public override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
     guard super.gestureRecognizerShouldBegin(g) else { return false }
     guard g === panGestureRecognizer, let host = delegate as? BlinkHostView else { return true }
-    if g.numberOfTouches >= 2 { return !host.hasTarget(.pinch, at: g.location(in: host)) }   // центр касаний
+    if g.numberOfTouches >= 2 { return !host.hasTarget([.pinch, .rotation], at: g.location(in: host)) }
     return !host.handsOff(self, at: g.location(in: host))
   }
 }

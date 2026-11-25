@@ -184,6 +184,45 @@ private struct Hold: View {
   }
 }
 
+private final class StubRotation: UIRotationGestureRecognizer {
+  var reportedState = UIGestureRecognizer.State.changed
+  override var state: UIGestureRecognizer.State { get { reportedState } set {} }
+  override func location(in view: UIView?) -> CGPoint { CGPoint(x: 65, y: 35) }
+}
+
+@UIActor private final class Rotations {
+  var values: [RotationValue] = []
+}
+
+@MainActor
+@Test func rotationComposesWithPinchAndDragAndReportsCancellation() async throws {
+  let log = Rotations()
+  let (view, scene, loop) = try await host {
+    $0.setContent(Rectangle(fill: .white).frame(width: 50, height: 50)
+      .onPinch(changed: { _ in })
+      .onDrag(changed: { _ in })
+      .onRotation(changed: { log.values.append($0) }, ended: { log.values.append($0) }))
+  }
+  defer { loop.stop(); withExtendedLifetime(scene) {} }
+  #expect(view.gestureRecognizerShouldBegin(view.rotation))
+  #expect(view.gestureRecognizer(view.rotation, shouldRecognizeSimultaneouslyWith: view.pinch))
+  #expect(view.gestureRecognizer(view.pan, shouldRecognizeSimultaneouslyWith: view.rotation))
+  #expect(!view.gestureRecognizer(view.tap, shouldRecognizeSimultaneouslyWith: view.rotation))
+  #expect(!view.hasTarget(.rotation, at: CGPoint(x: 65, y: 35)))
+
+  let recognizer = StubRotation()
+  recognizer.rotation = 0.5
+  view.handleRotation(recognizer)
+  recognizer.reportedState = .cancelled
+  view.handleRotation(recognizer)
+  recognizer.reportedState = .changed
+  view.handleRotation(recognizer)
+
+  let changed = RotationValue(angle: .radians(0.5), center: SIMD2(65, 35), isCancelled: false)
+  let cancelled = RotationValue(angle: .radians(0.5), center: SIMD2(65, 35), isCancelled: true)
+  #expect(await eventually { log.values == [changed, cancelled] })
+}
+
 /// Выдержка long press — у цели под касанием: UIKit заводит таймер после shouldReceive.
 @MainActor
 @Test func longPressTakesTheTargetDuration() async throws {

@@ -76,6 +76,7 @@
   public static let doubleTap = GestureMask(rawValue: 16)
   public static let pinch     = GestureMask(rawValue: 32)
   public static let contextMenu = GestureMask(rawValue: 64)
+  public static let rotation  = GestureMask(rawValue: 128)
 }
 
 /// Paint-свойства ноды. Любая нода (и контейнер) рисует свой rect, если isVisible.
