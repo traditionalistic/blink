@@ -75,6 +75,7 @@
   /// Двойной тап (`.onTapGesture(count: 2)`, решение 4 плана 16).
   public static let doubleTap = GestureMask(rawValue: 16)
   public static let pinch     = GestureMask(rawValue: 32)
+  public static let contextMenu = GestureMask(rawValue: 64)
 }
 
 /// Paint-свойства ноды. Любая нода (и контейнер) рисует свой rect, если isVisible.

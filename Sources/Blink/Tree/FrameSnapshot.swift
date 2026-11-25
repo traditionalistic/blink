@@ -446,15 +446,20 @@ public enum SnapshotBuilder {
                                                      visible: v.intersection(Rect(origin: .zero, size: out.viewport))))
     }
     var hitIndex = -1
+    var menuStart = -1
     if live, interactive, p.hitID != 0, !p.hitMask.isEmpty, box.intersects(clip) {
       out.ops.append(Op(kind: .hit, node: i, paint: Int32(out.hits.count), opacity: a, frame: frame, transform: xform))
       out.hits.append(FrameSnapshot.HitTarget(id: p.hitID, mask: p.hitMask, axis: p.hitAxis, end: 0,
                                               duration: p.hitDuration))
       hitIndex = out.hits.count - 1
+      if access != noAccess, p.hitMask.contains(.contextMenu) { menuStart = out.accessibility.count }
     }
     // Конец поддерева цели (решение 8 плана 14). На уровне функции, ДО defer'а группы: defer'ы — LIFO, этот отработает
     // последним — после детей и popGroup (defer внутри if отработал бы сразу на выходе из блока).
-    defer { if hitIndex >= 0 { out.hits[hitIndex].end = Int32(out.ops.count) } }
+    defer {
+      if hitIndex >= 0 { out.hits[hitIndex].end = Int32(out.ops.count) }
+      if menuStart >= 0 { associateContextMenu(p.hitID, from: menuStart, owner: access, into: &out) }
+    }
     // Accessibility (решение 2 плана 7): нода, ставшая элементом, — владелец записей своих детей.
     var muted = muted
     var idFrom: Int32 = -1
@@ -786,6 +791,21 @@ public enum SnapshotBuilder {
     func shown(_ k: Int) -> Bool { s.links.contains { Int($0.link) == k } }
     guard !actions.indices.allSatisfy(shown) else { return actions }
     return ContiguousArray(actions.indices.lazy.filter(shown).map { actions[$0] })
+  }
+
+  /// Связывает меню с элементами его поддерева после обхода, когда уже обработаны вложенные меню.
+  @inline(never)
+  private static func associateContextMenu(_ id: UInt32, from start: Int, owner: Int32,
+                                           into out: inout FrameSnapshot) {
+    for k in start..<out.accessibility.count where out.accessibility[k].contextMenuTarget == 0 {
+      if out.accessibility[k].kind == .element || out.accessibility[k].kind == .part {
+        out.accessibility[k].contextMenuTarget = id
+      }
+    }
+    // Явная подпись владельца подавляет записи текста, а меню остаётся действием владельца.
+    if owner >= 0, out.accessibility[Int(owner)].contextMenuTarget == 0 {
+      out.accessibility[Int(owner)].contextMenuTarget = id
+    }
   }
 
   /// id ноды только с `.accessibilityIdentifier` (решение C2 ревью задачи 1 плана 18) — записям-элементам, скроллам и

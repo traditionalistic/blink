@@ -1,0 +1,28 @@
+appId: dev.blink.BlinkDemo
+---
+# Запуск приложения с аргументами -BlinkScene chat -BlinkChatStatic YES.
+- extendedWaitUntil:
+    visible:
+      id: "chat-field"
+    timeout: 10000
+- tapOn:
+    id: "chat-field"
+- inputText: "Blink selectable message"
+- tapOn:
+    id: "chat-send"
+- extendedWaitUntil:
+    visible: "Blink selectable message.*"
+    timeout: 5000
+- longPressOn: "Blink selectable message.*"
+- assertVisible: "Копировать"
+- tapOn: "Копировать"
+- assertNotVisible: "Копировать"
+- longPressOn: "Blink selectable message.*"
+- tapOn: "Выделить текст"
+- assertVisible:
+    id: "blink-selection-text"
+- assertVisible: "Blink selectable message"
+- tapOn:
+    id: "blink-selection-done"
+- assertNotVisible:
+    id: "blink-selection-text"

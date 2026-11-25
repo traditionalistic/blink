@@ -53,6 +53,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// Цель текущего pinch: берётся в центре касаний при начале.
   private var pinchTarget: UInt32 = 0
   private var gesturesInstalled = false
+  private var contextMenus: BlinkContextMenus?
   /// Распознаватели host'а; private(set): тесты зовут delegate-методы напрямую с ними (реальные касания в XCTest не
   /// синтезируются).
   private(set) lazy var tap: UITapGestureRecognizer = {
@@ -255,6 +256,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
     scene?.observeMirror(nil)
     scene = nil
+    syncContextMenus(enabled: false)
     revealPending = false
     dragTarget = 0
     pressTarget = 0
@@ -288,6 +290,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   /// индексы скроллов в записях accessibility и островов — из него же. internal: тесты зовут напрямую.
   func syncMirror() {
     guard let scene else { return }
+    syncContextMenus(enabled: scene.islands.hasContextMenus)
     let s = scene.source.snapshot
     syncScrollViews(s.scrolls)
     syncIslands(s)
@@ -306,6 +309,18 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
     }
     accessibilityBuilt = CACurrentMediaTime()
     rebuildAccessibility(s)
+  }
+
+  private func syncContextMenus(enabled: Bool) {
+    if enabled, contextMenus == nil {
+      let menus = BlinkContextMenus(host: self)
+      contextMenus = menus
+      addInteraction(menus.interaction)
+    } else if !enabled, let menus = contextMenus {
+      menus.interaction.dismissMenu()
+      removeInteraction(menus.interaction)
+      contextMenus = nil
+    }
   }
 
   /// Accessibility сцены (спек §11): элементы верхнего уровня и скроллы-контейнеры в порядке чтения. Запрос включает
@@ -995,6 +1010,7 @@ open class BlinkHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerDeleg
   func receives(_ g: UIGestureRecognizer, on v: UIView?, at p: CGPoint) -> Bool {
     guard ownsTouch(on: v) else { return false }
     if g === doubleTap { return hasTarget(.doubleTap, at: p) }
+    if g === longPress, contextMenus != nil, hasTarget(.contextMenu, at: p) { return false }
     if g === longPress, let t = scene?.source.hitTarget(SIMD2(Float(p.x), Float(p.y)), mask: .longPress) {
       // 0 — выдержка UIKit по умолчанию, а не прошлой цели (поправка M2 ревью задачи 3).
       longPress.minimumPressDuration = t.duration > 0 ? TimeInterval(t.duration) : 0.5

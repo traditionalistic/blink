@@ -83,6 +83,8 @@ extension FrameSnapshot {
     /// ponytail (C1 ревью задачи 1): элемент, собравший несколько целей тапа (`.accessibilityElement()` над рядом
     /// кнопок), активирует первую из них. Апгрейд — остальные цели как пользовательские действия элемента.
     public var target: UInt32 = 0
+    /// id меню в поддереве элемента или у его предка; 0 — меню нет.
+    var contextMenuTarget: UInt32 = 0
     /// Индекс записи сразу за поддеревом ноды (решения 3, 5 плана 18), как `HitTarget.end`: записи `(k, end)` — её
     /// части, контент скролла, элементы контейнера.
     public var end: Int32 = 0
@@ -139,6 +141,7 @@ extension FrameSnapshot {
           if out[o].props.hint.isEmpty { out[o].props.hint = item.props.hint }
           if out[o].props.identifier.isEmpty { out[o].props.identifier = item.props.identifier }
           if out[o].target == 0 { out[o].target = item.target }
+          if out[o].contextMenuTarget == 0 { out[o].contextMenuTarget = item.contextMenuTarget }
           if !item.props.actions.isEmpty { out[o].props.actions += item.props.actions }
           if !item.links.isEmpty { out[o].links += item.links }
           if !item.props.label.isEmpty { parts[o].append(item.props.label) }

@@ -14,8 +14,27 @@ import UIKit
 final class BlinkAccessibilityElement: UIAccessibilityElement {
   weak var host: BlinkHostView?
   var target: UInt32 = 0
+  var contextMenuTarget: UInt32 = 0
   var actions: [AccessibilityActionRef] = []
   var links: ContiguousArray<AccessibilityActionRef> = []
+
+  override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+    get {
+      let base = super.accessibilityCustomActions
+      let target = contextMenuTarget
+      guard target != 0, let host, let scene = host.scene,
+            let menu = scene.islands.contextMenu(target) else { return base }
+      var actions = base ?? []
+      for item in menu.items where item.enabled && !actions.contains(where: { $0.name == item.title }) {
+        actions.append(UIAccessibilityCustomAction(name: item.title) { [weak host, weak scene, id = item.id] _ in
+          guard let host, let scene else { return false }
+          return host.performContextAction(id, target: target, scene: scene)
+        })
+      }
+      return actions.isEmpty ? nil : actions
+    }
+    set { super.accessibilityCustomActions = newValue }
+  }
 
   func apply(_ item: FrameSnapshot.AccessibilityItem) {
     let p = item.props
@@ -27,6 +46,7 @@ final class BlinkAccessibilityElement: UIAccessibilityElement {
     accessibilityFrameInContainerSpace = CGRect(x: item.origin.x, y: item.origin.y,
                                                 width: CGFloat(item.size.x), height: CGFloat(item.size.y))
     target = item.target
+    contextMenuTarget = item.contextMenuTarget
     // Объекты действий — только при смене: пересборка раз в 0.1 с не должна их пересоздавать.
     if item.props.actions != actions || item.links != links {
       actions = item.props.actions

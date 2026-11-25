@@ -32,12 +32,14 @@ public final class IslandRegistry: Sendable {
   private struct State {
     var entries: [UInt32: Entry] = [:]
     var submitActivations: [UInt32: SubmitActivation] = [:]
+    var menus: [UInt32: ContextMenuContent] = [:]
     var nextID: UInt32 = 0
     var version: UInt64 = 0
   }
 
   private let state = Mutex(State())
   private let hasSubmitActivations = Atomic(false)
+  private let hasMenus = Atomic(false)
 
   public init() {}
 
@@ -45,6 +47,21 @@ public final class IslandRegistry: Sendable {
   public func entry(_ id: UInt32) -> Entry? { state.withLock { $0.entries[id] } }
 
   public var version: UInt64 { state.withLock { $0.version } }
+
+  var hasContextMenus: Bool { hasMenus.load(ordering: .acquiring) }
+
+  func setContextMenu(_ menu: ContextMenuContent?, for gesture: UInt32) {
+    state.withLock { s in
+      let wasEmpty = s.menus.isEmpty
+      s.menus[gesture] = menu
+      if wasEmpty != s.menus.isEmpty {
+        s.version &+= 1
+        hasMenus.store(!s.menus.isEmpty, ordering: .releasing)
+      }
+    }
+  }
+
+  func contextMenu(_ gesture: UInt32) -> ContextMenuContent? { state.withLock { $0.menus[gesture] } }
 
   func setSubmitActivation(_ activation: SubmitActivation?, for gesture: UInt32) {
     state.withLock { s in

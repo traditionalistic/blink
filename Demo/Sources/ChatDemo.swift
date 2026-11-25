@@ -52,8 +52,7 @@ struct ChatPalette: Equatable, Sendable {
   }
 }
 
-/// Пузырь по тексту: исходящие синие (белый текст), входящие по палитре; ширина — до 280. Палитра — параметром (решение
-/// 10 плана 14): копия в контекстном меню рисуется вне ленты, своего окружения `foregroundColor` нет.
+/// Пузырь по тексту: исходящие синие (белый текст), входящие по палитре; ширина — до 280.
 /// Время в хвосте (план 15, решение 3): `ZStack.bottomTrailing` — текст сообщения с резервом под последней строкой,
 /// время рядом. Влезает на последнюю строку — время встаёт там; не влезает — шейпер сам добавляет строку под хвост.
 /// Резерв — под время `.caption2` при `.large` (32×13 и зазор) и растёт с ним по Dynamic Type (`relativeTo:`).
@@ -61,9 +60,10 @@ struct ChatPalette: Equatable, Sendable {
 struct Pill: View, Equatable {
   let message: ChatMessage
   let palette: ChatPalette
+  let text: Text
   var body: some View {
     let content = ZStack(alignment: .bottomTrailing) {
-      ChatScreen.markdownText(message.text, accent: message.outgoing ? ChatPalette.outgoingAccent : palette.accent)
+      text
         .foregroundColor(message.outgoing ? .white : palette.text)
         .trailingReserve(width: 44, height: 14, relativeTo: .caption2)
       Text(ChatScreen.time(for: message.id))
@@ -80,8 +80,8 @@ struct Pill: View, Equatable {
 }
 
 /// Миниатюра фото в ленте (решение 6 плана 16): 200×140, картинка — один из восьми градиентов, сгенерированных один
-/// раз (`ChatScreen.photoData`). Сама не открывает просмотр — тап навешивает `Bubble` (у копии в контекстном меню его
-/// нет). Карточка (решение 5 плана 17): тонкая рамка и скруглённая тень — `.shadow` сливается в обёртку `.border`
+/// раз (`ChatScreen.photoData`). Тап для открытия навешивает `Bubble`. Карточка (решение 5 плана 17):
+/// тонкая рамка и скруглённая тень — `.shadow` сливается в обёртку `.border`
 /// (та же нода: Ruling 1 плана 17), у обеих — радиус 14, как у `.cornerRadius` картинки под ними.
 /// Исходящее фото — кольцо загрузки (`Circle().trim`, решение 5 плана 17; круглые концы — `StrokeStyle`, решение 5 плана
 /// 19): на появление едет 0→1 за 0.8 с, затем гаснет — как «отправка» без настоящей загрузки. Кольцо — свой `@State`,
@@ -133,18 +133,6 @@ private struct GifBubble: View, Equatable {
     } else {
       RoundedRectangle(cornerRadius: 14).fill(RGBA(r: 0.2, g: 0.2, b: 0.24, a: 1)).frame(width: 160, height: 160)
     }
-  }
-}
-
-/// Статичная афиша видео для копии в контекстном меню (решение 5 плана 17): не настоящий `VideoLayer` — вторая живая
-/// запись `VideoRegistry` на тот же плеер ради статичной копии — лишняя трата (ponytail); апгрейд — снимок кадра.
-private struct VideoPoster: View {
-  var body: some View {
-    ZStack {
-      Circle().fill(RGBA(r: 0.16, g: 0.16, b: 0.2, a: 1))
-      Text("▶").font(Font(size: 28, weight: 700)).foregroundColor(RGBA(r: 1, g: 1, b: 1, a: 0.9))
-    }
-    .frame(width: 200, height: 200)
   }
 }
 
@@ -214,12 +202,10 @@ private struct VideoBubble: View, Equatable {
 /// Свайп влево (решение 6 плана 16, `.onDrag(axis: .horizontal)`) отвечает на сообщение: смещение — с сопротивлением
 /// после 60 pt, отпустил — пружина назад; сдвиг больше 60 — `onReply`. Двойной тап — ❤️ (`liked`, у ChatScreen —
 /// снаружи, чтобы соседние строки не пересобирались зря: сравнение Bubble по `liked` пропускает чужие). Смещение
-/// свайпа — свой @State: частые кадры драга пересобирали бы всю ленту, будь оно в @State у ChatScreen (решение M6
-/// финальной волны плана 14, тот же довод, что у FrameBook).
+/// свайпа хранится в @State строки. Частые кадры драга пересобирают только одну строку.
 struct Bubble: View, Equatable {
   let message: ChatMessage
   let palette: ChatPalette
-  let book: FrameBook
   let liked: Bool
   /// Источник GIF-сообщения и плеер кружка-видео (решение 5 плана 17) — единственные на весь чат, генерируются
   /// демо в фоне (`DemoMedia`) и приходят снаружи, а не из самого сообщения: до готовности оба `nil`.
@@ -234,41 +220,34 @@ struct Bubble: View, Equatable {
   let onReply: @UIActor (ChatMessage) -> Void
   let onOpenPhoto: @UIActor (ChatMessage) -> Void
   let onToggleVideo: @UIActor () -> Void
-  /// «Меню» как действие VoiceOver (решение 7 плана 18) — тот же `openMenu`, что и у долгого нажатия снаружи
-  /// (`.onLongPressGesture` на строке List): жест долгого нажатия остаётся там (кадр гостом не важен, это не
-  /// accessibility-модификатор), действие — здесь, на тесной рамке пузыря.
-  let onOpenMenu: @UIActor (ChatMessage) -> Void
+  let onDelete: @UIActor (Int) -> Void
   @State private var offset: Float = 0
   /// Триггер полёта ❤️ (решение 5 плана 20): растёт только на лайк двойным тапом. Свой @State строки, как `offset`.
   @State private var likeFlights = 0
 
   nonisolated static func == (a: Bubble, b: Bubble) -> Bool {
-    a.message == b.message && a.palette == b.palette && a.book === b.book && a.liked == b.liked
+    a.message == b.message && a.palette == b.palette && a.liked == b.liked
       && a.gifSource == b.gifSource && a.videoPlayer === b.videoPlayer
       && a.videoPlaying == b.videoPlaying
   }
 
   var body: some View {
-    let id = message.id, book = book
+    let text = ChatScreen.markdownText(message.text, accent: message.outgoing ? ChatPalette.outgoingAccent : palette.accent)
     HStack(spacing: 0) {
       if message.outgoing { Spacer() }
       ZStack(alignment: .bottomLeading) {
         switch message.media {
         case .photo:
           PhotoThumb(message: message)
-            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
             .onTapGesture { onOpenPhoto(message) }
             .accessibilityLabel("Фото \(message.id)")   // Image своего текста нет: цель для Maestro (уникальна по id)
             .accessibilityIdentifier("chat-photo")   // решение 7 плана 18: id для Maestro (`accessibilityIdentifier` → `id`)
         case .gif:
           GifBubble(source: gifSource)
-            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         case .video:
           VideoBubble(player: videoPlayer, playing: videoPlaying, onToggle: onToggleVideo)
-            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
         case .none:
-          Pill(message: message, palette: palette)
-            .onGeometryChange(for: Rect.self, of: { $0.frame }) { book.frames[id] = $0 }
+          Pill(message: message, palette: palette, text: text)
         }
         // Полёт реакции (решение 5 плана 20): обёртка keyframe-дорожек живёт всегда (пустая без лайка), ❤️ внутри
         // неё появляется `.scale`-переходом. Дорожки — со старта (`MoveKeyframe`) правее и выше угла, внутри пузыря:
@@ -305,13 +284,23 @@ struct Bubble: View, Equatable {
       // Действия VoiceOver пузыря (решение 7 плана 18): на этой тесной ZStack, не на внешнем HStack с Spacer —
       // иначе рамка слитого элемента растянулась бы на всю строку, и центр (тап-фоллбэк, Maestro `tapOn`) попадал бы
       // не в пузырь. Подпись и value медиа-частей (Фото/GIF/видео) сливаются в подпись/value этого элемента, ссылки
-      // текста — в действия следом за этими трижды (решение 4 плана 18, через `.onLinkTap` на ChatScreen).
+      // текста и пункты системного меню — следом за действиями пузыря.
       .accessibilityAction(named: "Ответить") { onReply(message) }
       .accessibilityAction(named: liked ? "Убрать реакцию" : "Нравится") { onToggleLike(message.id) }
-      .accessibilityAction(named: "Меню") { onOpenMenu(message) }
       if !message.outgoing { Spacer() }
     }
     .padding(Insets(top: 3, leading: 10, bottom: 3, trailing: 10))
+    .contextMenu(menuItems(for: text.string), preview: text.string)
+    .sensoryFeedback(.impact(weight: .medium), trigger: liked)
+  }
+
+  private func menuItems(for text: String) -> [ContextMenuItem] {
+    [
+      ContextMenuItem("Ответить", systemImage: "arrowshape.turn.up.left") { onReply(message) },
+      .copyText(text, title: "Копировать"),
+      .selectText(text, title: "Выделить текст"),
+      ContextMenuItem("Удалить", systemImage: "trash", destructive: true) { onDelete(message.id) },
+    ]
   }
 }
 
@@ -367,24 +356,6 @@ struct TypingDots: View {
   /// крючка продолжал бы играть после переключения; `playing = false` останавливает и `TimelineView` кольца.
   var stopVideo: (@UIActor () -> Void)?
   nonisolated init() {}
-}
-
-/// Книжка рамок вне @State (решение 7 плана 14): пузыри пишут её на каждом кадре прокрутки, композер — на каждом кадре
-/// клавиатуры; запись в @State пересобирала бы экран каждый кадр (решение M6 финальной волны плана 14).
-/// ponytail: рамки ушедших сообщений не вытесняются — на масштабе демо это десятки записей; апгрейд — снимать в
-/// onDisappear строки.
-@UIActor final class FrameBook {
-  var frames: [Int: Rect] = [:]
-  var composer = Rect.zero
-  nonisolated init() {}
-}
-
-/// Контекстное меню сообщения: сама запись, рамка пузыря и верх композера на момент долгого нажатия (решение 10 плана
-/// 14; верх — граница, до которой панель помещается под пузырём).
-struct ChatMenu: Equatable {
-  let message: ChatMessage
-  let frame: Rect
-  let composerTop: Float
 }
 
 /// Страница просмотра фото (решение 6 плана 16): во весь экран, `.onPinch` — зум вокруг центра страницы (`scaleEffect`
@@ -460,14 +431,10 @@ struct ChatScreen: View {
   @State private var atBottom = true
   @State private var scroller = ScrollController()
   @State private var typing = false
-  @State private var book = FrameBook()
-  /// Высота композера — отступ «↓» от низа (решение 7 плана 14). Только высота: рамка едет с клавиатурой каждый кадр, её
-  /// держит FrameBook (решение M6 финальной волны плана 14).
+  /// Высота композера задаёт отступ кнопки «Вниз».
   @State private var composerHeight: Float = 0
-  @State private var origin = SIMD2<Float>.zero
   /// Размер экрана (решение 6 плана 16): просмотр фото раскладывает страницы по нему — во всю ширину/высоту.
   @State private var viewport = SIMD2<Float>.zero
-  @State private var menu: ChatMenu?
   /// Открытая ссылка (план 15, решение 5): шапка показывает «открыто: <url>» 2 с вместо «в сети», затем сама гасит.
   @State private var opened: String?
   @State private var openedTask: Task<Void, Never>?
@@ -491,10 +458,6 @@ struct ChatScreen: View {
   @State private var cancelArmed = false
   @State private var recordTask: Task<Void, Never>?
   @Environment(\.colorScheme) private var colorScheme
-
-  private static let panelWidth: Float = 200
-  // ponytail: высота пункта — оценка (симулятор не рисует текст, точный intrinsic height не проверить здесь).
-  private static let panelItemHeight: Float = 44
 
   private var palette: ChatPalette { .of(colorScheme) }
 
@@ -526,13 +489,12 @@ struct ChatScreen: View {
         } else {
           // videoPlaying — константа false для всех строк, кроме самой .video (см. Bubble): иначе play/pause
           // пересобирал бы всю ленту, а не одну строку кружка.
-          Bubble(message: m, palette: palette, book: book, liked: liked.contains(m.id),
+          Bubble(message: m, palette: palette, liked: liked.contains(m.id),
                  gifSource: gifSource, videoPlayer: videoPlayer,
                  videoPlaying: m.media == .video ? videoPlaying : false,
                  onToggleLike: { toggleLike($0) }, onReply: { replyTo = $0 }, onOpenPhoto: { openPhoto($0) },
-                 onToggleVideo: { toggleVideo() }, onOpenMenu: { openMenu($0) })
+                 onToggleVideo: { toggleVideo() }, onDelete: { delete($0) })
             .layerEffect(.dissolve(progress: dissolving.contains(m.id) ? 1 : 0))
-            .onLongPressGesture { openMenu(m) }
             .onAppear { if m.id == model.oldest { loadOlder() } }
             // Переход строки (решение 1 плана 19) — самый внешний модификатор её содержимого: под `feedAnimation`
             // новое сообщение проявляется, пока лента въезжает снизу (FLIP окна), удалённое — после «Таноса»
@@ -552,7 +514,6 @@ struct ChatScreen: View {
       .safeAreaInset(edge: .top) { header }
       .safeAreaInset(edge: .bottom) {
         composer.onGeometryChange(for: Rect.self, of: { $0.frame }) { f in
-          book.composer = f
           if composerHeight != f.size.y { composerHeight = f.size.y }
         }
       }
@@ -566,7 +527,6 @@ struct ChatScreen: View {
           .accessibilityIdentifier("chat-down")   // решение 7 плана 18
           .padding(Insets(bottom: composerHeight + 12, trailing: 16))
       }
-      if let menu { menuOverlay(menu) }
       if let viewingPhoto { photoViewer(from: viewingPhoto) }
       if profileOpen {
         ChatProfile(palette: palette) { closeProfile() }
@@ -576,7 +536,7 @@ struct ChatScreen: View {
     .background(palette.background)
     .foregroundColor(palette.text)
     .onLinkTap { openLink($0) }
-    .onGeometryChange(for: SIMD2<Float>.self, of: { $0.frame.origin }) { origin = $0 }
+    .sensoryFeedback(.selection, trigger: replyTo?.id) { _, reply in reply != nil }
     .onGeometryChange(for: SIMD2<Float>.self, of: { $0.size }) { viewport = $0 }
     .onAppear {
       feed.deliver = { receive() }
@@ -695,16 +655,14 @@ struct ChatScreen: View {
         if recording {
           recordingIndicator
         } else {
-          // Остров всегда над Metal (§11): под меню — приглушён, под просмотром фото — прозрачность 0 (M2 финальной
-          // волны плана 16), иначе набранный текст и каретка висели бы поверх чёрного просмотра. Опасити 0 выводит
-          // остров из кадра: host прячет view (`isHidden`) — касаний он тоже не берёт.
+          // Поле скрыто под просмотром фото и профилем, чтобы его остров не перекрывал оверлей.
           TextField("", text: $draft, axis: .vertical)
             .lineLimit(1...5)
             .focused($composing)
             .foregroundColor(palette.text)
             .padding(Insets(top: 8, leading: 9, bottom: 8, trailing: 9))
             .frame(minHeight: 36)
-            .opacity(viewingPhoto != nil || profileOpen ? 0 : (menu == nil ? 1 : 0.35))
+            .opacity(viewingPhoto != nil || profileOpen ? 0 : 1)
             .flexGrow(1)
             .accessibilityLabel("Сообщение")
             .accessibilityIdentifier("chat-field")
@@ -787,79 +745,6 @@ struct ChatScreen: View {
     .accessibilityAction(.escape) { viewingPhoto = nil }
   }
 
-  /// Оверлей меню (решение 10 плана 14): затемнение на весь экран (тап закрывает), копия пузыря на месте оригинала
-  /// (рамки — в координатах сцены, `origin` переводит их в координаты корневого ZStack) и панель действий. Жест
-  /// затемнения — ВНУТРИ `.ignoresSafeArea()`: снаружи он ловил бы только слот, и полоса статус-бара открывала бы ленту
-  /// под меню (решение I2 финальной волны плана 14).
-  private func menuOverlay(_ m: ChatMenu) -> some View {
-    ZStack(alignment: .topLeading) {
-      Rectangle(fill: RGBA(r: 0, g: 0, b: 0, a: 0.35))
-        .onTapGesture { closeMenu() }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)                          // как подложка просмотра фото (F1): закрыть — escape
-      // Копия — картинка, не цель: ссылки в ней не нажимаются, тап по ней закрывает меню затемнением.
-      menuCopy(m.message)
-        .frame(width: m.frame.size.x, height: m.frame.size.y)
-        .offset(x: m.frame.origin.x - origin.x, y: m.frame.origin.y - origin.y)
-        .scaleEffect(1.03)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)                        // VoiceOver начинает с «Ответить»: двойной тап по копии упал бы на затемнение и закрыл меню (N2)
-      menuPanel(m)
-    }
-    .transition(.opacity)
-    // Модальность (решение 5, 7 плана 18): пока меню открыто, host отдаёт VoiceOver только это поддерево
-    // (включая ленту под ним — она вне поддерева и не достижима); escape (двупальцевый Z) закрывает, как тап по
-    // затемнению.
-    .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { closeMenu() }
-  }
-
-  @ViewBuilder private func menuCopy(_ message: ChatMessage) -> some View {
-    switch message.media {
-    case .photo: PhotoThumb(message: message)
-    case .gif: GifBubble(source: gifSource)
-    case .video: VideoPoster()
-    case .none: Pill(message: message, palette: palette)
-    }
-  }
-
-  /// Панель «Ответить / Копировать / Удалить»: под пузырём, если помещается над композером, иначе над ним; у края
-  /// пузыря — у исходящего правого, у входящего левого.
-  private func menuPanel(_ m: ChatMenu) -> some View {
-    let height = ChatScreen.panelItemHeight * 3
-    let gap: Float = 8
-    let below = m.frame.maxY + gap
-    let fits = below + height <= m.composerTop
-    let y = fits ? below : m.frame.origin.y - gap - height
-    let x = m.message.outgoing ? m.frame.maxX - ChatScreen.panelWidth : m.frame.origin.x
-    return VStack(spacing: 0) {
-      menuItem("Ответить") { replyTo = m.message; closeMenu() }
-      menuItem("Копировать") { closeMenu() }
-      menuItem("Удалить", destructive: true) {
-        closeMenu()
-        delete(m.message.id)
-      }
-    }
-    .frame(width: ChatScreen.panelWidth)
-    .background(.regular, cornerRadius: 14)
-    .contentShape()
-    .offset(x: x - origin.x, y: y - origin.y)
-  }
-
-  private func menuItem(_ title: String, destructive: Bool = false, action: @escaping @UIActor () -> Void) -> some View {
-    Text(title)
-      .foregroundColor(destructive ? RGBA(r: 0.96, g: 0.24, b: 0.2) : palette.text)
-      .padding(12)
-      .frame(maxWidth: .infinity)
-      .onTapGesture { action() }
-  }
-
-  private func openMenu(_ m: ChatMessage) {
-    guard let f = book.frames[m.id] else { return }
-    let top = book.composer.origin.y
-    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = ChatMenu(message: m, frame: f, composerTop: top) }
-  }
-
   /// Просмотр фото (M2 финальной волны плана 16): композер отдаёт фокус при открытии просмотра.
   private func openPhoto(_ m: ChatMessage) {
     viewingPhoto = m
@@ -874,10 +759,6 @@ struct ChatScreen: View {
 
   private func closeProfile() {
     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { profileOpen = false }
-  }
-
-  private func closeMenu() {
-    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { menu = nil }
   }
 
   /// Тап по ссылке/упоминанию (план 15, решение 5 — `.onLinkTap`): шапка на 2 с показывает «открыто: <url>», новый тап
@@ -1056,7 +937,8 @@ struct ChatScreen: View {
       started = true
       scene.setContent(ChatScreen(feed: feed).environment(ChatModel()))
     }
-    guard task == nil else { return }
+    // Фиксированная лента для UI-проверки, которая удерживает палец над конкретным сообщением.
+    guard task == nil, !UserDefaults.standard.bool(forKey: "BlinkChatStatic") else { return }
     let feed = feed
     task = Task { @UIActor in
       while !Task.isCancelled {

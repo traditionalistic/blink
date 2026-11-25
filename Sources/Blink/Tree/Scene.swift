@@ -16,6 +16,7 @@ enum SceneEvent: Sendable {
   case edit(TextEdit)
   case focus(TextFocusEvent)
   case submit(TextSubmission)
+  case contextMenu(ContextMenuEvent)
 }
 
 private struct SceneInbox {
@@ -720,6 +721,7 @@ private struct SceneInbox {
   nonisolated func dispatch(_ e: TextEdit) { enqueue(.edit(e)) }
   nonisolated func dispatch(_ e: TextFocusEvent) { enqueue(.focus(e)) }
   nonisolated func dispatch(_ e: TextSubmission) { enqueue(.submit(e)) }
+  nonisolated func dispatch(_ e: ContextMenuEvent) { enqueue(.contextMenu(e)) }
 
   private nonisolated func enqueue(_ e: SceneEvent) {
     let spawn = inbox.withLock { s -> Bool in
@@ -749,6 +751,8 @@ private struct SceneInbox {
       case .edit(let t): textFields[t.field]?.edited(t, in: self)
       case .focus(let f): textFields[f.field]?.focused(f)
       case .submit(let s): textFields[s.field]?.submit(s, in: self)
+      case .contextMenu(let m):
+        if let item = islands.contextMenu(m.target)?.item(m.item), case .handler(let action) = item.action { action() }
       }
     }
   }

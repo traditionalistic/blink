@@ -24,6 +24,17 @@ public enum HitTester {
   /// topmost со скретчем вызывающего: без аллокаций при сохранённых ёмкостях.
   static func topmost(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>>, at p: SIMD2<Float>,
                       scratch x: inout Scratch) -> Int? {
+    scan(s, deltas: deltas, at: p, frameOf: nil, scratch: &x).index
+  }
+
+  static func bounds(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>>, of target: UInt32,
+                     scratch x: inout Scratch) -> Rect? {
+    scan(s, deltas: deltas, at: .zero, frameOf: target, scratch: &x).bounds
+  }
+
+  @inline(__always) private static func scan(_ s: FrameSnapshot, deltas: ContiguousArray<SIMD2<Float>>,
+                                             at p: SIMD2<Float>, frameOf target: UInt32?, scratch x: inout Scratch)
+    -> (index: Int?, bounds: Rect?) {
     // screen читается только op'ами с transform ≠ 0, а они есть, только если трансформов больше корня.
     if s.transforms.count > 1 { s.screenTransforms(deltas: deltas, into: &x.screen, shifts: &x.screenShifts) }
     x.clips.removeAll(keepingCapacity: true)
@@ -50,6 +61,13 @@ public enum HitTester {
         x.shifts.append(t)
         t.y -= s.stickyShift(Int(op.paint), deltas: deltas)
       case .hit:
+        if let target {
+          if s.hits[Int(op.paint)].id == target {
+            let box = op.transform == 0 ? f : x.screen[Int(op.transform)].bounds(f)
+            return (i, clip.intersection(box))
+          }
+          break
+        }
         guard clip.contains(p) else { break }
         if op.transform == 0 {
           if f.contains(p) { found = i }
@@ -61,7 +79,7 @@ public enum HitTester {
       }
       i += 1
     }
-    return found
+    return (found, nil)
   }
 
   /// Цель жеста mask в p (решение 8 плана 14): верхний hit-op решает — его маска подходит — он; иначе ближайший

@@ -196,8 +196,22 @@ public final class SnapshotSource: FrameSource, Sendable {
   /// `.allowsHitTesting(false)` (такие hit-op'ов не дают). Адресная активация VoiceOver сверяется с ним: зеркало
   /// accessibility отстаёт до `AccessibilityTuning.rebuildInterval`.
   public func hasTapTarget(_ id: UInt32) -> Bool {
+    hasTarget(id, mask: .tap)
+  }
+
+  func hasTarget(_ id: UInt32, mask: GestureMask) -> Bool {
     let s = latest.withLock { $0 }
-    return s.hits.contains { $0.id == id && $0.mask.contains(.tap) }
+    return s.hits.contains { $0.id == id && $0.mask.contains(mask) }
+  }
+
+  func contextMenuTarget(at point: SIMD2<Float>) -> (id: UInt32, bounds: Rect)? {
+    let s = latest.withLock { $0 }
+    return hit.withLock { h in
+      guard let t = h.target(s, scrollOffsets, point, .contextMenu),
+            let bounds = HitTester.bounds(s, deltas: h.deltas, of: t.id, scratch: &h.scratch),
+            !bounds.isEmpty else { return nil }
+      return (t.id, bounds)
+    }
   }
 
   /// Main (решение 4 плана 16, поправка I1 ревью задачи 3): drag-цель в p лежит внутри скролла `scroll` — её поддерево
