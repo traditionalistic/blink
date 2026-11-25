@@ -11,7 +11,7 @@
 Системные UITextField/UITextView отвечают за IME, диктовку, undo, выделение и каретку; Blink — за binding,
 идентичность, layout и события. Demo form/chat переходят на библиотечные поля.
 Вертикальный TextField растёт в `.lineLimit(1...N)`, затем прокручивает текст внутри.
-В Stratoapp требуется 1...13; Demo сохраняет 1...5.
+В Stratoapp требуется 1...13. В Demo чат сохраняет 1...5, форма показывает 1...13.
 
 ## Global Constraints
 
@@ -161,59 +161,120 @@ Paste newline и подтверждение IME не должны случайн
 
 ## Task 1: Однострочный TextField, порядок и жизненный цикл
 
-- [ ] Ввести минимальный публичный horizontal TextField и его native UITextField через существующий island.
-- [ ] Реализовать стабильный owner, binding refresh/readback, session/model/edit protocol, Scene FIFO и dismantle.
+- [x] Ввести минимальный публичный horizontal TextField и его native UITextField через существующий island.
+- [x] Реализовать стабильный owner, binding refresh/readback, session/model/edit protocol, Scene FIFO и dismantle.
   Внутреннее ядро проверяется на macOS; нативный consumer уже используется реальным TextField, не только тестами.
-- [ ] Основной table-driven тест событий: delayed old/empty echoes, rejection/normalization, external clear/nonempty
+- [x] Основной table-driven тест событий: delayed old/empty echoes, rejection/normalization, external clear/nonempty
   replacement до/после queued edit, порядок edit→обычный tap. Сильные гарантии reset-barrier принадлежат Task 3.
-- [ ] Одна lifecycle-проверка: logical death, old session, detach/reattach, retained old native view. Расширить
+- [x] Одна lifecycle-проверка: logical death, old session, detach/reattach, retained old native view. Расширить
   существующие island host tests для exact-once dismantle/culling; не копировать fixtures.
-- [ ] Swift 6 build, покрывающие Mac/iOS тесты; новые Mac owner/FIFO-проверки также в Release с CMO.
+- [x] Swift 6 build, покрывающие Mac/iOS тесты; новые Mac owner/FIFO-проверки также в Release с CMO.
   Проверить отсутствие owner-cycle и unsafe additions.
 
 ## Task 2: Multiline, secure, traits и форма
 
-- [ ] Добавить vertical TextField, SecureField, TextEditor, prompt, inherited traits/style/accessibility и lineLimit.
+- [x] Добавить vertical TextField, SecureField, TextEditor, prompt, inherited traits/style/accessibility и lineLimit.
   Использовать TextKit2 без обращения к legacy layoutManager.
-- [ ] Основные host-проверки: focused replacement и selection, marked text→echo→pending replacement→unmark;
+- [x] Основные host-проверки: focused replacement и selection, marked text→echo→pending replacement→unmark;
   sizing 1→N→cap→shrink, новая ширина и Dynamic Type. Secure/trait/callback refresh — в общем setup.
-- [ ] Мигрировать FormDemo с двух текстовых островов, оставить SwitchIsland. Проверить modifier order и публичные IDs.
-- [ ] Выполнить покрывающие тесты и Demo build; ни пересоздания native view на обычном rebuild, ни полного
+- [x] Мигрировать FormDemo с двух текстовых островов, оставить SwitchIsland. Проверить modifier order и публичные IDs.
+- [x] Выполнить покрывающие тесты и Demo build; ни пересоздания native view на обычном rebuild, ни полного
   измерения документа TextEditor на каждом edit, ни Blink layout на main.
 
 ## Task 3: Focus, selection, submit и нативный reset-barrier
 
-- [ ] Реализовать FocusState Bool/optional, handoff/pending/cancellation, несколько associations и диагностику неоднозначности.
-- [ ] Выполнить SwiftUI Return comparison, затем реализовать onSubmit/submitScope/submitLabel и selection binding.
-- [ ] Добавить явную activation с capture/clear и общей touch/accessibility доставкой из контракта выше.
-- [ ] Основные host-проверки: focus A→B + stale didEnd; attachment/cancel/remove; latest text и refreshed submit handler;
+- [x] Реализовать FocusState Bool/optional, handoff/pending/cancellation, несколько associations и диагностику неоднозначности.
+- [x] Выполнить SwiftUI Return comparison, затем реализовать onSubmit/submitScope/submitLabel и selection binding.
+- [x] Добавить явную activation с capture/clear и общей touch/accessibility доставкой из контракта выше.
+- [x] Основные host-проверки: focus A→B + stale didEnd; attachment/cancel/remove; latest text и refreshed submit handler;
   selection вместе с text, emoji/invalid ranges. Один client example покрывает modifier composition.
-- [ ] Barrier regression: задержать UIActor drain, на main ввести hello→Send→проверить empty+focus→x→Send→y;
+- [x] Barrier regression: задержать UIActor drain, на main ввести hello→Send→проверить empty+focus→x→Send→y;
   после drain callbacks [hello,x], model/native y. Delayed A/B empty patches не стирают y. Проверить фактический
   accessibility route, explicit Send с marked text и отсутствие submit при candidate confirmation.
-- [ ] Покрывающие тесты; отсутствие focus theft/loops, stale wrong-owner callback и дублированной отправки.
+- [x] Покрывающие тесты; отсутствие focus theft/loops, stale wrong-owner callback и дублированной отправки.
 
 ## Task 4: Chat, производительность и приёмка
 
-- [ ] Мигрировать ChatDemo на vertical TextField 1...5 и явный Send/reset; send принимает submitted String,
+- [x] Мигрировать ChatDemo на vertical TextField 1...5 и явный Send/reset; send принимает submitted String,
   не читает/повторно очищает новый draft. Удалить старые BlinkTextView/ChatTextView и оставшиеся text island helpers.
   Сохранить palette, IDs, recording removal/restore, keyboard avoidance, overlays и отдельный Send.
-- [ ] Дополнить существующую форму компактной демонстрацией secure/editor/focus; показать API 1...13 без нового app shell.
-- [ ] Полные Mac/iOS suites, Demo build, существующие Maestro form/chat; добавить только недостающий Send→next draft
+- [x] Дополнить существующую форму компактной демонстрацией secure/editor/focus; показать API 1...13 без нового app shell.
+- [x] Полные Mac/iOS suites, Demo build, существующие Maestro form/chat; добавить только недостающий Send→next draft
   end-to-end шаг. Детерминированная гонка уже принадлежит host-тесту Task 3, Maestro не доказывает её таймингом.
-- [ ] На той же машине/конфигурации последовательно сравнить с принятым baseline: no-input allocation assertions
+- [x] На той же машине/конфигурации последовательно сравнить с принятым baseline: no-input allocation assertions
   неизменны; declarative/text/list/chat/gesture throughput без устойчивой регрессии median >3% в пяти paired runs.
   При шуме исследовать причину, не повышать порог и не повторять до желаемого числа.
-- [ ] Idle input не создаёт ongoing tasks/commits; burst — один FIFO drain; equal height не заказывает layout.
+- [x] Idle input не создаёт ongoing tasks/commits; burst — один FIFO drain; equal height не заказывает layout.
   Профиль 1...13 composer: typing/paste/cap-scroll вместе с чатом, отдельно native edit/measurement main и Blink frame.
 - [ ] Физические 60/120 Гц и device budgets проверять на доступных собственных устройствах; отсутствующий ProMotion
   не заменять simulator FPS. Финальная матрица указывает device/OS/result, либо pending.
-- [ ] Обновить spec, parity audit и сравнение с актуальным Stratoapp. Итог не заявляет весь SwiftUI готовым.
+- [x] Обновить spec, parity audit и сравнение с актуальным Stratoapp. Итог не заявляет весь SwiftUI готовым.
 
 Ручная приёмка: Pinyin/Japanese/Korean IME, autocorrect, dictation, emoji/RTL selection, long paste/undo,
 secure autofill, external replacement при composition, Return/Shift-Return, accessibility Dynamic Type,
 VoiceOver editing (последним по желанию пользователя), iPad floating/undocked/hardware keyboard,
 focused hide/remove/reattach. setMarkedText в тесте не доказывает настоящий IME/диктовку.
+
+## Приёмка 2026-11-25
+
+| Конфигурация | Результат |
+|---|---|
+| iPhone 17 Pro, iOS Simulator 26.1 | 1044 теста прошли. Проверены IME-commit поверх старого эха в обоих контролах, актуальный `onSubmit`, фокус и выделение, tap и accessibility Send, две быстрые отправки и запоздалые пустые подтверждения. |
+| BlinkDemo, iPhone 17 Pro, iOS Simulator 26.1 | Сборка прошла. Maestro прошли `form-a11y`, `form-keyboard`, `form-rtl`, `form-dynamic-type`, `chat` и `chat-a11y` с набором второго черновика. |
+| Mac arm64, Release с CMO, Xcode 27.0 | 936 тестов, два известных падения `ColorSchemeTests` по тёмному тону материалов. На `65563b1` воспроизведены те же два из 928. |
+| iPad 10-го поколения и iPhone 16 Pro | Оба недоступны в этой сессии. Аппаратные 60/120 Гц и бюджеты, реальные IME и диктовка, VoiceOver, AutoFill и аппаратная клавиатура остаются в ручной матрице. |
+
+Сценарий Maestro для второго черновика размещён в конце `chat-a11y`. Это сохраняет тайминг жестов в основном
+сценарии чата.
+
+Time Profiler, Release `bb7c002` с временным лимитом 13 строк, iOS Simulator 26.1. За 45 с набраны 57 символов и
+вставлены через системное меню 18 строк. Прокрутка внутри поля при открытой клавиатуре проверена отдельным жестом.
+В 2637 выборках main с периодом 1 мс 14 стеков содержали обработчик правки, 12 стеков содержали нативное измерение. Отдельные
+signpost-медианы Blink составили 0,345 мс для build, 0,024 мс для layout, 0,090 мс для snapshot и 0,328 мс для encode.
+Это выборка нагрузки симулятора. Аппаратные бюджеты вынесены в матрицу выше.
+
+### Парные замеры Mac Release
+
+Пять последовательных пар `65563b1` / `5109231` на Mac arm64 с ENABLE_TESTABILITY и CMO. Стороны внутри пар
+чередовались. В таблице медиана относительных разниц внутри пяти пар. Положительное значение означает замедление.
+
+| Сценарий | Изменение |
+|---|---:|
+| Declarative 2k, setContent + commit | −2,1% |
+| Text 2k, setContent + commit | +2,5% |
+| List 100k, scroll frame | −1,4% |
+| Chat 1k, append | −3,6% |
+| Chat 1k, prepend | −0,8% |
+| FIFO, пачка из 256 tap-событий | −24,5% |
+
+Первый замер показал +68,6% для FIFO и +3,6% для Text 2k. После него очередь стала читать события по индексу,
+состояние Send вынесено в отдельный бокс, владельцы полей перенесены из копируемого ElementStore в Scene, а обычный
+Text пропускает поиск лимита при пустом холодном окружении. Все allocation assertions выдержаны в обеих сериях.
+В финальных десяти запусках Declarative 2k дал 83 аллокации, Text 2k — 143, List scroll — медиану 133. Тихий commit
+и `settleSafeArea` в Chat выполнялись без аллокаций.
+
+Срабатывал один временной assert. `ChatBenchmark` превысил прежний абсолютный порог prepend 40 мкс в четырёх из пяти
+запусков базы и трёх из пяти запусков ветки. Парная медиана этого сценария −0,8%. Mac работал от батареи с выключенным
+Low Power Mode, система не зафиксировала тепловых предупреждений. Порог и аллокационные проверки сохранены.
+
+## Сверка SwiftUI и Stratoapp
+
+Экранная клавиша проверена XCUITest на iPhone 17 Pro, iOS 26.1. Вертикальный SwiftUI `TextField` вставил перенос
+со стандартной клавишей и `.submitLabel(.send)`, в обоих случаях с обработчиком и без него. Однострочное поле вызвало
+обработчик один раз. Это измерение экранной клавиши. Аппаратные Return и Shift-Return остаются в ручной матрице.
+[Apple onSubmit через Sosumi](<https://sosumi.ai/documentation/swiftui/view/onsubmit(of:_:)>),
+[FocusState](https://sosumi.ai/documentation/swiftui/focusstate),
+[TextSelection](https://sosumi.ai/documentation/swiftui/textselection).
+
+### Сверка с актуальным Stratoapp
+
+На `ca6b28093` `ChatInputField` использует вертикальный SwiftUI `TextField`, `lineLimit(1...13)`, внешнюю или локальную
+`FocusState<Bool>.Binding` и отдельную кнопку отправки. Кнопка может передать `onSendCapture` для анимации, затем зовёт
+`onSend`. Blink покрывает IME-документ, высоту, фокус и отдельную отправку. Явная отправка Blink передаёт строку в callback
+и начинает следующий черновик в том же нативном поле. Анимационный capture, редактирование отправленного сообщения,
+вложения и клавиатурный toolbar относятся к интеграции приложения. `BroadcastInput` применяет пятистрочный лимит,
+а `CommentsComposerBar` использует свой `GrowingTextEditor` с пределом в пунктах и отдельной политикой Return.
+`Modules/DesignSystem/Sources/Components+ChatInput.swift`, `Components+BroadcastInput.swift`, `Components+Composer.swift`.
 
 ## Источники контрактов
 
