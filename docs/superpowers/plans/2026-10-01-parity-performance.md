@@ -396,6 +396,10 @@ Chat prepend занял 27,2 и 33,4 мкс при пороге 40 мкс. Ти�
 [UIKit accessibilityContrast](https://sosumi.ai/documentation/uikit/uitraitcollection/accessibilitycontrast),
 [AppKit Increase Contrast](https://sosumi.ai/documentation/appkit/nsworkspace/accessibilitydisplayshouldincreasecontrast).
 
+Отдельный SwiftPM-проект подключил опубликованный `0.4.0` и проверил смену пользовательской палитры в сцене.
+На iPadOS 26.1 и iOS 27 прошли по 1074 теста. Для iOS 27 тест Observation ждёт публикации текста, поскольку
+порядок планирования двух задач не задаёт момент обновления сцены.
+
 ## Сценарии переноса и физическая приёмка
 
 | Сценарий Stratoapp на `ca6b28093` | Проверено в BlinkDemo | Остаток |

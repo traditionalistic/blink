@@ -144,15 +144,17 @@ private struct RemoteReader: View {
 }
 
 /// Запись с чужого потока: onChange не на UIActor → переход задачей; UIActor.isCurrent отличает потоки.
-@Test @UIActor func writeFromAnotherThreadArrives() async {
+@Test @UIActor func writeFromAnotherThreadArrives() async throws {
   #expect(UIActor.isCurrent)
   let m = Remote()
   let s = Scene(viewport: SIMD2(100, 100))
   s.setContent(RemoteReader(m: m)); s.commit()
   let off = await Task.detached { m.count = 7; return UIActor.isCurrent }.value
   #expect(!off)
-  await Task { @UIActor in }.value     // переход, поставленный записью, — в очереди UIActor раньше
-  s.commit()
+  let deadline = ContinuousClock.now + .seconds(2)
+  while texts(s) != ["7"], ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(5))
+  }
   #expect(texts(s) == ["7"])
 }
 
