@@ -185,12 +185,8 @@ extension Text {
   }
   /// Фон-подсветка всего текста (решение 6 плана 15), например под совпадение поиска.
   public nonisolated func highlight(_ color: RGBA) -> Text { applyingWholeText(TextAttributes(background: color)) }
-  /// Ссылка на весь текст (решение 5 плана 15): тап по ней зовёт обработчик ближайшего `.onLinkTap` с `target`;
-  /// долгое нажатие и тап мимо ссылок уходят предку. Без `.onLinkTap` ссылка для касаний — обычный текст: тап уходит
-  /// предку (пузырь с `.onTapGesture` нажимается и по ссылке).
-  /// VoiceOver (решение 4 плана 18): при `.onLinkTap` ссылки — действия элемента «Ссылка: <видимый текст>», подпись —
-  /// строка целиком. ponytail: ротора ссылок нет — апгрейд: `accessibilityCustomRotors` по ссылкам кадра. ponytail: с `.onLinkTap` элемент без своей цели тапа (решение 2 плана 18) активируется тапом в
-  /// центре рамки — центр на ссылке открывает ссылку; элемент с целью (пузырь с `.onTapGesture`) активирует её.
+  /// Links this text to a target handled by `.onLinkTap` or an explicitly supplied `openURL` action.
+  /// A routed link has its own accessibility action. Without a route, taps reach the surrounding view.
   public nonisolated func link(_ target: String) -> Text { applyingWholeText(TextAttributes(link: target)) }
   /// Место под хвост последней строки (время в пузыре), points. `relativeTo` — стиль шрифта хвоста: резерв задан при
   /// `.large` и растёт с Dynamic Type тем же отношением, что `Font(size:relativeTo:)` (решение I3 финальной волны плана

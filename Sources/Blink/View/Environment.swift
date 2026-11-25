@@ -46,10 +46,8 @@ public struct EnvironmentValues: Equatable, Sendable {
   public var textAlignment = TextAlignment.leading
   /// Межстрочный интервал (решение 6 плана 15): `Text._reconcile` кладёт в `TextProps.lineSpacing`.
   public var lineSpacing: Float = 0
-  /// Открытие ссылки (решение 5 плана 15): ближайший `.onLinkTap` над текстом — тап по ссылке зовёт его обработчик с
-  /// целью ссылки. По умолчанию обработчика нет — ссылка для касаний обычный текст (тап уходит предку). Внутреннее:
-  /// снаружи — только `.onLinkTap`; публичное `openURL(x)` (с `callAsFunction`) — когда понадобится вызов из кода.
-  var openURL = OpenURLAction()
+  /// The nearest raw text-link handler, addressed without retaining its closure in the environment.
+  var textLinkRoute = LinkTapRoute()
   // Use the padding before extras to preserve the existing field layout.
   public var horizontalSizeClass: UserInterfaceSizeClass?
   public var verticalSizeClass: UserInterfaceSizeClass?
@@ -164,7 +162,7 @@ private func isEqual<T: Equatable>(_ a: T, _ b: Any) -> Bool { (b as? T) == a }
 /// `EnvironmentValues` нетривиально копируемым — каждая его копия (`match`, `Text._reconcile`) стала бы retain/release,
 /// +12% к `text 2k` build. Равенство — по полям: id постоянен на весь век элемента, так что пересборка родителя с новым
 /// замыканием окружение не меняет и поддерево целиком не пересобирает. id 0 — по умолчанию, ничего.
-struct OpenURLAction: Equatable, Sendable {
+struct LinkTapRoute: Equatable, Sendable {
   var element: Int32 = ElementStore.none
   var id: UInt32 = 0
 }
@@ -216,7 +214,7 @@ final class LinkTapBox: EnvironmentBox {
   var handler: @UIActor (String) -> Void = { _ in }
 }
 
-/// `.onLinkTap(perform:)`: `openURL` окружения — ссылка на свой бокс; значение окружения постоянно между пересборками,
+/// `.onLinkTap(perform:)`: `textLinkRoute` окружения — ссылка на свой бокс; значение окружения постоянно между пересборками,
 /// новое замыкание пишется в бокс.
 public struct _LinkTapModifier<Content: View>: PrimitiveView {
   let perform: @UIActor (String) -> Void
@@ -227,7 +225,7 @@ public struct _LinkTapModifier<Content: View>: PrimitiveView {
     if created { box.id = r.store.issueID() }
     box.handler = view.perform
     var values = r.store.environments[Int(r.env)]
-    values.openURL = OpenURLAction(element: e, id: box.id)
+    values.textLinkRoute = LinkTapRoute(element: e, id: box.id)
     r.environment(e, values, created: created, content: view.content)
   }
 }
@@ -253,8 +251,7 @@ extension View {
     .init(key: key, value: value, content: self)
   }
   /// Тап по ссылке `Text` в поддереве зовёт action с целью ссылки (решение 5 плана 15); ближайший к ссылке побеждает.
-  /// Без него ссылки для касаний — обычный текст. Не `.onOpenURL` SwiftUI (там — ссылки, открытые В приложение);
-  /// аналог SwiftUI — `.environment(\.openURL, OpenURLAction { … })`, у которого обработчик получает `URL`, а не строку.
+  /// For typed URL routing shared with `Link`, set `EnvironmentValues.openURL`.
   public func onLinkTap(perform action: @escaping @UIActor (String) -> Void) -> _LinkTapModifier<Self> {
     .init(perform: action, content: self)
   }

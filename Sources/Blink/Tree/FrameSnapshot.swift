@@ -710,7 +710,7 @@ public enum SnapshotBuilder {
   }
 
   /// Запись accessibility ноды i (решение 2 плана 7) → `access` для её детей. Элемент — текст, цель тапа, нода
-  /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button` и
+  /// модификатора; внутри элемента (access ≥ 0) они же — части владельца: текст без traits, цель тапа — `button` или `link` и
   /// свой hitID в `target` (решение 2 плана 18), модификатор — свои поля. Скрытая нода гасит поддерево. Скролл и остров пишут visitScroll и ветка .island.
   /// Индекс своей записи — в `record` (её `end` ставит visit после поддерева).
   /// Нода-контейнер (`AccessibilityProps.container`): вне элемента id ставит `idFrom` (индекс первой записи
@@ -768,7 +768,7 @@ public enum SnapshotBuilder {
       // Под `.allowsHitTesting(false)` (решение 8 плана 14) цель тапа — не кнопка и не цель адресной активации
       // (решение 2 плана 18): VoiceOver не должен звать то, чего не может палец.
       guard p.hitID != 0, p.hitMask.contains(.tap), interactive else { return access }
-      props.traits = .button
+      props.traits = node.flags.contains(.linkTarget) ? .link : .button
       target = p.hitID
     }
     guard frame.intersects(clip) else { return access }

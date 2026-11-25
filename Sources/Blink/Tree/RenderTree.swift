@@ -46,6 +46,7 @@ import Synchronization
   /// Липкий заголовок (решение 3 плана 19): в ближайшем вертикальном скролле snapshot обходит поддерево после остальных
   /// детей скролла и сдвигает к верху видимой части под барами (`FrameSnapshot.StickyInfo`); в другом месте — обычная нода.
   public static let sticky             = NodeFlags(rawValue: 256)
+  static let linkTarget                = NodeFlags(rawValue: 512)
   public static let dirty: NodeFlags = [.needsLayout, .hasDirtyDescendant]
 }
 

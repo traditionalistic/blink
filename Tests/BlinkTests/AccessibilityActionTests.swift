@@ -1,4 +1,5 @@
 import Testing
+import Foundation
 @testable import Blink
 
 @UIActor private final class Log {
@@ -152,6 +153,30 @@ private struct Actions: View {
   #expect(resolved(s).map(\.links.count) == [0])
   s.setContent(VStack { text }); s.commit()
   #expect(resolved(s).map(\.links.count) == [0])
+}
+
+@Test @UIActor func typedLinkUsesTheEnvironmentRouteAndDisabledLinksStayInactive() throws {
+  let destination = try #require(URL(string: "https://example.com/link"))
+  let log = Log()
+  let s = scene(VStack {
+    Link("Open", destination: destination)
+    Link(destination: destination) { Text("Disabled") }.disabled(true)
+    Text("Inline").link("https://example.com/article")
+    Text("Raw").link("member:42").onLinkTap { log.calls.append($0) }
+  }.environment(\.openURL, OpenURLAction { url in
+    log.calls.append(url.absoluteString)
+    return .handled
+  }))
+
+  let items = resolved(s)
+  let link = try #require(items.first { $0.props.label == "Open" })
+  let disabled = try #require(items.first { $0.props.label == "Disabled" })
+  let inline = try #require(items.first { $0.props.label == "Inline" }?.links.first)
+  let raw = try #require(items.first { $0.props.label == "Raw" }?.links.first)
+  #expect(link.props.traits.contains(.link) && !link.props.traits.contains(.button))
+  #expect(disabled.props.traits.contains([.link, .notEnabled]))
+  fire(s, [link.target, disabled.target, inline.id, raw.id], kind: .tap)
+  #expect(log.calls == [destination.absoluteString, "https://example.com/article", "member:42"])
 }
 
 /// Ссылка, срезанная усечением по maxLines (I1 ревью задачи 2), — не действие: пальцу её не нажать, hit-op'а у неё

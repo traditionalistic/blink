@@ -138,6 +138,7 @@ class GestureBox: ElementBox {
 /// в paint же (hitAxis, hitDuration): их читает host на main (решение 4 плана 16).
 public struct _GestureModifier<Content: View>: PrimitiveView {
   let mask: GestureMask
+  var isLink = false
   var axis: UInt8 = 0
   var duration: Float = 0
   let on: GestureHandlers
@@ -146,7 +147,10 @@ public struct _GestureModifier<Content: View>: PrimitiveView {
   public static func _reconcile(_ view: Self, _ r: inout Reconciler) {
     let (e, created) = r.match(Self.self, node: .zstack) { GestureBox() }
     let box = unsafeDowncast(r.store.boxes[Int(e)]!, to: GestureBox.self)
-    if created { r.store.register(box) }
+    if created {
+      r.store.register(box)
+      if view.isLink { r.tree.nodes[Int(r.store.elements[Int(e)].node)].flags.insert(.linkTarget) }
+    }
     box.on = view.on
     r.gestureTarget(e, id: box.id, mask: view.mask, axis: view.axis, duration: view.duration,
                     content: view.content, created: created)

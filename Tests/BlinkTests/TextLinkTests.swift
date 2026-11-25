@@ -10,6 +10,34 @@ import Foundation
 @UIActor private func hits(_ s: Scene) -> [FrameSnapshot.Op] { s.source.snapshot.ops.filter { $0.kind == .hit } }
 private func mid(_ r: Rect) -> SIMD2<Float> { r.origin + r.size / 2 }
 
+@Test @UIActor func openURLReportsHandledDiscardedAndInvalidSystemRedirects() throws {
+  let destination = try #require(URL(string: "https://example.com/"))
+  let relative = try #require(URL(string: "relative"))
+  var results: [Bool] = []
+  let handled = OpenURLAction { url in url == destination ? .handled : .discarded }
+  handled(destination) { results.append($0) }
+  handled(relative) { results.append($0) }
+  OpenURLAction { _ in .systemAction(relative) }(destination) { results.append($0) }
+  OpenURLAction()(relative) { results.append($0) }
+  #expect(results == [true, false, false, false])
+}
+
+@Test @UIActor func aTypedRouteCanOverrideAnOuterRawTextLinkHandler() throws {
+  let log = Log()
+  let s = Scene(viewport: SIMD2(300, 100))
+  s.setContent(VStack {
+    Text("Typed").link("https://example.com/")
+      .environment(\.openURL, OpenURLAction { url in
+        log.opened.append(url.absoluteString)
+        return .handled
+      })
+  }.onLinkTap { log.opened.append("raw: " + $0) })
+  s.commit()
+  let hit = try #require(hits(s).first)
+  fire(s, .tap, at: mid(hit.frame))
+  #expect(log.opened == ["https://example.com/"])
+}
+
 @Test @UIActor func tappingALinkOpensItsTargetAndTappingBesideItDoesNot() {
   let log = Log()
   let s = Scene(viewport: SIMD2(300, 100))
@@ -147,9 +175,9 @@ private func mid(_ r: Rect) -> SIMD2<Float> { r.origin + r.size / 2 }
 /// (в боксе) — те же.
 @Test @UIActor func linkIdsFollowTheHandlerOnTheSameText() throws {
   struct V: View {
-    @Environment(\.openURL) private var open
+    @Environment(\.textLinkRoute) private var route
     let off: Bool
-    var body: some View { Text("сайт").link("u").environment(\.openURL, off ? OpenURLAction() : open) }
+    var body: some View { Text("сайт").link("u").environment(\.textLinkRoute, off ? LinkTapRoute() : route) }
   }
   let log = Log()
   func content(off: Bool) -> some View {
